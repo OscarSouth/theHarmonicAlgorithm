@@ -68,7 +68,7 @@ shadow each other in the session.
 | 7 | `jura` | `juno` | Juno poly bells (soft) |
 | 8 | `walk` | `lineHarmony` | bass line |
 | 9 | `k909`, `kgrv` | `909kit`, `grooveKit` | drum machines (JV drum map, channel overridden) |
-| 10 | `subk`, `kmpc`, `count`, `metronome`, `display`, `kmap`, `rc10` | `subKick`, `mpckit`, … | MPC sub/kick + kit; 12-step LEDs and display (fixed); harmonic state for the X3 mapper (notes 108–119); RC-10R looper lane (CC 70–84); inbound: Q-Links and the 12 Step pedal (CC 100–111) |
+| 10 | `subk`, `kmpc`, `count`, `metronome`, `preroll`, `display`, `kmap`, `rc10` | `subKick`, `mpckit`, … | MPC sub/kick + kit; 12-step LEDs and display (fixed); harmonic state for the X3 mapper (notes 108–119); RC-10R looper lane (CC 70–84); inbound: Q-Links and the 12 Step pedal (CC 100–111) |
 | 11 | `hmnx` | `hmnx` | MPC natural-harmonics keygroup |
 | 12 | `slce` | `slce` | MPC misc-sample kit (pads 1–16 = MIDI 36–51) |
 | 13 | `s101` | `s101` | Roland S-1 synth voice (`s1chan`, all `s1` controls + program) |
@@ -138,11 +138,10 @@ The rules the U6 preset (`nano studio`) encodes, and why:
 - Out 2 carries channel 10 too, because the nano's kit on 10 is the orchestra's percussion
   (`crashcymbal` 49, `ridecymbal` 51, `tambourine` 54, `woodblock` 76, `triangle` 81, `chimes` 84). The lane is shared by note band: the
   MPC's pads keep 0–32 and `kmap` 108–119, the kit answers from 35 and its voices sit
-  between. On this rig the lane is laid out below the kit (`rigLane`, applied by the boot
-  file's `subKick` and `count`): the kit's eight drum pads 0–7 (the click on 6), the sub a
-  chromatic octave 12–23 with the kick on 24 — two octaves under the home rig's 36–48, the
-  12 Step's `nano` preset sending the same thirteen notes — "no note" on 11, and the eight
-  `count` pads on 25–32. So a sub note never strikes a kit drum, and the U6 needs no note
+  between. The lane sits below the kit on both rigs: the kit's eight drum pads 0–7 (the
+  click on 6), the sub a chromatic octave 12–23 with the kick on 24 (the 12 Step's `nano`
+  preset sends the same thirteen notes), "no note" on 11, and the eight `count` pads on
+  25–32. So a sub note never strikes a kit drum, and the U6 needs no note
   filter (it has none: its filter is by channel and message type, its mapper by input).
   The CCs of the display, RC-10R and the Q-Link return (33–48, 70–84, 100–111, 113–118)
   reach the module and are ignored — it answers only CC 1, 7, 10, 11, 64, 91 and 123. No CC
@@ -176,13 +175,16 @@ studio rig's own instruments — none of them is a JV-1010 voice.
 
 #### Note Mapping
 
-| Part | MIDI Note | Range |
-|------|-----------|-------|
-| Sub  | 36–47 | C2–B2 (pitch class → MIDI, mapped from harmonic root) |
-| Kick | 48 (fixed) | C3 |
-| Silence (no sample) | 35 | B1 |
+MPC note names count from C-2 = MIDI 0.
 
-Sub pitches are normalised from the progression's harmonic root pitch class: `pitch_class + 36`. This places the sub register below all orchestral instruments, leaving MIDI 48+ free for anything else sharing the channel. The table is the home rig's; a rig moves the three rows together by the first number of its `rigLane` (the NanoSynth rig: −24, so 12–23, 24 and 11), and its second number is the note below the first `count` sample.
+| Part | MIDI Note | MPC note |
+|------|-----------|-------|
+| Sub  | 12–23 | C-1–B-1 (pitch class → MIDI, mapped from harmonic root) |
+| Kick | 24 (fixed) | C0 |
+| Silence (no sample) | 11 | B-2 |
+| `count` 1–8 (`kmpc`) | 25–32 | C#0–G#0 |
+
+Sub pitches are normalised from the progression's harmonic root pitch class: `pitch_class + 12`. The layout is the same on both rigs: it sits below the NanoSynth's kit (which answers from 35) and below the JV-map kit's upper set (60–80), so one MPC project and one 12 Step preset serve home and studio.
 
 #### Note durations (no CC64)
 
@@ -372,8 +374,8 @@ silences.
   with the instruments. Swing leaves chord onsets in place, because they fall on bar
   downbeats.
 - **Channel 10, notes 108–119, is clear of everything else on that channel.** Channel 10 is
-  the rig's control lane in both setups: the MPC sub (35–48), the JV-map kit `kmpc` uses
-  (0–9, 60–80), `metronome` and `count`, and the 12 Step's CCs. Every other channel is a
+  the rig's control lane in both setups: the MPC sub (11–24) and `count` (25–32), the JV-map kit `kmpc` uses
+  (0–9, 60–80), `metronome`, `preroll` and `count`, and the 12 Step's CCs. Every other channel is a
   pitched JV-1010 voice in the orchestral setup and would sound the notes.
 
 ### The RC-10R looper (`rc10`)
@@ -441,9 +443,8 @@ every message in flight by 20–36 ms, which was audible as a slipped hit. The M
 MPC no longer sees it.
 
 The MPC track: a MIDI track with output X3 Looper, channel 2; its pads A01–A16 send
-notes 19–34 in order (A01 = G-1), with track Transpose 0. Notes 19–34 are the free run
-between the ch 10 kit (0–15, `count` from 8) and the MPC sub (35–48), so an All Ports
-ch 10 track never plays them. The kit selected with `rcKit` is the one that plays. The 16
+notes 19–34 in order (A01 = G-1), with track Transpose 0. They go out on channel 2, so
+they never meet the sub and `count` that share those note numbers on channel 10. The kit selected with `rcKit` is the one that plays. The 16
 pads (pad 1 bottom-left; RC-10R note in brackets) extend the rig's 8-voice drum map
 upward by family:
 
@@ -718,6 +719,18 @@ mid-session without restarting the server — `livecode --attach` does exactly t
 a SuperCollider that is already up. Injecting *early*, before `sc_ready`, fails silently:
 the OSC lands nowhere and the encoders simply do nothing.
 
+The bridge's last act is `~consoleClear` (defined in `superdirt_startup.scd`), which
+posts 40 blank lines so the SuperDirt console panel stays empty — space for a visualiser
+behind a translucent Pulsar. The bridge does not echo CC values. Evaluate `sdc` in Tidal to
+blank the panel again mid-session; it sends `~consoleClear.value` through the same backdoor.
+
+The `tidal-monitor` window (the Tidal console mirrored by
+[`scripts/tidal-monitor/listener.py`](../scripts/tidal-monitor/listener.py)) opens as a
+full-width strip along the bottom 5/24 of the primary screen, with no window borders,
+scrollbar or cursor, at zoom 2 (two Ctrl++ steps). The placement uses `xdotool`. With
+the borders gone, xfwm4 still moves the window with Alt + left-drag and resizes it with
+Alt + right-drag.
+
 Ctrl-C stops the session and takes Pulsar with it.
 
 ---
@@ -727,7 +740,7 @@ Ctrl-C stops the session and takes Pulsar with it.
 | Port | Direction | Carries |
 |---|---|---|
 | 57120 | Tidal → SC | SuperDirt; every note and control |
-| 57121 | shell → SC | the `/run-code` backdoor |
+| 57121 | shell, Tidal → SC | the `/run-code` backdoor (Tidal: `sdc`) |
 | 6010 | SC → Tidal | Q-Link controller values, read with `cF` |
 | 6013 | Tidal → Pulsar | `/editor/highlights` event highlighting |
 

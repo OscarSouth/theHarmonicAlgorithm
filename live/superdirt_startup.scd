@@ -189,6 +189,11 @@ s.reboot {
       '/run-code', nil, 57121
     );
 
+    // Pushes the console's content above the visible panel, leaving it blank.
+    // qlink-bridge.scd calls it as the last startup output; Tidal's `sdc`
+    // calls it through the backdoor above.
+    ~consoleClear = { 40.do { "".postln } };
+
     // ----------------------------------------------------------------------
     // LED coordinator: passive pitch-class LED state machine.
     // Loads system/led-coordinator.scd, hooks into the SafeMIDIOut wrapper
@@ -202,11 +207,7 @@ s.reboot {
       ~midiSafe.onNoteOff = { |c, n, v| ~ledCoordinator.onNoteOff(c, n, v) };
       ~midiSafe.onControl = { |c, ct, v| ~ledCoordinator.onControl(c, ct, v) };
       ~ledCoordinator.watch(7, nil);          // ch 8  = lineHarmony, all notes
-      // ch 10 = the sub's octave only. A machine whose live/local/rig.hs names the
-      // NanoSynth keeps the sub two octaves down (rigLane), below the module's kit.
-      ~thaRigFile = ~thaLiveDir +/+ "local" +/+ "rig.hs";
-      ~thaSubRange = if(File.exists(~thaRigFile) and: { File.readAllString(~thaRigFile).contains("nanoSynth") }) { (12..23) } { (36..47) };
-      ~ledCoordinator.watch(9, ~thaSubRange);
+      ~ledCoordinator.watch(9, (12..23));     // ch 10 = subKick range only
       "====> LED coordinator wired to SafeMIDIOut on ch 8 + ch 10 (subKick range).".postln;
     };
 

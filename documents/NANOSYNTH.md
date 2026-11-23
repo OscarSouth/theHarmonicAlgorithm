@@ -73,8 +73,8 @@ pizzicato on 12.
 Channel 10 carries the orchestra's percussion — 15ips Kit, 118 / Preset 3,
 answering General MIDI numbers — on the channel the MPC's service lane also
 uses (sub, kit, click, count, display). The two coexist by note band: the MPC's
-pads take 0–32 and the `kmap` notes 108–119 (the rig's `rigLane` reads the sub,
-kick and count below the kit: [LIVE_ENVIRONMENT.md](LIVE_ENVIRONMENT.md)), so the kit's voices are chosen
+pads take 0–32 and the `kmap` notes 108–119 (the sub, kick and count sit below the
+kit: [LIVE_ENVIRONMENT.md](LIVE_ENVIRONMENT.md)), so the kit's voices are chosen
 above that — crash 49, ride 51, tambourine 54, woodblock 76, triangle 81, wind
 chimes 84 (`crashcymbal`, `ridecymbal`, `tambourine`, `woodblock`, `triangle`,
 `chimes` in the orchestra) — and a sub-bass note never lands on

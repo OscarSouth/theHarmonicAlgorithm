@@ -49,7 +49,6 @@ module Harmonic.Interface.Tidal.Form
   , rh'
   , iK
   , lK
-  , preroll
 
     -- * Realization
   , formK
@@ -69,9 +68,15 @@ module Harmonic.Interface.Tidal.Form
   , isolate'
   , withForm
 
+    -- * Piece clock
+  , inBlock
+  , pieceClock
+  , blockOffset
+
   ) where
 
 import Data.List (nub, sortOn)
+import qualified Data.Map.Strict as Map
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import Sound.Tidal.Context
 
@@ -153,7 +158,7 @@ rh' b k d pc = FormNode (Bars b) k d pc Snap
 --
 -- @k = iK tempo [at 0 0 0 s, at 30 1 1 s] (warp \"[1 2 3 4]\/8\")@
 iK :: Double -> [FormNode] -> Pattern Int -> IK
-iK bpm nodes chordPat = (formK bpm nodes, chordPat)
+iK bpm nodes chordPat = onPieceClock (formK bpm nodes, chordPat)
 
 -- |Live kinetics: build IK from reactive kinetics\/dynamics signals.
 -- Bypasses form interpolation — use when the envelope is driven by live
@@ -165,19 +170,15 @@ lK :: Pattern Double          -- ^ Kinetics signal (0-1, live)
    -> PC.ProgressionContext   -- ^ Active 3-layer progression
    -> Pattern Int             -- ^ Chord-selection pattern
    -> IK
-lK sigP dyn pc chordPat = (Kinetics sigP dyn (pure pc) [pc] 0 0 (const True), chordPat)
+lK sigP dyn pc chordPat = onPieceClock (Kinetics sigP dyn (pure pc) [pc] 0 0 (const True), chordPat)
 
--- |Delay a performance context by @n@ bars, so a form written in score bars
--- lines up with a sequence that 'Harmonic.Interface.Tidal.Score.score'
--- starts after @n@ bars of pre-roll: the kinetics, the dynamic arc, the
--- progression and the chord selection all move together.
---
--- @k = preroll pre $ iK tempo form (rep key 1)@
-preroll :: Int -> IK -> IK
-preroll nBars (kin, chordPat) =
-  let sh :: Pattern a -> Pattern a
-      sh = rotR (fromIntegral nBars * realToFrac beatsPerBar)
-  in (kin { kSignal = sh (kSignal kin), kDynamic = sh (kDynamic kin), kProg = sh (kProg kin) }, sh chordPat)
+-- The time-varying parts of a context, on the piece clock (see 'pieceClock').
+onPieceClock :: IK -> IK
+onPieceClock (kin, chordPat) =
+  ( kin { kSignal  = pieceClock (kSignal kin)
+        , kDynamic = pieceClock (kDynamic kin)
+        , kProg    = pieceClock (kProg kin) }
+  , pieceClock chordPat )
 
 -------------------------------------------------------------------------------
 -- Realization
@@ -393,3 +394,38 @@ withDegrees keep (kin, chordPat) =
 withForm :: IK -> (PC.ProgressionContext -> Pattern ValueMap) -> Pattern ValueMap
 withForm (kin, _) f = innerJoin $ fmap f (kProg kin)
 
+-------------------------------------------------------------------------------
+-- Piece clock
+--
+-- A score block ('Harmonic.Interface.Tidal.Score.bars') plays its written
+-- patterns on a clock that starts at the block, so a figure starts on its
+-- first note wherever the block sits. What a line reads from its 'IK' (the
+-- chord selection, kinetics, dynamics and the form's progression) belongs to
+-- the piece, not the block. The block records where its clock starts in the
+-- query state; the IK's patterns read that record and answer at piece time.
+-- Outside a block there is no record and both wrappers are identities.
+-------------------------------------------------------------------------------
+
+blockKey :: String
+blockKey = "_blockStart"
+
+-- |Where the enclosing block's clock starts, in piece cycles; 0 outside one.
+-- Code that turns an event time into a piece position without going through
+-- a pattern query (a chord lookup by 'queryArc') adds this to the time.
+blockOffset :: State -> Time
+blockOffset st = case Map.lookup blockKey (controls st) of
+  Just (VR o) -> o
+  _           -> 0
+
+-- |A pattern whose clock starts at piece cycle @o@: its queries carry @o@,
+-- added to any enclosing block's, for the IK patterns inside to read.
+inBlock :: Time -> Pattern a -> Pattern a
+inBlock o p = p { query = \st -> query p st { controls = Map.insert blockKey (VR (o + blockOffset st)) (controls st) } }
+
+-- |A pattern on the piece clock: inside a block it is queried at piece time
+-- and its events returned on the block's clock. 'iK' and 'lK' put every
+-- time-varying part of a context on it.
+pieceClock :: Pattern a -> Pattern a
+pieceClock p = p { query = \st -> case blockOffset st of
+  0 -> query p st
+  o -> query (rotL o p) st { controls = Map.delete blockKey (controls st) } }

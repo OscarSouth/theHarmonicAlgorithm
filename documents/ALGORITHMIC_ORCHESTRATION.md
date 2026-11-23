@@ -499,62 +499,117 @@ progression is the same slot: a key written as a one-bar context, or anything `g
 |---|---|
 | `inKey D "major"` | a one-bar `ProgressionContext`: the tonic triad on T (the mode's degrees 1 3 5), the key's pentatonic on S (its parent major key's, rooted on the tonic where it belongs to it — A minor gives A C D E G), the mode on M. Names: `major`/`ionian`, `minor`/`aeolian`, the church modes, `melodic minor`, `harmonic minor`, `harmonic major`, any `ModeQuality` constructor, `chromatic` (all twelve, a degree is a semitone). An unknown name is an error at declaration. Round-trips through `save`. |
 | `flute' M 1 "p" k degrees` | the literal form of each instrument: a layer, an octave, a dynamic mark (or a pattern of marks, sampled at every onset) and a degree pattern read against that layer of the chord current at the onset — the selection rule of `arrange`. Degree 0 is the bar's root at the lattice's bass anchor (the root in [-12,-1]), so `flute T` and `flute' T` agree on where 0 sits; `n` indexes the bar's closed position above it and wraps by octave. The octave pattern lands before the clip: `1` the melodic register, `0` the bass, `"[1,2]"` two flutes, `"[[1] [~]]/16"` drops the notes under its rest. Same range, channel and tags as the plain form (`# pizz`); amp = mark × the form's dynamic, as in `arrange`. |
-| `bars b1 b2 $ pat` | a block on score bar numbers, 1-indexed, end inclusive, four cycles per bar; a `seqP` triple, so each block's pattern starts from its own cycle 0 at the block's first beat |
-| `score pre blocks` | `seqP` behind `pre` bars of pre-roll; `preroll pre k` delays the form the same way so `display k` counts score bars |
+| `bars b1 b2 $ pat` | a block on score bar numbers, end inclusive, four cycles per bar, bar 1 at cycle 0 and bar 0 the four cycles before it; a `seqP` triple, so each block's pattern starts from its own cycle 0 at the block's first beat |
+| `score blocks` | the blocks as one stream (`seqP`). BootTidal's `runSync tempo` opens the session on bar 0, the pre-roll: silent in a piece, where the launcher's `preroll 4 $ d 0.5` counts in |
 | `dyn`, `ramp` | the mark table (`ffff` 1.0 … `p` 0.40 … `pppp` 0.25); a 64-step line across one cycle (`slow 16 $ ramp 1 1.2` is a four-bar swell on one line; the form's nodes are the arc) |
 
-**The format.** A piece is one statement: `tempo` is the only tempo number outside the list;
-the movement list opens with the tempo blocks (`bars a b $ bpm t` — the base, then every change,
-in bar order), then every stack written out under its bar range; a block that recurs is
-`let`-bound inside the piece's `do` (it sees `k`); the launcher never calls `setbpm` — the stream
-owns the clock, and `hush` clears any stale tempo pattern; `tempo` also drives `iK`, so the
-display clock agrees with the base tempo.
+**The format.** A piece is written once, top to bottom in bar order: every family's lines sit
+together in each bar block, so the file reads like the score and the editor's highlighting runs
+down the page as it plays. One equation above it unpacks a launcher function per section, each the
+same shape as a kinetic section (`f k d`) and on its own stream, so the launcher is the same as a
+kinetic piece's: one line per section with its own balance, a commented line mutes that section
+(`launch` silences every stream but the MIDI clock), and Tidal's `solo "strg"` / `mute "wind"`
+work by name. The piece sits in the equation's `where`, so the whole of it is one evaluation (no
+blank lines inside it; comment lines are fine). A block that recurs is `let`-bound at the top of
+the piece. The tempo is the `"t"` stream, as in every launcher: `setbpm tempo`, or `tempi [bars a b
+$ bpm t, …]` when it changes (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar). `tempo` also
+drives `iK`, so the display clock agrees with the base tempo.
+
+Each orchestral instrument plays in its family's section; `staff "name" $ …` labels any line, or a
+stack of lines, for a section of its own: a synth (`staff "moog" $ …`), the drum kit, the looper, a
+piano `degrees` line, or an orchestral line moved to another section. The outermost label wins. A line with neither an
+instrument family nor a label plays only under `"tutti"`, which is the whole piece. Outside a
+section request `staff` does nothing, so kinetic pieces are unaffected. Sections take the shared
+names, so a launcher reads the same in every piece and a state file can drive any of them; a
+launcher function may carry another name than its stream (`[ripieno] = section concerto <$>
+["strg"]`).
+
+| Section | Holds |
+|---|---|
+| `wind` | flutes, piccolo, oboes, clarinets, bassoons |
+| `brss` | horns, trombones, bass trombone |
+| `strg` | violins, viola, cello, contrabass |
+| `perc` | harp, timpani, percussion |
+| `continuo` | the continuo voice (ch 7), by `staff` |
+| `solo` | a concertante soloist, by `staff` |
+| `tutti` | the whole piece in one stream: a sketch, a probe |
+| `"t"` | the tempo (`setbpm`, `tempi`) |
 
 ```tidal
 tempo = 88
-pre   = 3
 key   = inKey D "major"
 form  = [rh 1 1 0.5 key, rh 3 1 0.6 key, rh 9 1 0.78 key, rh 23 1 0.5 key]   -- the arc, in score bars
 
-andante f k d = p "score" $ do
-  let ostinato = stack [silence                       -- recurs at [1] and [3]
-        ,clarinet' M 1 "p" k "[[-2 1 -1 2 -2 1 -1 ~] [~ [-2 1 -1 2]] [[-2 1 -1 ~] ~]]/12"
-        ]
-  f $ score pre
-    [bars 1 23 $ bpm tempo                            -- tempo first
-    ,bars 1 9  $ ostinato
-    ,bars 1 9  $ stack [silence
-       ,viola'      M 1 "mp" k "[~ -5 ~ -7]/4" # pizz
-       ,cello'      M 0 "p"  k "[-4 . 2@3 ~ . -6 . 0@3 ~]/4" # pizz
-       ,contrabass' M 0 "p"  k "[-4 ~ -6 ~]/4" # pizz
-       ]
-    ,bars 3 9  $ stack [silence
-       ,flute'   M "[1,2]" "p"  k "[5 [2 4 . 5] [4 3 2 4 . 5] [4 5] ~!3]/28"
-       ,violin1' M 1       "mp" k "[12 [9 11 . 12] [11 10 9 11 . 12] [11 12] ~!3]/28"
-       ]
-    ,bars 17 22 $ ostinato
-    ] |* vel d
+[wind, strg] = section andante <$> ["wind", "strg"]
+  where
+  andante k = do
+    let
+      -- The clarinet ostinato, at [1] and [3].
+      ostinato = clarinet' M 1 "p" k "[[-2 1 -1 2 -2 1 -1 ~] [~ [-2 1 -1 2]] [[-2 1 -1 ~] ~]]/12"
+    score
+       -- The ostinato over the pizzicato ground.
+      [bars 1 9 $ stack [silence
+         ,ostinato
+          -- Vla
+         ,viola'      M 1 "mp" k "[~ -5 ~ -7]/4" # pizz
+          -- Cb
+         ,contrabass' M 0 "p"  k "[-4 ~ -6 ~]/4" # pizz
+         ]
+       -- [1] The tune.
+      ,bars 3 9 $ stack [silence
+          -- Fl I, II
+         ,flute'   M "[1,2]" "p"  k "[5 [2 4 . 5] [4 3 2 4 . 5] [4 5] ~!3]/28"
+          -- Vn I
+         ,violin1' M 1       "mp" k "[12 [9 11 . 12] [11 10 9 11 . 12] [11 12] ~!3]/28"
+         ]
+       -- [2] Vno Solo, in the strings.
+      ,bars 14 16 $ violin1' M 2 "p" k "[[4 3 2 4 . [1@7 ~] [-1 . 1@7 ~]] [2 2 . 4 3 2 4] [[1@7 ~] [-1 [1@7 ~]] . 2 2]]/12"
+       -- [3] The ostinato again.
+      ,bars 17 22 $ ostinato
+      ]
 
 do
   let f = id; d = (* 1)
-      k = preroll pre $ iK tempo form (rep key 1)
-  mapM_ id [hush, resetCycles, display k, andante f k $ d 0.8]
+      k = iK tempo form (rep key 1)
+  runSync tempo     -- runSyncFrom 17 tempo · runSyncBetween 3 9 tempo · runSyncLoop 3 9 tempo
+  mapM_ id [launch, setbpm tempo, display k
+    ,preroll 4 $ d 0.5
+    ,wind f k $ d 0.8
+    ,strg f k $ d 0.8
+    ]
 ```
+
+**Rehearsing.** `runSync tempo` starts from bar 1. `runSyncFrom a tempo` starts at bar `a`,
+`runSyncBetween a b tempo` plays bars `a`–`b` once and stops, `runSyncLoop a b tempo` repeats them;
+each keeps bar 0 (the count-in) as written. They re-time every stream at once through Tidal's
+global transform (`all`), so the sections, the tempo stream, the form's dynamics and the display
+move together, and a section re-sent while one runs stays in it. With the `runSync…` line
+commented out, re-running the launcher replaces the sections at the current bar without touching
+the clock: edit a section, evaluate it, evaluate the launcher. A note that begins before the
+start bar is not heard; a note held across the loop's end keeps its length; after
+`runSyncBetween`'s last bar the MIDI clock is silent too. A `runSync…` form replaces any `all`
+transform set by hand, and `stopSync` clears it. External hardware still counts its bar 1 from
+Start: song position is not sent.
 
 One cycle is a beat, so a three-bar ostinato is `"…/12"` and a seven-bar phrase `"…/28"`; blocks
 run on their own clock, so the ostinato begins on its first bar wherever it is placed and a
-`"<~ -2!2>"` alternation counts its passes from the entry. Ties over bar lines are durations
+`"<~ -2!2>"` alternation counts its passes from the entry. What a line reads from `k` stays on the
+piece clock: a block at bar 17 hears bar 17's chord, kinetics and form dynamics. Ties over bar lines are durations
 (`"[5@7 ~ 5@4 ~@2 5@22]/18"` holds B through a coda of eighteen beats), not sustain-pedal
 messages. A kinetics line stacks in the same block (`,violin1 T (0,1) k vl flow Soprano`); a
 literal line is gated like any other (`ki (0.5,1) k $ …`). Swap `key` for a generated or recalled
 progression and the same lines follow its bars: T reads each chord, S its pentatonic, M its key
-area.
+area. A one-state key is a key signature; with several states the selection picks one per note
+onset, on the piece's clock: a constant `warp "2"` swaps the piece's harmony, a moving `warp
+"<1 2>"` runs it on its own cycle. States on one tonic number their degrees alike, so a mode
+change acts as an accidental (degree 3 is G in D major, G♯ in D lydian) and a new tonic re-reads
+the numbers as a modulation.
 
 The 2021 concert files map onto this line for line:
 
 | 2021 | now |
 |---|---|
-| `rh a b` (3-bar pre-roll baked in), `rh 0 0` the pickup | `bars a b`, `bars 0 0`, the pre-roll in `score pre` / `preroll pre` |
+| `rh a b` (3-bar pre-roll baked in), `rh 0 0` the pickup | `bars a b`, `bars 0 0`; the pre-roll is bar 0, which `runSync` opens on (Snowflake, whose pickup carries music, numbers one above 2021) |
 | `k = mode (5-7) $ F \\ mMaj` (relative minor) | `inKey D "minor"` |
 | `instr "p" +| note (k "…")` | `instr' M 1 "p" k "…"` |
 | `|- 12`, `|+ 12`, `|- "[24,12]"`, `|+ "[[12] [~]]/4"` (semitones) | the octave argument: `0`, `2`, `"[-1,0]"`, `"[[1] [~]]/16"` |
@@ -562,14 +617,15 @@ The 2021 concert files map onto this line for line:
 | `transpose st key pat` | `… + st` on the degrees (the clarinets were sounding degrees already) |
 | `slow 4 $ stack [… "…/3" …]` | no `slow 4`; divisors ×4 (`/3` → `/12`) |
 | `lfo saw lo hi`, `cat [1.1, lfo …]` | `ramp lo hi`, or the form's nodes |
-| `meter t m s`, mid-piece tempi, `setcps` | `bars a b $ bpm t` blocks at the head of the list (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar); never `setbpm` in the launcher |
+| `meter t m s`, mid-piece tempi, `setcps` | `tempi [bars a b $ bpm t, …]` in the launcher (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar) |
 | `cc 11 … #hn` (expression per instrument) | `cc 11 … # ch (rigHorn rig)` |
 | `ped … #vc` for a tie | a duration |
 | `moog`, `cc 1 … #m32` (the Mother-32, ch 12 in 2021) | `# ch 6`, the Mother-32's studio channel, under a `studio synth` comment; the `cc 0` bank lines dropped |
 
 The worked port is the author's Stravinsky Suite No. 1 Andante (`live/local/Suites/Stravinsky/`,
 with its bar-by-bar reconciliation against the Chester score); the tracked example is
-`live/examples/04-SCORE.tidal`, the opening of a 2021 concert piece.
+`live/examples/04-SCORE.tidal`, the opening of Bach's Air (BWV 1068) for piano: tune and bass as
+degrees of D major, with D lydian for its G♯s and E harmonic minor for bar 3.
 
 ## Motifs
 

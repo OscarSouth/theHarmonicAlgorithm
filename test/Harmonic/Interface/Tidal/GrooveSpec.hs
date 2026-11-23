@@ -74,12 +74,12 @@ spec = describe "Groove Interface" $ do
         es    = queryArc pat (Arc 0 4)
         num v = case v of { VF x -> Just x; VN x -> Just (realToFrac x); _ -> Nothing }
         field f vm = Map.lookup f vm >>= num
-        -- midinote N lands in the ValueMap as note (N - 60): kick 48 -> -12
+        -- midinote N lands in the ValueMap as note (N - 60): kick 24 -> -36
         isSub e = case field "note" (value e) of
-                    Just nn -> let m = round (nn + 60) :: Int in m >= 36 && m <= 47
+                    Just nn -> let m = round (nn + 60) :: Int in m >= 12 && m <= 23
                     Nothing -> False
         subEvs  = [ e | e <- es, eventHasOnset e, isSub e ]
-        kickEvs = [ e | e <- es, eventHasOnset e, field "note" (value e) == Just (-12) ]
+        kickEvs = [ e | e <- es, eventHasOnset e, field "note" (value e) == Just (-36) ]
 
     it "emits no CC64 — notes are held by duration, not the pedal" $
       [ () | e <- es, Just c <- [field "ctlNum" (value e)], round c == (64 :: Int) ]
@@ -93,13 +93,13 @@ spec = describe "Groove Interface" $ do
       [ v | e <- subEvs, Just v <- [field "legato" (value e)] ]
         `shouldSatisfy` (\vs -> length vs == 4 && all (== 1.0) vs)
 
-    it "the kick is fixed high-C MIDI 48 (note -12), one-shot with sustain 0.01" $ do
+    it "the kick is fixed MIDI 24 (note -36), one-shot with sustain 0.01" $ do
       kickEvs `shouldSatisfy` (not . null)
       mapM_ (\e -> field "sustain" (value e) `shouldBe` Just 0.01) kickEvs
 
-    it "sub notes sit in the sub register (below the MIDI-48 kick)" $ do
+    it "sub notes sit in the sub register (below the MIDI-24 kick)" $ do
       subEvs `shouldSatisfy` (not . null)
-      [ p | e <- subEvs, Just p <- [field "note" (value e)] ] `shouldSatisfy` all (< (-12))
+      [ p | e <- subEvs, Just p <- [field "note" (value e)] ] `shouldSatisfy` all (< (-36))
 
   describe "subKick' kinetics lists" $ do
     let prog    = fromChords [[0,4,7]]
@@ -107,12 +107,12 @@ spec = describe "Groove Interface" $ do
         num v   = case v of { VF x -> Just x; VN x -> Just (realToFrac x); _ -> Nothing }
         field f vm = Map.lookup f vm >>= num
         isSub e = case field "note" (value e) of
-                    Just nn -> let m = round (nn + 60) :: Int in m >= 36 && m <= 47
+                    Just nn -> let m = round (nn + 60) :: Int in m >= 12 && m <= 23
                     Nothing -> False
         evs p   = [ e | e <- queryArc p (Arc 0 8), eventHasOnset e ]
         onsets p = [ start (wholeOrPart e) | e <- evs p, isSub e ]
         spans  p = [ (start (wholeOrPart e), stop (wholeOrPart e)) | e <- evs p, isSub e ]
-        kicks  p = [ start (wholeOrPart e) | e <- evs p, field "note" (value e) == Just (-12) ]
+        kicks  p = [ start (wholeOrPart e) | e <- evs p, field "note" (value e) == Just (-36) ]
 
     it "singleton lists reproduce subKick exactly" $
       let a = subKick  (pure 1.0) (kAt 0.7) fund (1/4, "1*4", "~", "1*4")

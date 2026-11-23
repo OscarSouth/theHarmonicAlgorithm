@@ -34,4 +34,6 @@ def tidalcycles_output():
 
 
 if __name__ == '__main__':
+    # The window only ever receives output: hide the terminal cursor.
+    print('\033[?25l', end='', flush=True)
     app.run(host='127.0.0.1', port=5000)

@@ -15,23 +15,13 @@
 
   # ── Session ───────────────────────────────────────────────
 
-  'transport':
-    'prefix': 'transport'
-    'body': '''
-       -- TRANSPORT
-      mapM_ id [p "transport"
-       $ seqP
-         $ sync 999999 ++ [runSeq]
-       ,resetCycles,hush,allNotesOff
-       ,setcps (tempo/60)
-       ]
-    '''
-
-
   'orchestrator':
     'prefix': 'state'
     'body': '''
       tempo = $1
+
+       -- TRANSPORT
+      runSync tempo
 
       ctx = hcKey "$2"
         $ hcRoots "$2"
@@ -247,29 +237,37 @@
 
   # ── Score ─────────────────────────────────────────────────
 
-  'score (one statement: tempo blocks, stacks on bar numbers)':
+  'score (a linear piece unpacked into sections, launcher)':
     'prefix': 'score'
     'body': '''
       tempo = $1
-      pre   = 1
       key   = inKey $2 "$3"
       form  = [rh 1 1 0.8 key]
 
-      piece f k d = p "score" $ f $ score pre
-        [bars 1 8 $ bpm tempo
-        ,bars 1 4 $ stack [silence
-           ,$4' M 1 "p" k "$5"
-           ,$6' M 0 "p" k "$7" # pizz
-           ]
-        ] |* vel d
+      [wind, strg] = section piece <$> ["wind", "strg"]
+        where
+        piece k = score
+           -- bars 1-4
+          [bars 1 4 $ stack [silence
+              -- $4
+             ,$4' M 1 "p" k "$5"
+              -- $6
+             ,$6' M 0 "p" k "$7" # pizz
+             ]
+          ]
 
       do
         let f = id
             d = (* 1)
-            k = preroll pre $ iK tempo form (rep key 1)
-        mapM_ id [hush, resetCycles, display k
-          ,piece f k $ d 0.8
+            k = iK tempo form (rep key 1)
+        runSync tempo     -- runSyncFrom 3 tempo · runSyncBetween 3 4 tempo · runSyncLoop 3 4 tempo · comment out to re-send in place
+        mapM_ id [launch, setbpm tempo, display k
+          ,preroll 4 $ d 0.5
+          ,wind f k $ d 0.8
+          ,strg f k $ d 0.8
           ]
+
+      stopSync >> hush
     '''
 
 
@@ -519,11 +517,11 @@
           ]# o # legato 0.01 |* vel d
     '''
 
-  'grand piano (soft, ch 1)':
+  'grand piano (soft, ch 7)':
     'prefix': 'grnd'
     'body': '''
       grnd f k d = p "piano" $ do
-        let o = ch 1
+        let o = ch 7
         f
           $ stack [silence
              -- --

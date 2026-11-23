@@ -96,6 +96,29 @@ repo=$(cd "$live/.." && pwd)
 MONITOR="$repo/scripts/tidal-monitor/listener.py"
 monitor_pid=""
 
+# Strip along the bottom of the primary output, read from xrandr at launch: the
+# whole number of rows nearest 5/24 of its height (midway between a quarter and
+# a sixth), and enough columns to cover its width. The terminal sizes itself in
+# whole character cells (WM_NORMAL_HINTS), so the size is computed in cells and
+# the bottom-right corner pinned to the output's; the part-column of overflow
+# goes off the left edge, away from the output to the right. With no xdotool or
+# no primary output the window keeps its default placement.
+place_monitor() {
+  command -v xdotool >/dev/null 2>&1 || return 0
+  g=$(xrandr --current 2>/dev/null | awk '/ connected primary/ {
+        for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+x[0-9]+\+/) { print $i; exit } }')
+  [ -n "$g" ] || return 0
+  w=${g%%x*}; r=${g#*x}; h=${r%%+*}; r=${r#*+}; x=${r%%+*}; y=${r#*+}
+  wid=$(timeout 10 xdotool search --sync --limit 1 --name '^tidal-monitor$') || return 0
+  # base width, base height, width increment, height increment; 0 0 1 1 is pixels.
+  set -- $(xprop -id "$wid" WM_NORMAL_HINTS 2>/dev/null | awk '
+        /base size/ { bw = $5; bh = $7 } /resize increment/ { iw = $5; ih = $7 }
+        END { if (iw > 0 && ih > 0) print bw + 0, bh + 0, iw, ih; else print 0, 0, 1, 1 }')
+  ww=$(( $1 + ($w - $1 + $3 - 1) / $3 * $3 ))
+  wh=$(( $2 + ($h * 5 / 24 - $2 + $4 / 2) / $4 * $4 ))
+  xdotool windowsize "$wid" "$ww" "$wh" windowmove "$wid" $((x + w - ww)) $((y + h - wh))
+}
+
 start_monitor() {
   [ -f "$MONITOR" ] || { echo "tidal-monitor: not found at $MONITOR - skipping"; return; }
   if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ':5000 '; then
@@ -109,9 +132,15 @@ start_monitor() {
   if [ -z "$TERM_EMU" ]; then
     echo "tidal-monitor: no terminal emulator found (set \$TERMINAL) - skipping"; return
   fi
-  setsid "$TERM_EMU" --title="tidal-monitor" --geometry=110x32 \
+  # xfce4-terminal drops its own chrome, so the window shows only the console
+  # text; zoom 2 matches two Ctrl++ steps from the profile font. Other
+  # emulators reject these flags.
+  opts=""
+  [ "$(basename "$TERM_EMU")" = "xfce4-terminal" ] && opts="--hide-borders --hide-scrollbar --zoom=2"
+  setsid "$TERM_EMU" --title="tidal-monitor" --geometry=110x32 $opts \
     -e "sh -c '${MONITOR_PREFIX:-} python3 \"$MONITOR\"; echo; echo \"monitor stopped.\"; read -r _'" \
     >/dev/null 2>&1 &
+  place_monitor
   i=0
   while [ $i -lt 40 ]; do
     command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ':5000 ' && break

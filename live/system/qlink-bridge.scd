@@ -60,18 +60,23 @@
 			// Update the display (only shows encoders) and send the OSC message
 			~updateStatusLine.value;
 			~osc.sendMsg("/ctrl", num.asString, oscValue);
-			("CC" ++ num.asString ++ " → " ++ oscValue.round(0.001).asString).postln;
+			// Per-CC echo ("CC101 → 0.433"), one line per message; off so the
+			// SuperDirt console panel stays blank. Uncomment to watch values.
+			// ("CC" ++ num.asString ++ " → " ++ oscValue.round(0.001).asString).postln;
 		};
 
 		// Additional absolute CCs (outside 100-110 range)
 		if (chan == ~qlinkChan and: { [111].includes(num) }) {
 			oscValue = val / 127.0;
 			~osc.sendMsg("/ctrl", num.asString, oscValue);
-			("CC" ++ num.asString ++ " → " ++ oscValue.round(0.001).asString).postln;
+			// Per-CC echo, as above.
+			// ("CC" ++ num.asString ++ " → " ++ oscValue.round(0.001).asString).postln;
 		};
 	});
 
 	"✅ Qlink Bridge with Absolute CCs is active.".postln;
+	// The bridge is the last startup output: blank the console panel after it.
+	~consoleClear.value;
 )
 
 // ============================================================================

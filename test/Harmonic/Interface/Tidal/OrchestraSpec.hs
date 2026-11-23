@@ -12,7 +12,7 @@ import qualified Harmonic.Rules.Types.Pitch as Pitch
 import Harmonic.Interface.Tidal.Orchestra
 import Harmonic.Interface.Tidal.Devices.JV1010 (jv1010, orch, userPatch, harpV, harpsichordV, marimbaV)
 import Harmonic.Interface.Tidal.Form (Kinetics(..), lK)
-import Harmonic.Interface.Tidal.Score (inKey)
+import Harmonic.Interface.Tidal.Score (inKey, only)
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import qualified Harmonic.Interface.Tidal.Arranger as A
 import Data.List (nub, sort)
@@ -340,3 +340,14 @@ spec = do
           plain  = queryNotes (cello jv1010 T (0,1) k voiceLines { bass = "0" } A.grid Bass) (Arc 0 1)
           primed = queryNotes (cello' jv1010 T 0 "p" k "0") (Arc 0 1)
       take 1 primed `shouldBe` take 1 plain
+
+  describe "section families" $ do
+    let key = lK 1 1 (inKey Pitch.D "major") (pure 1)
+        notesIn sec pat = length [ e | e <- queryArc (only sec pat) (Arc 0 1), eventHasOnset e ]
+        line instr = instr jv1010 M 1 "p" key "0" :: ControlPattern
+    it "each orchestral instrument plays in its family's section only" $ do
+      [ notesIn sec (line flute') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [1, 0, 0, 0]
+      [ notesIn sec (line horn') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [0, 1, 0, 0]
+      [ notesIn sec (line harp') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [0, 0, 1, 0]
+      [ notesIn sec (line violin1') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [0, 0, 0, 1]
+      notesIn "perc" (bassdrum jv1010 "t") `shouldBe` 1

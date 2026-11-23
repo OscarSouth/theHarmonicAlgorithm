@@ -4,7 +4,7 @@
 -- This boot file provides:
 --   1. Stream setup (d01-d16 MIDI, d1-d9 SuperDirt)
 --   2. MIDI helpers (ch, cc, vel, ped)
---   3. Transport/timing (sync, bpm, setbpm)
+--   3. Transport/timing (runSync, stopSync, bpm, setbpm)
 --   4. Pattern utilities (oct, humanise, pullBy, pushBy)
 --   5. Harmonic.Lib integration for Phase B/C/D types
 --
@@ -20,7 +20,8 @@
 :set -Wno-operator-whitespace-ext-conflict
 -- Warning classes that are idiom in a live session, not defects: rebinding a
 -- name (start, k, s) is the central gesture, numeric literals default
--- constantly, and a bare `d1 $ ...` is a discarded do-bind by design. The
+-- constantly, a bare `d1 $ ...` is a discarded do-bind by design, and a
+-- linear piece unpacks its sections with a list pattern. The
 -- library itself still compiles under bare -Wall and stays clean; these apply
 -- only to this boot file and to code evaluated at the prompt. Errors are
 -- unaffected.
@@ -30,12 +31,16 @@
 :set -Wno-unused-local-binds
 :set -Wno-unused-matches
 :set -Wno-x-partial
+:set -Wno-incomplete-uni-patterns
 import Sound.Tidal.Context hiding (defaultConfig)
 import qualified Sound.Tidal.Config as TidalConfig
 import Harmonic.Lib
 import qualified Harmonic.Interface.Tidal.Orchestra as O
-import qualified Harmonic.Interface.Tidal.Groove as G
-import Control.Concurrent (threadDelay)
+import qualified Sound.Osc.Fd as Osc
+import qualified Sound.Osc.Transport.Fd.Udp as Osc
+import Control.Concurrent (threadDelay, readMVar)
+import qualified Data.Map as Map
+import Sound.Tidal.ID (ID (..))
 
 import System.IO (hSetEncoding, stdout, utf8)
 hSetEncoding stdout utf8
@@ -68,6 +73,7 @@ let p = streamReplace tidal
     nudgeAll = streamNudgeAll tidal
     all = streamAll tidal
     resetCycles = streamResetCycles tidal
+    setCycle = streamSetCycle tidal
     setcps = asap . cps
     -- Transitions
     xfade i = transition tidal True (Sound.Tidal.Transition.xfadeIn 4) i
@@ -117,45 +123,19 @@ let p = streamReplace tidal
 :}
 
 -------------------------------------------------------------------------------
--- Hush (customise per-performance in state.tidal)
+-- Launch / hush
+--
+-- `launch` silences every running stream except "transport", the MIDI clock
+-- runSync owns, so a section commented out of a launcher always goes quiet.
+-- Sections take the shared family names (wind, brss, strg, perc, continuo,
+-- solo, tutti; tempo on "t"), so a launcher reads the same in every piece.
 -------------------------------------------------------------------------------
 
 :{
-launch = mapM_ ($ silence) [
-  -- d1,d2,d3,d4,d5,d6,d7,d8,d9,
-  d01,d02,d03,d04,d05,d06,d07,d08,d09,d10,d11,d12,d13,d14,d15,d16
-  ,
-  p "piano",
-  p "moog",
-  p "slce",
-  p "909kit",
-  p "mpckit",
-  p "grooveKit",
-  p "moogDFAM",
-  p "moogMother32",
-  p "juno",
-  p "subKick",
-  p "lineHarmony",
-  p "hmnx",
-  p "kmap",
-  p "rc10",
-  p "dkit",
-  p "displayClock",
-  p "click",
-  p "count",
-  p "rise",
-  p "wind",
-  p "brss",
-  p "strg",
-  p "perc",
-  p "tutti",
-  p "score",
-  p "t",
-  p "s101",
-  p "smpl",
-  p "auto",
-  p "gnlr"
-  ]
+launch :: IO ()
+launch = do
+  playing <- Map.keys <$> readMVar (sPMapMV tidal)
+  mapM_ (\k -> p (ID k) silence) (filter (/= "transport") playing)
 :}
 
 -------------------------------------------------------------------------------
@@ -241,10 +221,6 @@ arco       = O.arco rig
 -- Cold configuration of the declared module: each one-shot fires, then a
 -- tenth of a second passes before the next so the module never queues. Run
 -- once after power-up. A rig whose patches live on the device sends nothing.
--- The sub and kick, read where this rig keeps them on channel 10.
-subKick  dyn k vf t = transposeLane (fst (O.rigLane rig)) $ G.subKick  dyn k vf t
-subKick' dyn k vf t = transposeLane (fst (O.rigLane rig)) $ G.subKick' dyn k vf t
-
 :{
 setupRig :: IO ()
 setupRig = mapM_ (\pat -> once pat >> threadDelay 100000) (rigSetup rig)
@@ -311,20 +287,87 @@ lfo wave lo hi = segment 16 $ range lo hi wave
 -- Transport / Timing
 -------------------------------------------------------------------------------
 
-bar b1 b2 p = ((b1+2)*4, (b2+3)*4, p)
-phrase = bar
-midiClock out = bar 0 out $ midicmd "midiClock*24" #midi
-initSync = bar 0 0 $ midicmd "stop" #midi
-startSync = bar 6 6 $ midicmd "start" #midi
-stopSync out = bar (out+1) (out+1) $ midicmd "stop" #midi
-sync out = [midiClock out, initSync, startSync, stopSync out]
+-- runSync opens the session on bar 0: the cycle count is set to -4, so bar 0
+-- is the four beats before cycle 0 and bar 1 begins at cycle 0, where `rh 1`
+-- and `bars 1` sit. MIDI clock (24 ticks a beat) runs from bar 0, so every
+-- receiver has locked before Start: the X3 re-clocker fits over 96 ticks, one
+-- bar. Start is sent once, half a tick before cycle 0, so the tick it precedes
+-- is beat 1. Bar 0 plays at `tempo`. "transport" is not silenced by `launch`:
+-- `hush` and a re-run launcher leave the clock running; stopSync sends Stop
+-- and ends it, and nothing else.
+--
+-- A running clock is stopped before the jump to bar 0, so a re-run starts the
+-- hardware from the top as the first run does. The gap is six ticks at the
+-- outgoing tempo, plus a frame: the X3 restarts its re-clocker after four
+-- missing ticks. Ticks already scheduled (process-ahead) play out first; the
+-- new ones are scheduled the same distance ahead, so the gap is the wait.
+--
+-- The rehearsal forms re-time every stream at once through Tidal's global
+-- transform (`all`), keeping bar 0 as written and putting a chosen bar at
+-- cycle 0 (Score: fromBar, betweenBars, loopBars):
+--   runSyncFrom 17 tempo        bar 17 onward
+--   runSyncBetween 17 20 tempo  bars 17-20 once, then silence (clock included)
+--   runSyncLoop 17 20 tempo     bars 17-20 repeated
+-- Sections re-sent while one runs stay in it. Each runSync form replaces any
+-- `all` transform set by hand, and stopSync clears it. The hardware still
+-- counts Start as its bar 1: song position is not sent.
+:{
+runSyncWith :: (ControlPattern -> ControlPattern) -> Double -> IO ()
+runSyncWith warp tempo = do
+  hush
+  once $ midicmd "stop" # midi
+  p "transport" silence
+  cpsOut <- streamGetCPS tidal
+  threadDelay $ round ((1/30 + 0.25 / cpsOut) * 1000000)
+  setcps (pure (tempo / 60))
+  all warp
+  setCycle (-4)
+  p "transport" $ stack [midicmd "midiClock*24", (1/48) <~ playFor 0 1 (midicmd "start")] # midi
+  putStrLn $ "SYNC · " ++ show tempo ++ " bpm · bar 0 now, Start on bar 1"
+
+runSync :: Double -> IO ()
+runSync = runSyncWith id
+
+runSyncFrom :: Time -> Double -> IO ()
+runSyncFrom a = runSyncWith (fromBar a)
+
+runSyncBetween :: Time -> Time -> Double -> IO ()
+runSyncBetween a b = runSyncWith (betweenBars a b)
+
+runSyncLoop :: Time -> Time -> Double -> IO ()
+runSyncLoop a b = runSyncWith (loopBars a b)
+
+stopSync :: IO ()
+stopSync = do
+  once $ midicmd "stop" # midi
+  p "transport" silence
+  all id
+  putStrLn "SYNC STOP"
+:}
 bpm t = cps (t/60)
--- A running pattern: Tidal sets the clock at every onset that carries `cps`,
--- so a piece whose tempo lives in its own stream (score-mode `bars … $ cps`)
--- must not also run this — `hush` (via `launch`) stops "t" and the clock keeps
--- its last value.
+-- The tempo is one stream, "t", in every piece: Tidal sets the clock at each
+-- onset that carries `cps`. `setbpm` holds one tempo; `tempi` takes score
+-- blocks for a piece whose tempo changes (`tempi [bars 1 13 $ bpm 74, bars
+-- 14 16 $ bpm 75]`). `hush` stops "t" and the clock keeps its last value.
 setbpm tempo = p "t" $ bpm tempo
-runSeq = (0, 1, silence)
+tempi blocks = p "t" $ score blocks
+
+-- A linear piece is written once, top to bottom in bar order, as a function
+-- of k; `section` gives each of its sections a launcher function shaped like
+-- a kinetic section (f k d), on the section's own stream. One equation
+-- unpacks them, the piece in its `where`:
+--
+--   [wind, strg, solo] = section andante <$> ["wind", "strg", "solo"]
+--     where
+--     andante k = score [...]
+--
+-- Orchestral instruments play in their family's section ("wind", "brss",
+-- "perc", "strg"); `staff "name" $ …` labels any other line; "tutti" is the
+-- whole piece.
+:{
+section :: (IK -> ControlPattern) -> String -> (ControlPattern -> ControlPattern) -> IK -> Pattern Double -> IO ()
+section piece name f k d = p (ID name) $ f (only name (piece k)) |* vel d
+:}
 steptrig pat = mono $ midinote (toScale [-1, 0, 2, 4, 5, 7, 9, 10] $ (((pat-1) `mod` 8)+1)) |= vel 1 #ch 5
 
 -------------------------------------------------------------------------------
@@ -437,12 +480,24 @@ kmap f k lyr = p "kmap" $ f $ harmonicState lyr k
 (rhythm'', contour'', motif'') = ("1/4", "0/4", rhythm'' >:< contour'') :: (Pattern Bool, Pattern Int, Pattern Int)
 
 -------------------------------------------------------------------------------
--- Performance Utilities (count, metronome)
+-- Performance Utilities (count, metronome, preroll)
 -------------------------------------------------------------------------------
 
-metronome ks d = p "click" $ click (slow 4 $ fast ks "1") |= vel "[1 0.2@126]/4" |* vel d
+-- metronome: `ks` clicks a bar, the downbeat accented. preroll: the same click
+-- as a count-in on bar 0 only (see runSync) — every 1/ks bar through the first
+-- half, every 1/(2 ks) through the third quarter, the last quarter silent. At
+-- ks 4 that is "[x ~ x ~ x x ~ ~]"; under a half-tempo bar 0 it counts in two
+-- bars of the tempo.
+:{
+clicks pat d = click pat |= vel "[1 0.2@126]/4" |* vel d
+metronome ks d = p "click" $ clicks (slow 4 $ fast ks "1") d
+preroll ks d = p "preroll" $ playFor (-4) 0 $ clicks (slow 4 $ stack [mask "1 0" (fast ks "1"), mask "0 0 1 0" (fast (2*ks) "1")]) d
+:}
 
-count k d = p "count" $ midinote (fromIntegral . (+ snd (O.rigLane rig)) <$> snd k) # ch 10 # sustain 0.05 |* vel d
+-- One count pad per chord, held until the next chord's pad takes over (legato 1:
+-- the note-off lands on the chord boundary), so the lit pad names the chord in
+-- play. The pads are one-shots: each sample plays out regardless of the hold.
+count k d = p "count" $ midinote (fromIntegral . (+24) <$> snd k) # ch 10 # legato 1 |* vel d
 
 -------------------------------------------------------------------------------
 -- Q-Link Controller Bridge (CC 100-110 via qlink-bridge.scd → OSC port 6010)
@@ -464,6 +519,14 @@ xyY = cF 0 "110"
 
 exP = cF 0 "111"
 exp = exP
+
+-- Blanks the SuperDirt console panel: runs ~consoleClear through the
+-- /run-code backdoor that superdirt_startup.scd opens on 57121.
+:{
+sdc :: IO ()
+sdc = Osc.withTransport (Osc.openUdp "127.0.0.1" 57121) $ \u ->
+  Osc.sendMessage u (Osc.message "/run-code" [Osc.string "~consoleClear.value"])
+:}
 
 :{
 let setI = streamSetI tidal

@@ -49,7 +49,9 @@ displayClock' k =
       -- Putting `segment 30` on this sig has no effect on emission rate;
       -- the leftmost pattern in the chain determines onsets.
       -- Values are 0..n-1 (the first second of the loop displays "0").
-      -- Atemporal forms broadcast 0; SC blanks the counter on loop length 0.
+      -- Bar 0, the negative cycles `runSync` opens on, broadcasts 0.
+      -- Atemporal forms broadcast 0; SC blanks the counter on
+      -- loop length 0.
       wholeSecs = floor loopSecs :: Int
       currentSecsPat = if wholeSecs >= 1 && cpsV > 0
         then sig $ \t ->
@@ -57,7 +59,7 @@ displayClock' k =
                    secondsNow    = cyclesNow / cpsV
                    formLocalSecs = secondsNow - fromIntegral (floor (secondsNow / loopSecs) :: Int) * loopSecs
                    displayed     = floor formLocalSecs :: Int
-               in fromIntegral displayed :: Double
+               in if cyclesNow < 0 then 0 else fromIntegral displayed :: Double
         else pure 0
 
       secsHiPat = fmap (\x -> fromIntegral ((floor x :: Int) `div` 128) :: Double) currentSecsPat
@@ -101,7 +103,8 @@ displayClock k =
       -- reads 61. Ticks once per bar
       -- (every 4 cycles), in lockstep with the chord selection `snd k`.
       -- Values are 1..loopBars inclusive (first bar of the loop displays "1").
-      -- Atemporal forms broadcast 0 continuously (SC treats this as blank).
+      -- Bar 0, the negative cycles `runSync` opens on, and atemporal forms
+      -- broadcast 0 (SC treats this as blank).
       wholeBars = floor loopBars :: Int
       currentBarsPat = if wholeBars >= 1 && cpsV > 0
         then sig $ \t ->
@@ -109,7 +112,7 @@ displayClock k =
                    barsNow       = cyclesNow / cyclesPerBar
                    formLocalBars = barsNow - fromIntegral (floor (barsNow / loopBars) :: Int) * loopBars
                    displayed     = (floor formLocalBars :: Int) + 1
-               in fromIntegral displayed :: Double
+               in if cyclesNow < 0 then 0 else fromIntegral displayed :: Double
         else pure 0
 
       barsHiPat = fmap (\x -> fromIntegral ((floor x :: Int) `div` 128) :: Double) currentBarsPat

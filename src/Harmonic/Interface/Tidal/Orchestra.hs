@@ -79,7 +79,7 @@ import qualified Data.Map.Strict as Map
 import Harmonic.Interface.Tidal.Bridge (VoiceFunction, arrange, overlapF)
 import Harmonic.Interface.Tidal.Form (IK)
 import Harmonic.Interface.Tidal.Instruments (ch, vel)
-import Harmonic.Interface.Tidal.Score (dyn, degrees)
+import Harmonic.Interface.Tidal.Score (dyn, degrees, staff)
 import Harmonic.Interface.Tidal.Form (Kinetics(..))
 import Harmonic.Interface.Tidal.Utils (oct)
 import Harmonic.Rules.Types.ProgressionContext (Layer(..))
@@ -247,10 +247,6 @@ data Rig = Rig
     --   per section and the technique has no separate destination
   , rigContinuo :: Int
     -- ^ the channel the continuo voice is retuned on
-  , rigLane     :: (Int, Int)
-    -- ^ where the service lane on channel 10 sits beside this module:
-    --   semitones added to the sub and kick (written at MIDI 35–48), and
-    --   the note below the first @count@ sample
   , rigSetup    :: [ControlPattern]
     -- ^ one-shots that configure the module from cold, in receive order;
     --   empty when the patches live on the device
@@ -266,9 +262,9 @@ noArt = pure Map.empty
 -------------------------------------------------------------------------------
 
 -- Pipeline: arrange -> # ch -> |+ oct -> clip (outermost, filters AFTER octave shift)
-instrument :: (Int, Int) -> Int -> Instrument
-instrument bounds chan lyr ki k vl vf v =
-    clip bounds $ arrange ki k (-9,9) lyr vf (overlapF 0) [vlGet v vl] # ch chan |+ oct (fromIntegral (voiceOct v))
+instrument :: String -> (Int, Int) -> Int -> Instrument
+instrument fam bounds chan lyr ki k vl vf v =
+    staff fam $ clip bounds $ arrange ki k (-9,9) lyr vf (overlapF 0) [vlGet v vl] # ch chan |+ oct (fromIntegral (voiceOct v))
 
 -- | The literal entry to the same instrument: a layer, an octave, a dynamic
 -- mark and a degree pattern read against the progression in the 'IK' (see
@@ -277,9 +273,9 @@ instrument bounds chan lyr ki k vl vf v =
 -- pattern of marks shapes a phrase; the form's dynamic arc scales the result
 -- as it does in 'arrange'. The octave lands before the clip, as the voice's
 -- octave does above.
-instrument' :: (Int, Int) -> Int -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
-instrument' bounds chan lyr octv dy k degs =
-    clip bounds $ note (degrees lyr octv k degs) # ch chan # vel (dyn dy) |* vel (kDynamic (fst k))
+instrument' :: String -> (Int, Int) -> Int -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
+instrument' fam bounds chan lyr octv dy k degs =
+    staff fam $ clip bounds $ note (degrees lyr octv k degs) # ch chan # vel (dyn dy) |* vel (kDynamic (fst k))
 
 -------------------------------------------------------------------------------
 -- Pitched instruments (partial application of instrument)
@@ -303,21 +299,21 @@ instrument' bounds chan lyr octv dy k degs =
 -- instrument sets both — never the numbers to the names.
 flute, piccolo, oboe, clarinet, bassoon, horn, trombone, basstrom, harp, timpani,
   violin1, violin2, viola, cello, contrabass :: Rig -> Instrument
-flute      = instrument  fluteRange . rigFlute
-piccolo    = instrument  piccoloRange . rigFlute   -- the flautist doubling: the flute's channel, the piccolo's range
-oboe       = instrument  oboeRange . rigOboe
-clarinet   = instrument  clarinetRange . rigClarinet
-bassoon    = instrument  bassoonRange . rigBassoon
-horn       = instrument  hornRange . rigHorn
-trombone   = instrument  tromboneRange . rigTrombone
-basstrom   = instrument  basstromRange . rigBasstrom
-harp       = instrument  harpRange . rigHarp
-timpani    = instrument  timpaniRange . rigTimpani
-violin1    = instrument  violin1Range . rigViolin1
-violin2    = instrument  violin2Range . rigViolin2
-viola      = instrument  violaRange . rigViola
-cello      = instrument  celloRange . rigCello
-contrabass = instrument  contrabassRange . rigContrabass
+flute      = instrument "wind"  fluteRange . rigFlute
+piccolo    = instrument "wind"  piccoloRange . rigFlute   -- the flautist doubling: the flute's channel, the piccolo's range
+oboe       = instrument "wind"  oboeRange . rigOboe
+clarinet   = instrument "wind"  clarinetRange . rigClarinet
+bassoon    = instrument "wind"  bassoonRange . rigBassoon
+horn       = instrument "brss"  hornRange . rigHorn
+trombone   = instrument "brss"  tromboneRange . rigTrombone
+basstrom   = instrument "brss"  basstromRange . rigBasstrom
+harp       = instrument "perc"  harpRange . rigHarp
+timpani    = instrument "perc"  timpaniRange . rigTimpani
+violin1    = instrument "strg"  violin1Range . rigViolin1
+violin2    = instrument "strg"  violin2Range . rigViolin2
+viola      = instrument "strg"  violaRange . rigViola
+cello      = instrument "strg"  celloRange . rigCello
+contrabass = instrument "strg"  contrabassRange . rigContrabass
 
 -- | The score-mode form of each instrument: a layer, an octave (a pattern:
 -- @1@ the melodic register, @"[1,2]"@ two octaves), a dynamic mark, the 'IK'
@@ -328,21 +324,21 @@ contrabass = instrument  contrabassRange . rigContrabass
 flute', piccolo', oboe', clarinet', bassoon', horn', trombone', basstrom', harp', timpani',
   violin1', violin2', viola', cello', contrabass'
   :: Rig -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
-flute'     = instrument' fluteRange . rigFlute
-piccolo'   = instrument' piccoloRange . rigFlute
-oboe'      = instrument' oboeRange . rigOboe
-clarinet'  = instrument' clarinetRange . rigClarinet
-bassoon'   = instrument' bassoonRange . rigBassoon
-horn'      = instrument' hornRange . rigHorn
-trombone'  = instrument' tromboneRange . rigTrombone
-basstrom'  = instrument' basstromRange . rigBasstrom
-harp'      = instrument' harpRange . rigHarp
-timpani'   = instrument' timpaniRange . rigTimpani
-violin1'   = instrument' violin1Range . rigViolin1
-violin2'   = instrument' violin2Range . rigViolin2
-viola'     = instrument' violaRange . rigViola
-cello'     = instrument' celloRange . rigCello
-contrabass' = instrument' contrabassRange . rigContrabass
+flute'     = instrument' "wind" fluteRange . rigFlute
+piccolo'   = instrument' "wind" piccoloRange . rigFlute
+oboe'      = instrument' "wind" oboeRange . rigOboe
+clarinet'  = instrument' "wind" clarinetRange . rigClarinet
+bassoon'   = instrument' "wind" bassoonRange . rigBassoon
+horn'      = instrument' "brss" hornRange . rigHorn
+trombone'  = instrument' "brss" tromboneRange . rigTrombone
+basstrom'  = instrument' "brss" basstromRange . rigBasstrom
+harp'      = instrument' "perc" harpRange . rigHarp
+timpani'   = instrument' "perc" timpaniRange . rigTimpani
+violin1'   = instrument' "strg" violin1Range . rigViolin1
+violin2'   = instrument' "strg" violin2Range . rigViolin2
+viola'     = instrument' "strg" violaRange . rigViola
+cello'     = instrument' "strg" celloRange . rigCello
+contrabass' = instrument' "strg" contrabassRange . rigContrabass
 
 -- Range limits of the orchestral sampler patches, shared by both forms.
 fluteRange, piccoloRange, oboeRange, clarinetRange, bassoonRange, hornRange, tromboneRange, basstromRange, harpRange, timpaniRange, violin1Range, violin2Range, violaRange, celloRange, contrabassRange :: (Int, Int)
@@ -371,7 +367,7 @@ contrabassRange  = (-36,   0)   -- C1–C4  (MIDI 24–60)
 -- fixed sustain. A rig without the voice yields silence.
 hit :: Double -> Maybe (Int, Int) -> Pattern Bool -> ControlPattern
 hit _ Nothing _ = silence
-hit secs (Just (nt, c)) pat = struct pat $ midinote (fromIntegral nt) # ch c # sustain (pure secs)
+hit secs (Just (nt, c)) pat = staff "perc" $ struct pat $ midinote (fromIntegral nt) # ch c # sustain (pure secs)
 
 -- | The unpitched section: a boolean pattern rather than a voice. The tam-tam
 -- and the triangle ring, the rest are struck short. Where a rig's percussion
@@ -397,7 +393,7 @@ chimes      r = hit 0.3  (rigChimes r)
 --
 -- @d1 $ snaredrum \"x ~ x a r\@2 ~ k\"@
 snaredrum :: Rig -> Pattern String -> ControlPattern
-snaredrum r pat = case rigSnaredrum r of
+snaredrum r pat = staff "perc" $ case rigSnaredrum r of
   Nothing -> silence
   Just ((stroke, loud, accent, roll, stick), c) ->
     stack ((played "r" roll # legato 1)

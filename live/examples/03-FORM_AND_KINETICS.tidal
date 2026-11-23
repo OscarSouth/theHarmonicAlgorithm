@@ -1,12 +1,13 @@
 putStrLn ""
 
 tempo = 90
+pianoChannel = 7       -- the MIDI channel the piano plays on: 7 reaches the MPC's grnd track (and the JV's continuo voice)
 
  -- | FORM AND KINETICS
 
  -- PIANO INTERFACE
 grnd f k d = p "piano" $ do
-  let o = ch 1
+  let o = ch pianoChannel
   f
     $ stack [silence
        -- --

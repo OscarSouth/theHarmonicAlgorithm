@@ -241,8 +241,8 @@ module Harmonic.Lib (
 
   -- ** Form and kinetics
   FormNode(..), FormTime(..), Transition(..), Kinetics(..), IK,
-  at, at', rh, rh', iK, lK, preroll, formK,
-  ki, slate, withForm, isolate, isolate',
+  at, at', rh, rh', iK, lK, formK,
+  ki, slate, kinPick, withForm, isolate, isolate',
   mark, mark', markbar, marksec, markAt,
 
   -- ** Arranger functions (voicing paradigms)
@@ -257,7 +257,7 @@ module Harmonic.Lib (
   save, recall,
 
   -- ** Groove interface (drums and sub bass)
-  subKick, subKick', holdToNext, transposeLane, fund, noteoff,
+  subKick, subKick', holdToNext, fund, noteoff,
   son32, son23, rumba32, rumba23, bossa32, bossa23,
   bellpat32, bellpat23,
 
@@ -361,14 +361,14 @@ import Harmonic.Interface.Tidal.Arranger (
     lead, lead', leadJ, parseLeadTokens, LeadToken(..)
   )
 import Harmonic.Interface.Tidal.Groove
-  ( subKick, subKick', holdToNext, transposeLane, fund, noteoff
+  ( subKick, subKick', holdToNext, fund, noteoff
   , son32, son23, rumba32, rumba23, bossa32, bossa23
   , bellpat32, bellpat23 )
 import Harmonic.Interface.Tidal.LineHarmony (lineHarmony)
 import Harmonic.Interface.Tidal.Form (
     FormNode(..), FormTime(..), Transition(..), Kinetics(..), IK,
-    at, at', rh, rh', iK, lK, preroll, formK,
-    ki, slate, withForm, isolate, isolate',
+    at, at', rh, rh', iK, lK, formK,
+    ki, slate, kinPick, withForm, isolate, isolate',
     mark, mark', markbar, marksec, markAt
   )
 import Harmonic.Interface.Tidal.Instruments

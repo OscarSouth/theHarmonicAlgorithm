@@ -46,7 +46,7 @@
 --
 -- Channel 10 carries the orchestra's percussion (15ips Kit) on the channel the
 -- MPC's service lane also uses; the two share it by note band — the MPC's pads
--- keep 0–32 ('rigLane' moves the sub, kick and count below the kit), the kit voices the rig names ('rigCrashcymbal' 49, 'rigRidecymbal'
+-- keep 0–32 (kit pads, sub, kick and count, below the kit), the kit voices the rig names ('rigCrashcymbal' 49, 'rigRidecymbal'
 -- 51, 'rigTambourine' 54, 'rigWoodblock' 76, 'rigTriangle' 81, 'rigChimes' 84)
 -- sit above; the kit's snares lie inside that band, so 'rigSnaredrum' is empty. @nanoKit@ re-sends the kit after a program
 -- change. The kit answers to the General MIDI percussion map, so the voices
@@ -109,7 +109,6 @@ nanoSynth = Rig
   , rigLegg       = noArt
   , rigArco       = noArt
   , rigContinuo   = 7
-  , rigLane       = (-24, 24)       -- sub 12–23, kick 24; count 25–32: all below the kit, which answers from 35
   , rigSetup      = nanoSetup
   }
 

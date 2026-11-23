@@ -50,7 +50,7 @@ import qualified Harmonic.Rules.Types.Progression as P
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as Pt
-import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, kinPick)
+import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, kinPick, blockOffset)
 import Harmonic.Interface.Tidal.Bridge (VoiceFunction, lookupChordAt, forceAll)
 import Harmonic.Traversal.WalkingBass
   ( walkLineDyn, walkLinePDyn, walkLineJDyn, ChromaSources(..), beatsPerBar )
@@ -350,7 +350,7 @@ renderWalk (bars, nBars) chordPat stacked performed
             in concatMap (\nEv -> case whole nEv of
                  Nothing   -> []
                  Just wArc ->
-                   let onsetT  = start wArc
+                   let onsetT  = start wArc + blockOffset st   -- piece time, inside a score block too
                        ci      = if performed
                                  then floor (onsetT / 4)
                                  else lookupChordAt onsetT chordIdx

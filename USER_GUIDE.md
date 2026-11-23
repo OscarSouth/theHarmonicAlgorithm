@@ -6,7 +6,7 @@ Sections link a video walkthrough once one is published.
 
 ### MIDI output
 
-This system outputs MIDI on TidalCycles channels 1–16 (`d01`–`d16`). **Everything in this guide transmits on MIDI channel 1** (`d01`), except the groove sections (channel 10, drums). Route channel 1 to a polyphonic sound (piano, Rhodes, pad, polysynth) in your MIDI setup. That's your instrument for the whole walkthrough.
+This system outputs MIDI on TidalCycles channels 1–16 (`d01`–`d16`). **Everything in this guide transmits on the piano channel, `pianoChannel`** (set in §0; 7 on the reference rig, where it reaches the MPC), except the groove sections (channel 10, drums). Route that channel to a polyphonic sound (piano, Rhodes, pad, polysynth) in your MIDI setup. That's your instrument for the whole walkthrough.
 
 ### The graph
 
@@ -48,7 +48,8 @@ ___
 Before anything musical, confirm the three moving parts: MIDI routing, the library, and the graph.
 
 ```haskell
-once $ note "0" # ch 01 # legato 0.9   -- one middle C
+pianoChannel = 7                                -- the piano's MIDI channel; set it to your own
+once $ note "0" # ch pianoChannel # legato 0.9  -- one middle C
 
 tempo = 90
 start <- lead "C maj"
@@ -56,7 +57,7 @@ s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen
 print s                                       -- a progression header
 ```
 
-The single note confirms MIDI channel 1. The boot banner ("theHarmonicAlgorithm V3 boot complete.") confirms the library, and the printed progression confirms the graph. A connection error here means Neo4j isn't running.
+The single note confirms the piano channel, `pianoChannel`, which every piano line in this guide plays on: 7 reaches the MPC's `grnd` track (and the JV's continuo voice). The boot banner ("theHarmonicAlgorithm V3 boot complete.") confirms the library, and the printed progression confirms the graph. A connection error here means Neo4j isn't running.
 
 <!-- video §0 -->
 
@@ -139,7 +140,7 @@ s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen
 form = [ at 0 1 1 s ]
 
 p01 f k d = d01 $ do
-  let o = ch 01
+  let o = ch pianoChannel
   f
     $ stack [silence
       , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
@@ -160,6 +161,8 @@ Three concepts:
 - **`arrange (lo,hi) k (-9,9) T voicing modifier [patterns]`** ([`Bridge.hs`](src/Harmonic/Interface/Tidal/Bridge.hs)) maps patterns of voicing *degrees* across the progression. `(0,1)` is the kinetics gate, `(-9,9)` the register, and `T` the progression layer (triads; `S`/`M` arrive in [§19](#19-the-three-layers-tsm-genp--chordscale)).
 
 `rep s 1` derives one chord per bar from the progression length. One cycle is one beat, so bar-length patterns carry `/4`. The `p01` launcher is reused through the rest of the guide.
+
+**Transport.** `runSync tempo` starts the session clock: it hushes, sets the tempo and opens on **bar 0**, the four beats before bar 1. MIDI clock runs from bar 0 and a single Start lands on bar 1, so external hardware locks before the music begins. Evaluate it once, before the launcher, and then re-run the launcher as often as you like: forms and chord selection are positioned by cycle, so a relaunch stays in phase with the hardware. `hush` leaves the clock running. `stopSync` sends Stop and ends the clock, and touches nothing else.
 
 **Try it.** Change `"[0 1 2 3]/4"` to `"[0 1 2 3 4 5 6 7]/8"` (double density) or `"[0 2 1 3]/4"` (a new contour). The whole launcher arrives prepared from the `launch` snippet (§22).
 
@@ -265,9 +268,9 @@ The same progression can sit vertically in very different ways. The voicing func
 | `fund` | Harmonic fundamental | N/A | Sub bass, kick drums |
 
 ```haskell
-arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch 01
-arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0 1 2 3]/4"] # ch 01
-arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"]       # ch 01 |- oct 2
+arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel
+arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel
+arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"]       # ch pianoChannel |- oct 2
 ```
 
 The voicing function is the fifth argument of `arrange`, after the layer; everything else stays identical. Stack several `arrange` calls with different voicings in one launcher to build a full texture.
@@ -310,12 +313,12 @@ There are two ways a pattern can meet the progression's changes: it can flow acr
 -- arrange: pattern flows across the progression
 arrange (0, 1) k (-9, 9) T flow (overlapF 1) ["~"
   , "[0 1 2 3 4 5 6 7]/2"
-] # ch 01
+] # ch pianoChannel
 
 -- arrange': the same pattern repeats in every chord slot
 arrange' (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
   , "[0 1 2 3 4 5 6 7]/2"
-] # ch 01
+] # ch pianoChannel
 ```
 
 `arrange` feels like a melody running over changing chords: each note's pitch maps to whichever chord is active at its onset. `arrange'` feels like an arpeggiator locked to each chord. Both sustain notes across harmony boundaries.
@@ -450,7 +453,7 @@ arcForm =
   ]
 
 p01arc f k d = d01 $ do
-  let o = ch 01
+  let o = ch pianoChannel
   f
     $ stack [silence
       , arrange (0, 1)   k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"]    # o |* vel 0.75
@@ -557,12 +560,12 @@ walk f k d = p "lineHarmony"
   $ f
     $ lineHarmony d k root [ "~"
       , "[1 2 3 4]/4"          -- full quarters
-    ] # ch 01 # legato 0.95
+    ] # ch pianoChannel # legato 0.95
 
 do
   let k = iK tempo [at 0 1 1 s] (rep s 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0,1,2]/1"] # ch 01 |+ oct 1 |* vel 0.4 |= legato 3.6)
+    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0,1,2]/1"] # ch pianoChannel |+ oct 1 |* vel 0.4 |= legato 3.6)
     , walk id k 0.9
     ]
 ```
@@ -597,7 +600,7 @@ Address stacked voices as independent patterns, each with its own kinetics range
 
 ```haskell
 p01satb f k d = d01 $ do
-  let o = ch 01
+  let o = ch pianoChannel
   f
     $ stack [silence
       , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[3]/1"] # o |+ oct 1 |* vel 0.7
@@ -616,7 +619,7 @@ sP <- seek "*" $ len 8 $ entropy 0.4 $ genVI
 do
   let k = iK tempo [at 0 1 1 sP] (rep sP 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0]/1"]       # ch 01 |- oct 1 |* vel 0.8)
+    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0]/1"]       # ch pianoChannel |- oct 1 |* vel 0.8)
     , (d02 $ arrange (0, 1) k (-9, 9) S flow (overlapF 0) ["~", "[0 2 4 6]/2"] # ch 02 |+ oct 1 |* vel 0.5)
     ]
 ```
@@ -859,7 +862,7 @@ None is more correct than another; each trades immediacy against how much is dec
 
 | Group | Prefixes |
 |---|---|
-| Session | `transport` · `state` |
+| Session | `state` |
 | Generation | `ctx` · `gen` · `formless` · `dance` |
 | Launchers | `launch` · `p` · `rr` · `slate` · `cc` · `mark` · `harm` · `minimal` · `deeptech` |
 | Groove & lines | `subk` · `walk` |
@@ -889,8 +892,9 @@ Everything so far voices a progression: the instruments read their notes from th
 
 - `inKey D "major"` is a one-bar progression: the tonic triad on T, the key's pentatonic on S, the mode on M. It goes where any progression goes (`iK tempo form (rep key 1)`); names are `major`/`minor`, the church modes, `melodic minor`, `harmonic minor`, `harmonic major`, `chromatic` (a degree is a semitone), and an unknown name is an error at declaration.
 - `degrees M 1 k "…"` reads scale degrees against a layer of the chord current at each onset, the way `arrange` selects chords. Degree 0 is the bar's root at the bass anchor (the root in [-12,-1], where `arrange` puts bar 0's bass); `7` is the octave above, negatives descend; the octave argument lifts the line (`1` the melodic register, `"[1,2]"` two octaves at once).
-- `bars b1 b2 $ pat` is a block on score bar numbers (1-indexed, end inclusive). Each block runs on its own clock: a `"…/4"` pattern is one bar from the block's first beat wherever it sits, so the same mininotation reads the same at bar 1 and bar 17.
-- `score pre blocks` sequences the blocks behind `pre` bars of pre-roll; `preroll pre k` delays the form to match, so `display k` counts score bars. The tempo is the first block (`bars 1 8 $ bpm tempo`, then any change as another block): the stream owns the clock, the launcher never calls `setbpm`, and `hush` clears a stale one.
+- `bars b1 b2 $ pat` is a block on score bar numbers (1-indexed, end inclusive). Each block runs on its own clock: a `"…/4"` pattern is one bar from the block's first beat wherever it sits, so the same mininotation reads the same at bar 1 and bar 17. What a line reads from `k` stays on the piece clock: a block at bar 17 hears bar 17's chord, kinetics and form dynamics.
+- `score blocks` sequences the blocks into one stream (it is `seqP`). Bar 1 is cycle 0, and bar 0 is the four beats before it, where `runSync` (§3) opens the session: a piece leaves it silent, and the launcher's `preroll 4 $ d 0.5` sounds a count-in there (like `metronome`: clicks through the first half of the bar, twice as fast through the third quarter, then silent). The tempo is the `"t"` stream, as in every launcher: `setbpm tempo`, or `tempi [bars 1 8 $ bpm 80, bars 9 12 $ bpm 72]` when it changes. End with `stopSync >> hush`.
+- **Rehearsing.** `runSyncFrom 9 tempo` starts at bar 9, `runSyncBetween 9 12 tempo` plays bars 9–12 once and stops, `runSyncLoop 9 12 tempo` repeats them; bar 0 still counts in. With the `runSync…` line commented out, re-running the launcher re-sends every section in place at the current bar (inside the loop, if one is running): edit a section, evaluate it, evaluate the launcher. The rehearsal forms re-time every stream through Tidal's global transform (`all`), so they replace any `all` set by hand, and `stopSync` clears them. A note that begins before the start bar is not heard, and external hardware still counts its bar 1 from Start.
 - `dyn "p"` is the dynamic mark table (`ffff` 1.0 … `p` 0.40 … `pppp` 0.25), sampled at each onset under `#`; `ramp lo hi` is a 64-step line across one cycle. The form's dynamic nodes are the arc.
 
 ```haskell
@@ -898,18 +902,20 @@ key = inKey D "major"                                  -- one bar: D F# A | D E 
 
 do
   let k = iK tempo [rh 1 1 0.8 key] (rep key 1)
-  mapM_ id [hush, resetCycles
-    ,p "score" $ score 0
-      [bars 1 8 $ bpm tempo                                                                  -- the tempo, first
-      ,bars 1 4 $ note (degrees M 0 k "[0 2 4 7]/4") # ch 1 # vel (dyn "p")                 -- a bass line, degrees in D at the bass anchor
-      ,bars 3 4 $ note (degrees M 1 k "[7 9 11 . 12@3 ~]/2") # ch 1 # vel (dyn "p mf")      -- the tune an octave up, marks per onset
-      ,bars 5 8 $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", "[0,1,2]/4"] # ch 1 # vel 0.6   -- the chords, same sequence
+  runSync tempo     -- or runSyncLoop 3 4 tempo
+  mapM_ id [launch, setbpm tempo, preroll 4 0.5
+    ,p "tutti" $ score
+      [bars 1 4 $ note (degrees M 0 k "[0 2 4 7]/4") # ch pianoChannel # vel (dyn "p")                 -- a bass line, degrees in D at the bass anchor
+      ,bars 3 4 $ note (degrees M 1 k "[7 9 11 . 12@3 ~]/2") # ch pianoChannel # vel (dyn "p mf")      -- the tune an octave up, marks per onset
+      ,bars 5 8 $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", "[0,1,2]/4"] # ch pianoChannel # vel 0.6   -- the chords, same sequence
       ]]
 ```
 
 Swap the key for §17's progression, `k = iK tempo [rh 1 1 0.8 s] (rep s 1)`, and the same lines follow its bars: T reads each chord, S its pentatonic, M its key area.
 
-The orchestra has a literal form of every instrument, `flute' M 1 "p" k degrees` beside `flute T (0,1) k vl flow Soprano`, with the same range, channel and articulation tags (`# pizz`), and a piece is one statement: tempo blocks first, every stack under its bar range, a recurring block `let`-bound inside; see [`ALGORITHMIC_ORCHESTRATION.md`](documents/ALGORITHMIC_ORCHESTRATION.md) and the example file, which ports the opening of a 2021 concert piece line for line.
+**States as key signatures.** A one-state key is a key signature: every selection reads the same state. With several states, the selection decides which one a note reads, at its onset, on the piece's clock (inside any block). A constant selection (`warp "2"`) swaps the whole piece's harmony; a moving one (`warp "<1 2>"`) runs the harmony on its own cycle under the written lines. States on the same tonic number their degrees alike, so a mode change acts as an accidental: in `fuse [inKey D "major", inKey D "lydian"]` degree 3 is G in the first state and G♯ in the second, while a new tonic re-reads the numbers as a modulation. The example file writes the Air's opening this way: D major, D lydian for its G♯s, E harmonic minor for bar 3.
+
+The orchestra has a literal form of every instrument, `flute' M 1 "p" k degrees` beside `flute T (0,1) k vl flow Soprano`, with the same range, channel and articulation tags (`# pizz`), and a piece is written once, top to bottom in bar order, with one equation unpacking a launcher function per section: `[wind, strg] = section andante <$> ["wind", "strg"]` with the piece in its `where`. Each instrument plays in its family's section, `staff "moog" $ …` labels a line for a section of its own (a synth, the drum kit), and the launcher is the kinetic one (`,strg f k $ d 0.9`), so a section is balanced with its `d`, muted by commenting its line or soloed with `solo "strg"`; see [`ALGORITHMIC_ORCHESTRATION.md`](documents/ALGORITHMIC_ORCHESTRATION.md) and the example file, the opening of Bach's Air (BWV 1068) for piano, tune and bass as degrees of a key.
 
 **Try it.** Change the tune's marks to `"pp f"`; then move the chords to `bars 1 8` and hear the generated voicing under the written line; then swap `key` for `s`.
 
@@ -988,7 +994,7 @@ arrange' (lo,hi) k (-9,9) LAYER voicing modifier [patterns] # ch N   -- squeeze 
 
 **Explicit**: `fromChords [[0,4,7], …]`; `prog (notesToPCs <$> [[C,E,G], …])`; `fromCadenceStates [initCadenceState mov "Root" [ints], …]`; `save "name" s` prints a context as a `name = recall …` chart to paste back.
 
-**Score mode**: `key = inKey D "major"` (a one-bar progression); `degrees M 1 k "…"`; `bars b1 b2 $ pat`; `score pre blocks` with `preroll pre k`; `dyn "p"`; `ramp lo hi`; `flute' M 1 "p" k degrees` (§23).
+**Score mode**: `key = inKey D "major"` (a one-bar progression); `degrees M 1 k "…"`; `bars b1 b2 $ pat` (bar 0 the pre-roll); `score blocks`; `[wind, strg] = section piece <$> ["wind", "strg"]`, `staff "moog" $ …`; `runSync tempo` / `runSyncFrom a` / `runSyncBetween a b` / `runSyncLoop a b` / `stopSync`; `tempi blocks`; `preroll 4 d`; `dyn "p"`; `ramp lo hi`; `flute' M 1 "p" k degrees` (§23).
 
 **Snippets (Pulsar)**: the full index is in §22.
 

@@ -14,25 +14,39 @@
 -- key  = inKey D "major"                      -- one bar: D F# A | D E F# A B | D major
 -- form = [rh 1 1 0.4 key, rh 9 1 0.8 key]     -- the dynamic arc, in score bars
 --
--- tune k = stack [silence
---   ,flute'   M "[1,2]" "p"  k "[5 [2 4 . 5] [4 3 2 4 . 5] [4 5] ~!3]/28"
---   ,violin1' M 1       "mp" k "[12 [9 11 . 12] …]/28"
---   ]
+-- wind f k d = p "wind" $ f $ score                 -- one section per family
+--   [bars 3 9 $ flute' M "[1,2]" "p" k "[5 [2 4 . 5] [4 3 2 4 . 5] [4 5] ~!3]/28"
+--   ] |* vel d
+-- strg f k d = p "strg" $ f $ score
+--   [bars 3 9 $ violin1' M 1 "mp" k "[12 [9 11 . 12] …]/28"
+--   ] |* vel d
 --
--- andante f k d = p "score" $ f $ score pre [bars 3 9 $ tune k, …] |* vel d
---
--- do let k = preroll pre $ iK tempo form (rep key 1)
---    mapM_ id [hush, setbpm tempo, resetCycles, display k, andante id k $ (*1) 0.8]
+-- do let f = id; d = (* 1); k = iK tempo form (rep key 1)
+--    runSync tempo                                    -- or runSyncLoop 3 9 tempo
+--    mapM_ id [launch, setbpm tempo, display k, preroll 4 0.5, wind f k $ d 0.8, strg f k $ d 0.8]
 -- @
 --
 -- Time is the session's: one cycle is one beat, four cycles a bar, bar 1 the
--- first bar of the piece. A block runs on its own clock ('seqP' starts each
+-- first bar of the piece at cycle 0. Bar 0 is the four cycles before it, the
+-- pre-roll that BootTidal's @runSync@ opens the session on: silent, or a
+-- pickup, or a @bars 0 0 $ bpm …@ count-in tempo. A block runs on its own clock ('seqP' starts each
 -- pattern from its cycle 0 at the block's first beat), so an ostinato written
 -- @\"[a b c]\/12\"@ starts on @a@ wherever the block is placed and a
--- @\"<~ x x>\"@ alternation counts its passes from the entry.
+-- @\"<~ x x>\"@ alternation counts its passes from the entry. What a line
+-- reads from its context stays on the piece clock: a block at bar 17 hears
+-- bar 17's chord, kinetics and dynamics.
+--
+-- 'fromBar', 'betweenBars' and 'loopBars' re-time a whole session so that a
+-- chosen bar sounds at cycle 0, after the bar-0 pre-roll; BootTidal's
+-- @runSyncFrom@, @runSyncBetween@ and @runSyncLoop@ install them over every
+-- stream at once through Tidal's global transform.
 module Harmonic.Interface.Tidal.Score (
     -- * Blocks
     bars, score,
+    -- * Rehearsal
+    fromBar, betweenBars, loopBars,
+    -- * Sections of a linear piece
+    staff, only,
     -- * Pitch
     inKey, degrees,
     -- * Dynamics
@@ -42,10 +56,11 @@ module Harmonic.Interface.Tidal.Score (
 import Data.Char (toLower)
 import Data.Foldable (toList)
 import Data.List (sort)
+import qualified Data.Map.Strict as Map
 import Text.Read (readMaybe)
 import Sound.Tidal.Context
 import Harmonic.Interface.Tidal.Bridge (degreeLookup, closedPosition)
-import Harmonic.Interface.Tidal.Form (Kinetics(..), IK)
+import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, inBlock)
 import qualified Harmonic.Rules.Types.Harmony as H
 import Harmonic.Rules.Types.Pitch (NoteName, PitchClass(..), pitchClass, mkPitchClass, sharp)
 import qualified Harmonic.Rules.Types.Progression as Pr
@@ -53,18 +68,77 @@ import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import Harmonic.Rules.Types.ProgressionContext (Layer)
 import qualified Harmonic.Rules.Types.Scale as Sc
 
--- | A block of a score: bars @b1@ to @b2@ inclusive, 1-indexed, four cycles
--- per bar, as a 'seqP' triple. 'seqP' starts each block's pattern from its
--- own cycle 0, so the same mininotation reads the same at bar 1 and at bar 17.
+-- | A block of a score: bars @b1@ to @b2@ inclusive, four cycles per bar,
+-- bar 1 at cycle 0 and bar 0 the four cycles before it, as a 'seqP' triple.
+-- 'seqP' starts each block's pattern from its own cycle 0, so the same
+-- mininotation reads the same at bar 1 and at bar 17. What the lines read
+-- from their 'IK' stays on the piece clock ('Harmonic.Interface.Tidal.Form.pieceClock'):
+-- a block at bar 17 hears bar 17's chord, kinetics and dynamics.
 bars :: Time -> Time -> Pattern a -> (Time, Time, Pattern a)
-bars b1 b2 p = ((b1 - 1) * 4, b2 * 4, p)
+bars b1 b2 p = (c, b2 * 4, inBlock (sam c) p)
+  where c = (b1 - 1) * 4
 
--- | Sequence a list of blocks with @pre@ bars of pre-roll, so the count-in,
--- the clock start and any controller resets land before bar 1 begins at
--- cycle @pre * 4@. Pair it with 'Harmonic.Interface.Tidal.Form.preroll' on
--- the form, so the two clocks agree.
-score :: Int -> [(Time, Time, Pattern a)] -> Pattern a
-score pre = rotR (fromIntegral pre * 4) . seqP
+-- | Sequence a list of blocks into one piece.
+score :: [(Time, Time, Pattern a)] -> Pattern a
+score = seqP
+
+-- | The piece from bar @a@ on: bar @a@ sounds at cycle 0, and everything
+-- before cycle 0 (bar 0: the count-in, the MIDI Start, a written pickup)
+-- plays as written. An event that begins before bar @a@ is not heard; one
+-- that begins inside it keeps its full length. Bars shift by whole cycles, so
+-- a per-cycle pattern (the MIDI clock, a constant tempo) is unchanged.
+fromBar :: Time -> Pattern a -> Pattern a
+fromBar a = rehearse a id
+
+-- | Bars @a@ to @b@ inclusive, once, after bar 0 as 'fromBar'; silence after
+-- bar @b@, the MIDI clock included.
+betweenBars :: Time -> Time -> Pattern a -> Pattern a
+betweenBars a b = rehearse a (playFor 0 ((b - a + 1) * 4))
+
+-- | Bars @a@ to @b@ inclusive, repeated, after bar 0 as 'fromBar'. Each pass
+-- reads the same cycles of the piece, so a block's clock and the form's
+-- dynamics restart with it.
+loopBars :: Time -> Time -> Pattern a -> Pattern a
+loopBars a b = rehearse a (timeLoop (pure ((b - a + 1) * 4)))
+
+-- | Label a line, or a stack of lines, as belonging to section @name@: the
+-- stream a launcher line plays it on. Orchestral instruments carry their
+-- family already (@\"wind\"@, @\"brss\"@, @\"perc\"@, @\"strg\"@);
+-- @staff@ moves one elsewhere (@staff \"solo\" $ violin1' …@) and places a
+-- line that has no family (a synth, the drum kit, a piano @degrees@ line).
+-- The outermost label wins. Outside a request from 'only' it is the
+-- identity, so a kinetic piece is unaffected.
+staff :: String -> ControlPattern -> ControlPattern
+staff name p = p { query = q, pureValue = Nothing }
+  where
+    q st = case Map.lookup sectionKey (controls st) of
+      Just (VS want)
+        | want == name -> map (fmap (Map.insert staffKey (VS name)))
+                              (query p st { controls = Map.delete sectionKey (controls st) })
+        | otherwise    -> []
+      _ -> query p st
+
+-- | The lines of a linear piece that belong to section @name@: those its
+-- 'staff' labels (or their instruments' families) place there. A line with
+-- no label plays only under @\"tutti\"@, which is the whole piece.
+only :: String -> ControlPattern -> ControlPattern
+only "tutti" p = p
+only name p = p { query = q, pureValue = Nothing }
+  where
+    q st = [ fmap (Map.delete staffKey) e
+           | e <- query p st { controls = Map.insert sectionKey (VS name) (controls st) }
+           , Just (VS lbl) <- [Map.lookup staffKey (value e)], lbl == name ]
+
+-- The section 'only' asks for, carried down the query; the label 'staff'
+-- stamps on its events while one is asked for.
+sectionKey, staffKey :: String
+sectionKey = "_section"
+staffKey   = "_staff"
+
+-- Bar 0 as written; from cycle 0, bar @a@ onward through @window@.
+rehearse :: Time -> (Pattern a -> Pattern a) -> Pattern a -> Pattern a
+rehearse a window pat =
+  stack [filterWhen (< 0) pat, filterWhen (>= 0) (window (rotL ((a - 1) * 4) pat))]
 
 -- | A one-bar progression context for a key: the tonic triad on T (the
 -- mode's degrees 1 3 5, so a minor key gives a minor triad and Lydian a

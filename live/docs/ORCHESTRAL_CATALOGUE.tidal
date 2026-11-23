@@ -137,9 +137,9 @@ once $ note "0" # ch 16 # legato 0.8 # divisi3
 
 -- ── SUBKICK (via "thru" device, Ch 10) ──────────────────
 
--- Sub pitches: C2-B2 (MIDI 36-47), mapped from harmonic root
--- Kick: fixed C3 (MIDI 48)
--- Silence (no sample): B1 (MIDI 35)
+-- Sub pitches: MIDI 12-23 (MPC C-1-B-1), mapped from harmonic root
+-- Kick: fixed MIDI 24 (MPC C0)
+-- Silence (no sample): MIDI 11 (MPC B-2)
 
 
 -- ══════════════════════════════════════════════════════════
