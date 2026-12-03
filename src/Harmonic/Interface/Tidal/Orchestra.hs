@@ -59,6 +59,7 @@ module Harmonic.Interface.Tidal.Orchestra (
     horn', trombone', basstrom',
     harp', timpani',
     violin1', violin2', viola', cello', contrabass',
+    continuo',
 
     -- * Unpitched percussion
     bassdrum, tamtam, tambourine, triangle, woodblock,
@@ -79,7 +80,7 @@ import qualified Data.Map.Strict as Map
 import Harmonic.Interface.Tidal.Bridge (VoiceFunction, arrange, overlapF)
 import Harmonic.Interface.Tidal.Form (IK)
 import Harmonic.Interface.Tidal.Instruments (ch, vel)
-import Harmonic.Interface.Tidal.Score (dyn, degrees, staff)
+import Harmonic.Interface.Tidal.Score (dyn, degrees, staff, marked)
 import Harmonic.Interface.Tidal.Form (Kinetics(..))
 import Harmonic.Interface.Tidal.Utils (oct)
 import Harmonic.Rules.Types.ProgressionContext (Layer(..))
@@ -275,7 +276,7 @@ instrument fam bounds chan lyr ki k vl vf v =
 -- octave does above.
 instrument' :: String -> (Int, Int) -> Int -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
 instrument' fam bounds chan lyr octv dy k degs =
-    staff fam $ clip bounds $ note (degrees lyr octv k degs) # ch chan # vel (dyn dy) |* vel (kDynamic (fst k))
+    staff fam $ marked dy $ clip bounds $ note (degrees lyr octv k degs) # ch chan # vel (dyn dy) |* vel (kDynamic (fst k))
 
 -------------------------------------------------------------------------------
 -- Pitched instruments (partial application of instrument)
@@ -339,6 +340,16 @@ violin2'   = instrument' "strg" violin2Range . rigViolin2
 viola'     = instrument' "strg" violaRange . rigViola
 cello'     = instrument' "strg" celloRange . rigCello
 contrabass' = instrument' "strg" contrabassRange . rigContrabass
+
+-- | The continuo: whichever keyboard or plucked voice 'rigContinuo' carries
+-- (harpsichord, organ, harp — chosen by @setContinuo@ in the boot file), in
+-- score mode, in its own section @"continuo"@. Its range is the keyboard
+-- continuo's compass, F1–F6, which the calibrated harpsichord voice spans.
+continuo' :: Rig -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
+continuo' = instrument' "continuo" continuoRange . rigContinuo
+
+continuoRange :: (Int, Int)
+continuoRange = (-31, 29)   -- F1–F6 (MIDI 29–89)
 
 -- Range limits of the orchestral sampler patches, shared by both forms.
 fluteRange, piccoloRange, oboeRange, clarinetRange, bassoonRange, hornRange, tromboneRange, basstromRange, harpRange, timpaniRange, violin1Range, violin2Range, violaRange, celloRange, contrabassRange :: (Int, Int)

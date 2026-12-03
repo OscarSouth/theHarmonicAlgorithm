@@ -38,7 +38,8 @@ import Harmonic.Lib
 import qualified Harmonic.Interface.Tidal.Orchestra as O
 import qualified Sound.Osc.Fd as Osc
 import qualified Sound.Osc.Transport.Fd.Udp as Osc
-import Control.Concurrent (threadDelay, readMVar)
+import Control.Concurrent (threadDelay, readMVar, forkIO, killThread, ThreadId, newMVar, swapMVar)
+import Control.Exception (SomeException, try, evaluate)
 import qualified Data.Map as Map
 import Sound.Tidal.ID (ID (..))
 
@@ -126,14 +127,63 @@ let p = streamReplace tidal
 -- Launch / hush
 --
 -- `launch` silences every running stream except "transport", the MIDI clock
--- runSync owns, so a section commented out of a launcher always goes quiet.
+-- runSync owns, so a section commented out of a launcher always goes quiet;
+-- it stops the info panel too, which a launcher's `,info k` line restarts.
 -- Sections take the shared family names (wind, brss, strg, perc, continuo,
 -- solo, tutti; tempo on "t"), so a launcher reads the same in every piece.
 -------------------------------------------------------------------------------
 
+-- The info panel's thread, and the bars `runSyncLoop` is repeating.
+infoThread <- newMVar (Nothing :: Maybe ThreadId)
+rehearsalLoop <- newMVar (Nothing :: Maybe (Time, Time))
+
+:{
+stopInfo :: IO ()
+stopInfo = do
+  running <- swapMVar infoThread Nothing
+  case running of
+    Nothing -> pure ()
+    Just t  -> killThread t >> postPanel [] >> pure ()
+:}
+
+-- `,info k` in a launcher: the tidal-monitor window shows four lines for each
+-- bar as it begins: the bar, tempo and the form's levels; this bar's and the
+-- next bar's harmony (chord | pentatonic | mode); and the sounding streams
+-- with their marks and direction. Muted streams are left out, and a solo
+-- leaves only the soloed. Bars are four cycles, and the panel starts at the
+-- count-in (cycle -4): earlier cycles are the clock settling after runSync's
+-- reset, which takes effect on the next frame.
+:{
+info :: IK -> IO ()
+info k = do
+  stopInfo
+  t <- forkIO (threadDelay 100000 >> go Nothing)
+  _ <- swapMVar infoThread (Just t)
+  pure ()
+  where
+    go shown = do
+      now <- streamGetNow tidal
+      let bar = 4 * fromIntegral (floor (now / 4) :: Int)
+      if Just bar == shown || now < -4 then threadDelay 20000 >> go shown else do
+        pmap <- readMVar (sPMapMV tidal)
+        gf   <- readMVar (sGlobalFMV tidal)
+        st   <- readMVar (sStateMV tidal)
+        cps  <- streamGetCPS tidal
+        lp   <- readMVar rehearsalLoop
+        let soloing = any psSolo (Map.elems pmap)
+            streams = [ (name, psPattern ps) | (name, ps) <- Map.toList pmap
+                      , not (psMute ps), not soloing || psSolo ps ]
+            ls = infoLines k gf lp streams st (realToFrac cps) bar
+        r <- try (evaluate (length (concat ls)))
+        ok <- either (\e -> postPanel ["info: " ++ takeWhile (/= '\n') (show (e :: SomeException))])
+                     (const (postPanel ls)) r
+        if ok then go (Just bar) else putStrLn "info: no tidal-monitor listening on :5000"
+:}
+
 :{
 launch :: IO ()
 launch = do
+  stopInfo
   playing <- Map.keys <$> readMVar (sPMapMV tidal)
   mapM_ (\k -> p (ID k) silence) (filter (/= "transport") playing)
 :}
@@ -202,6 +252,7 @@ violin2'    = O.violin2' rig
 viola'      = O.viola' rig
 cello'      = O.cello' rig
 contrabass' = O.contrabass' rig
+continuo'   = O.continuo' rig
 bassdrum   = O.bassdrum rig
 tamtam     = O.tamtam rig
 tambourine = O.tambourine rig
@@ -314,6 +365,7 @@ lfo wave lo hi = segment 16 $ range lo hi wave
 :{
 runSyncWith :: (ControlPattern -> ControlPattern) -> Double -> IO ()
 runSyncWith warp tempo = do
+  _ <- swapMVar rehearsalLoop Nothing
   hush
   once $ midicmd "stop" # midi
   p "transport" silence
@@ -335,10 +387,14 @@ runSyncBetween :: Time -> Time -> Double -> IO ()
 runSyncBetween a b = runSyncWith (betweenBars a b)
 
 runSyncLoop :: Time -> Time -> Double -> IO ()
-runSyncLoop a b = runSyncWith (loopBars a b)
+runSyncLoop a b tempo = do
+  runSyncWith (loopBars a b) tempo
+  _ <- swapMVar rehearsalLoop (Just (a, b))
+  pure ()
 
 stopSync :: IO ()
 stopSync = do
+  stopInfo
   once $ midicmd "stop" # midi
   p "transport" silence
   all id

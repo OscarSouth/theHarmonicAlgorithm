@@ -21,6 +21,7 @@ module Harmonic.Interface.Tidal.Recall
   , recallE
   , renderChart
   , renderState
+  , renderProv
   , parseState
   , familyWord
   ) where

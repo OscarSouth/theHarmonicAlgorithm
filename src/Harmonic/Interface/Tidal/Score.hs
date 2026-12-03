@@ -43,10 +43,14 @@
 module Harmonic.Interface.Tidal.Score (
     -- * Blocks
     bars, score,
+    -- * The order the bars are played in
+    assemble, assembleK,
     -- * Rehearsal
     fromBar, betweenBars, loopBars,
     -- * Sections of a linear piece
     staff, only,
+    -- * The info panel's view of a line
+    marked, infoQuery, markOf,
     -- * Pitch
     inKey, degrees,
     -- * Dynamics
@@ -81,6 +85,79 @@ bars b1 b2 p = (c, b2 * 4, inBlock (sam c) p)
 -- | Sequence a list of blocks into one piece.
 score :: [(Time, Time, Pattern a)] -> Pattern a
 score = seqP
+
+-- | The order the printed bars are played in, written as they are printed:
+-- bar numbers as in 'bars' and the repeat signs between them, separated by
+-- spaces.
+--
+-- @
+-- order = "|: 1-8 :| |: 9-16 :|"            -- two repeated strains
+-- order = "|: 1-6 [1. 7] :| [2. 8] 9-12"    -- first and second endings
+-- piece k = assemble order $ score [...]
+-- @
+--
+-- * @5@, @1-8@: a printed bar, a range of printed bars.
+-- * @|:@ starts a repeat; @:|@ plays the bars since the last @|:@ again (with
+--   no @|:@, since the last @:|@ or the start); @:|:@ is both.
+-- * @[1. …]@ is a first ending, played on the first pass only; the @[2. …]@
+--   after the @:|@ ends the second pass.
+--
+-- The repeated bars are the written score moved in time, so its lines read
+-- the key, kinetics and dynamics of the printed bar, and the editor lights the
+-- same literals on every pass. An event belongs to the pass its onset falls in
+-- and keeps its full length. Bar 0 plays as written; after the last bar,
+-- silence. Bar numbers outside the score ('fromBar', @runSyncFrom@, the info
+-- panel) count the bars as played. A token it cannot read is an error that
+-- names it.
+assemble :: String -> Pattern a -> Pattern a
+assemble order pat = stack (filterWhen (< 0) pat : zipWith pass starts runs)
+  where
+    runs       = runsOf order
+    len (a, b) = (b - a + 1) * 4
+    starts     = scanl (+) 0 (map len runs)
+    pass c (a, b) = filterWhen (\t -> t >= c && t < c + len (a, b)) (rotR (c - (a - 1) * 4) pat)
+
+-- | The same order for a context read outside the score: the launcher's
+-- @info@ and @display@ read @k@ bar by bar as played, so they take
+-- @assembleK order k@ to show the printed bar's key on every pass. The lines
+-- inside 'assemble' read the plain @k@.
+assembleK :: String -> IK -> IK
+assembleK order (kin, sel) =
+  ( kin { kSignal  = assemble order (kSignal kin)
+        , kDynamic = assemble order (kDynamic kin)
+        , kProg    = assemble order (kProg kin) }
+  , assemble order sel )
+
+-- The printed bar ranges of an 'assemble' order, in the order they play.
+-- Reading left to right: @done@ has been played; @both@ holds the bars since
+-- the last repeat sign, which both passes play; @v1@ the first ending.
+runsOf :: String -> [(Time, Time)]
+runsOf order = go (words (concatMap pad order)) [] [] [] False
+  where
+    pad c = if c == '[' || c == ']' then [' ', c, ' '] else [c]
+    go [] done both v1 _ = done ++ both ++ v1
+    go (t : ts) done both v1 first = case t of
+      "|:"  -> go ts (done ++ both ++ v1) [] [] False
+      ":|"  -> go ts (done ++ both ++ v1 ++ both) [] [] False
+      ":|:" -> go (":|" : "|:" : ts) done both v1 first
+      "["   -> case ts of
+                 "1." : rest -> go rest done both v1 True
+                 "2." : rest -> go rest done both v1 False
+                 _           -> bad t
+      "]"   -> go ts done both v1 False
+      _     -> case barRange t of
+                 Just r | first     -> go ts done both (v1 ++ [r]) first
+                        | otherwise -> go ts done (both ++ [r]) v1 first
+                 Nothing            -> bad t
+    barRange t = case break (== '-') t of
+      (a, "")      -> (\x -> (x, x)) <$> bar a
+      (a, '-' : b) -> do { x <- bar a; y <- bar b; if x <= y then Just (x, y) else Nothing }
+      _            -> Nothing
+    bar w = case readMaybe w :: Maybe Int of
+      Just b | b >= 1 -> Just (fromIntegral b)
+      _               -> Nothing
+    bad t = error ("assemble: cannot read " ++ show t ++ " in " ++ show order
+                   ++ ": write bars as 5 or 1-8, between |: :| :|: [1. …] [2. …]")
 
 -- | The piece from bar @a@ on: bar @a@ sounds at cycle 0, and everything
 -- before cycle 0 (bar 0: the count-in, the MIDI Start, a written pickup)
@@ -128,6 +205,30 @@ only name p = p { query = q, pureValue = Nothing }
     q st = [ fmap (Map.delete staffKey) e
            | e <- query p st { controls = Map.insert sectionKey (VS name) (controls st) }
            , Just (VS lbl) <- [Map.lookup staffKey (value e)], lbl == name ]
+
+-- | Under an 'infoQuery', stamp each event with its written dynamic mark,
+-- sampled from @dy@ at the onset as the line's velocity is. Outside one it is
+-- the identity, so nothing extra reaches the MIDI target.
+marked :: Pattern String -> ControlPattern -> ControlPattern
+marked dy p = p { query = q, pureValue = Nothing }
+  where
+    q st | Map.member infoKey (controls st) = query (p # pS markKey dy) st
+         | otherwise                        = query p st
+
+-- | Query controls that ask the lines for what the info panel shows (their
+-- written marks), on top of the stream's own controls.
+infoQuery :: ValueMap -> ValueMap
+infoQuery = Map.insert infoKey (VB True)
+
+-- | The written mark an event carries under an 'infoQuery'.
+markOf :: ValueMap -> Maybe String
+markOf v = case Map.lookup markKey v of
+  Just (VS m) -> Just m
+  _           -> Nothing
+
+infoKey, markKey :: String
+infoKey = "_info"
+markKey = "_mark"
 
 -- The section 'only' asks for, carried down the query; the label 'staff'
 -- stamps on its events while one is asked for.

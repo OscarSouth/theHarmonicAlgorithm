@@ -518,10 +518,16 @@ annotated copy of the resulting block.
 | **Show error notifications** | off | Otherwise every line stack or GHC writes to stderr raises a modal notification, including ordinary build chatter. Errors still appear in the plugin console. |
 | **SuperDirt → autostart** | on | Starts SuperCollider with `superdirt_startup.scd` from the project root. |
 
-> **No plugin source edit is required.** Earlier setups patched `stackPrefix` in the
-> package's `lib/ghc.js`. That constant is reachable only through `case 'stack':` — with
-> Interpreter `default` and a `ghciPath`, which the `-O2` wrapper needs anyway, the branch
-> never runs. Nothing in the tidalcycles package needs modifying for this project.
+> **Two plugin source edits, both applied by `scripts/pulsar-apply-patches`.** `ppm install`
+> replaces the package directory and drops them silently, so run the script after every
+> plugin upgrade and restart Pulsar:
+>
+> - `lib/console-view.js` mirrors the plugin console to the tidal-monitor (`:5000`).
+> - `lib/event-highlighter.js` keeps event highlighting alive and makes the outline white
+>   (see the next section).
+>
+> `lib/ghc.js` needs no edit: its `stackPrefix` is reachable only through `case 'stack':`,
+> and with Interpreter `default` and a `ghciPath` that branch never runs.
 
 Pulsar omits any setting equal to its schema default when it rewrites `config.cson`, and
 `default` *is* the default for Interpreter — so that line may disappear on its own.
@@ -546,6 +552,15 @@ Two smaller consequences of the same rewriting: the regex is naive (`/"([^"]*)"/
 escaped quotes inside a pattern mis-pair; and its exception rule tests the text before
 the quote for `p` followed by a space, which anything containing `chop `, `up ` or
 `jux ` matches by accident — those strings silently lose their highlight.
+
+**Row 1 is not an editor line.** The plugin maps a highlight back to its literal by the row
+`deltaContext` gave it, counted from 1. A literal Tidal parsed itself carries row 1 too:
+the boot file's helpers (runSync's MIDI clock, `preroll`, `once $ midicmd …`) and any literal
+the exception rule skipped (`warp "<…>"`). The stock plugin reads those as the session's
+first evaluated literal. If none exists yet, as when `runSync tempo` runs before any
+pattern, it throws inside its animation loop, and highlighting stays dead until Pulsar
+restarts. The patch numbers rewritten literals from 1 and skips any id it has no entry
+for, so these events light nothing.
 
 ### Snippets
 

@@ -277,6 +277,7 @@ module Harmonic.Lib (
   module Harmonic.Interface.Tidal.Utils,
   module Harmonic.Interface.Tidal.Motif,
   module Harmonic.Interface.Tidal.Display,
+  module Harmonic.Interface.Tidal.Info,
   module Harmonic.Interface.Tidal.Devices.S1,
   module Harmonic.Interface.Tidal.Devices.P6,
   module Harmonic.Interface.Tidal.Devices.RC10R,
@@ -377,6 +378,7 @@ import Harmonic.Interface.Tidal.Score
 import Harmonic.Interface.Tidal.Utils
 import Harmonic.Interface.Tidal.Motif
 import Harmonic.Interface.Tidal.Display
+import Harmonic.Interface.Tidal.Info
 import Harmonic.Interface.Tidal.Devices.S1
 import Harmonic.Interface.Tidal.Devices.P6
 import Harmonic.Interface.Tidal.Devices.RC10R

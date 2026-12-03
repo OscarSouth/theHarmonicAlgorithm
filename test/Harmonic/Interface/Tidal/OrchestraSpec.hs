@@ -330,6 +330,14 @@ spec = do
       evs (piccolo' jv1010 M 2 "p" keyC "0 1") `shouldBe` [(Just 14, Just 0.40, Just 0)]   -- C5 is below its floor, D5 is the floor
       evs (piccolo' jv1010 M 5 "p" keyC "0 1") `shouldBe` [(Just 48, Just 0.40, Just 0)]   -- C8 is the ceiling, D8 is above it
 
+    it "continuo' plays on the rig's continuo channel, F1 to F6, in the continuo section" $ do
+      let keyF = lK 1 1 (inKey Pitch.F "major") (pure 1)
+          chan = Just (fromIntegral (rigContinuo jv1010 - 1))
+      evs (continuo' jv1010 M 1 "p" keyF "0") `shouldBe` [(Just 5, Just 0.40, chan)]       -- F4
+      map (\(n, _, _) -> n) (evs (continuo' jv1010 M (-2) "p" keyF "-1 0")) `shouldBe` [Just (-31)]   -- E1 is below the floor, F1 sounds
+      map (\(n, _, _) -> n) (evs (continuo' jv1010 M 3 "p" keyF "0 1")) `shouldBe` [Just 29]          -- F6 is the ceiling, G6 is above it
+      length [ e | e <- queryArc (only "continuo" (continuo' jv1010 M 1 "p" keyF "0")) (Arc 0 1), eventHasOnset e ] `shouldBe` 1
+
     it "answers to the articulation tags" $
       map (\(_, _, c) -> c) (evs (cello' jv1010 T 0 "p" keyC "0" # pizz jv1010)) `shouldBe` [Just 11]
 

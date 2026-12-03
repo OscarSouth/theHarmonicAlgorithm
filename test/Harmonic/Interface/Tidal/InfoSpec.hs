@@ -1,0 +1,81 @@
+-- |
+-- Module      : Harmonic.Interface.Tidal.InfoSpec
+-- Description : The performer's panel: bars, harmony columns, sections
+
+module Harmonic.Interface.Tidal.InfoSpec (spec) where
+
+import Test.Hspec
+import qualified Data.Map.Strict as Map
+import qualified Data.Sequence as Seq
+import Data.List (isInfixOf)
+
+import Harmonic.Interface.Tidal.Info (infoLines)
+import Harmonic.Interface.Tidal.Score (inKey, loopBars, dyn, degrees)
+import Harmonic.Interface.Tidal.Form (IK, lK, iK, rh)
+import Harmonic.Interface.Tidal.Arranger (fuse)
+import Harmonic.Interface.Tidal.Bridge (warp)
+import Harmonic.Interface.Tidal.Orchestra (flute', violin1')
+import Harmonic.Interface.Tidal.Devices.JV1010 (jv1010)
+import qualified Harmonic.Rules.Types.Pitch as Pitch
+import qualified Harmonic.Rules.Types.ProgressionContext as PC
+import Harmonic.Rules.Types.ProgressionContext (Layer(..))
+import qualified Harmonic.Rules.Types.Scale as Sc
+import Sound.Tidal.Context hiding (loop)
+
+-- The Air's key: D major, D lydian, E harmonic minor; bar 2 turns lydian on beat 2.
+air :: IK
+air = iK 52 [rh 1 1 1 key] (warp "<1 [1 2 1 1] 3 1 2 1>")
+  where key = fuse [inKey Pitch.D "major", inKey Pitch.D "lydian", inKey Pitch.E "harmonic minor"]
+
+panel :: IK -> [(String, ControlPattern)] -> Time -> [String]
+panel k streams = infoLines k id Nothing streams Map.empty (52 / 60)
+
+spec :: Spec
+spec = do
+  describe "the bar line" $ do
+    it "names the bar, the tempo, the form's levels and the loop" $ do
+      head (panel air [] 4) `shouldBe` "BAR 2  | ♩ 52 | kin 1.00 → | dyn 1.00 →"
+      head (infoLines air (loopBars 1 3) (Just (1, 3)) [] Map.empty (52 / 60) 8)
+        `shouldBe` "BAR 3  | ♩ 52 | kin 1.00 → | dyn 1.00 → | loop 1–3"
+
+    it "shows a form bar once a kinetic form loops past its length" $
+      head (panel (iK 120 [rh 1 1 0.5 (inKey Pitch.D "major"), rh 3 1 1 (inKey Pitch.D "major")] "1") [] 20)
+        `shouldSatisfy` isInfixOf "BAR 6  | ♩ 52 | form 2/2"
+
+    it "a level fed by a controller has no direction" $ do
+      let k = lK (cF 0 "kin") 0.5 (inKey Pitch.D "major") "1"
+      head (infoLines k id Nothing [] (Map.fromList [("kin", VF 0.7)]) 1 0)
+        `shouldSatisfy` isInfixOf "kin 0.70 ·"
+
+  describe "NOW and NEXT" $ do
+    it "splits a column that changes inside the bar, repeats as //, and leaves the others whole" $
+      take 2 (drop 1 (panel air [] 4)) `shouldBe`
+        [ "NOW    | D maj | D penta . A penta . D penta . // | D Ionian . D Lydian . D Ionian . //"
+        , "NEXT   | E min | Gb iwato                         | E Harm_Min" ]
+
+    it "NEXT at the end of a rehearsal loop is the loop's first bar" $
+      (infoLines air (loopBars 1 3) (Just (1, 3)) [] Map.empty 1 8 !! 2) `shouldBe` "NEXT   | D maj | D penta  | D Ionian"
+
+    it "a change off the 1-2-3-4 grid reads complex" $ do
+      let k = iK 52 [rh 1 1 1 (fuse [inKey Pitch.D "major", inKey Pitch.D "lydian"])] (warp "[1 2 2 2 2 2 2 2]")
+      (panel k [] 0 !! 1) `shouldBe` "NOW    | D maj | complex | complex"
+
+    it "the chromatic key reads chromatic" $
+      take 2 (drop 1 (panel (iK 80 [rh 1 1 1 (inKey Pitch.C "chromatic")] "1") [] 0))
+        `shouldBe` ["NOW    | chromatic", "NEXT   | chromatic"]
+
+    it "a strata progression shows its tristrata and label" $ do
+      let pc = (inKey Pitch.D "major") { PC.pcProvenance = Just (Seq.singleton (Sc.Tristrata Sc.I Sc.V Sc.X, Sc.V)) }
+      (panel (iK 80 [rh 1 1 1 pc] "1") [] 0 !! 1) `shouldBe` "NOW    | D maj | I-V-X·V | D Ionian"
+
+  describe "the sections" $ do
+    let k = iK 52 [rh 1 1 1 (inKey Pitch.D "major")] "1"
+    it "each sounding stream with its written marks, quiet to loud, and its direction" $
+      last (panel k [("wind", flute' jv1010 M 1 "[mf p]" k "[0 1]"), ("strg", violin1' jv1010 M 1 "p" k "[0 ~]")] 0)
+        `shouldBe` "|| wind p–mf → || strg p → ||"
+
+    it "a line without marks shows its direction; a silent stream is left out; a stream ending falls" $ do
+      let pno = note (degrees M 1 k "0") # s "thru" # amp 0.5
+          ends = playFor 0 4 (violin1' jv1010 M 1 "p" k "0")
+      last (panel k [("grnd", pno), ("wind", silence), ("strg", ends)] 0) `shouldBe` "|| strg p ↘ || grnd → ||"
+      last (panel k [("wind", silence)] 0) `shouldBe` "|| tacet ||"

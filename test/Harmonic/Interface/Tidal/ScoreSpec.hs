@@ -160,6 +160,54 @@ spec = do
       let blk = score [bars 2 3 (third (kOf two (warp "<1 2>")))]
       notesAt (fromBar 3 blk) 0 `shouldBe` notesAt blk 8
 
+  describe "assemble" $ do
+    -- bar 0 marked 0, then each bar n marked by its number
+    let piece = score (bars 0 0 (pure 0) : [ bars n n (pure (round n)) | n <- [1 .. 4] ]) :: Pattern Int
+        barsOf pat c0 c1 = [ v | (t, v) <- onsets pat (Arc c0 c1), t == fromIntegral (floor t :: Int), (floor t :: Int) `mod` 4 == 0 ]
+
+    it "plays a repeat, then silence" $ do
+      barsOf (assemble "|: 1-2 :| 3-4" piece) 0 32 `shouldBe` [1, 2, 1, 2, 3, 4]
+      onsets (assemble "|: 1-2 :| 3-4" piece) (Arc 24 40) `shouldBe` []
+
+    it "repeats from the start when no |: opens the repeat" $
+      barsOf (assemble "1-2 :| 3 4" piece) 0 32 `shouldBe` [1, 2, 1, 2, 3, 4]
+
+    it "plays two repeated strains, and :|: between them" $ do
+      barsOf (assemble "|: 1-2 :| |: 3-4 :|" piece) 0 40 `shouldBe` [1, 2, 1, 2, 3, 4, 3, 4]
+      barsOf (assemble "|: 1-2 :|: 3-4 :|" piece) 0 40 `shouldBe` [1, 2, 1, 2, 3, 4, 3, 4]
+
+    it "plays first and second endings" $
+      barsOf (assemble "|: 1-2 [1. 3] :| [2. 4]" piece) 0 32 `shouldBe` [1, 2, 3, 1, 2, 4]
+
+    it "the whole score once is the score" $ do
+      onsets (assemble "1-4" piece) (Arc (-4) 16) `shouldBe` onsets piece (Arc (-4) 16)
+      barsOf (assemble "3" piece) 0 8 `shouldBe` [3]
+
+    it "keeps bar 0 as written" $
+      onsets (assemble "3-4 1" piece) (Arc (-4) 0) `shouldBe` onsets piece (Arc (-4) 0)
+
+    it "names a token it cannot read" $ do
+      evaluate (length (onsets (assemble "|: 1-2 :| 3\x2013\&4" piece) (Arc 0 4))) `shouldThrow` anyErrorCall
+      evaluate (length (onsets (assemble "4-2" piece) (Arc 0 4))) `shouldThrow` anyErrorCall
+
+    it "a run reads the key of its printed bar" $ do
+      let two  = fuse [inKey Pitch.D "major", inKey Pitch.D "lydian"]
+          k    = iK 120 [rh 1 1 1 two] (warp "<1 2>")            -- printed bar 1: state 1, bar 2: state 2
+          line = score [bars 1 2 (degrees M 0 k "3")]             -- G3 (-5) or G#3 (-4), once a cycle
+          at c = map snd (onsets (assemble "2 1-2" line) (Arc c (c + 1)))
+      map at [0, 4, 8] `shouldBe` [[-4], [-5], [-4]]
+
+    it "assembleK gives the launcher the printed bar's key on every pass" $ do
+      let two = fuse [inKey Pitch.D "major", inKey Pitch.D "lydian"]
+          k   = iK 120 [rh 1 1 1 two] (warp "<1 2>")
+          sel c = map snd (onsets (snd (assembleK "2 1-2" k)) (Arc c (c + 1)))
+      map sel [0, 4, 8] `shouldBe` [[2], [1], [2]]
+
+    it "keeps a held note's full length when it ends a run" $ do
+      let long = score [(0, 8, slow 8 (pure 'L'))]                -- one note across bars 1 and 2
+      [ (start (part e), stop (wholeOrPart e)) | e <- queryArc (assemble "|: 1-2 :|" long) (Arc 8 9), eventHasOnset e ]
+        `shouldBe` [(8, 16)]
+
   describe "fromBar / betweenBars / loopBars" $ do
     -- bar 0 'z', then each bar n marked by its number
     let piece = score (bars 0 0 (pure 0) : [ bars n n (pure (round n)) | n <- [1 .. 8] ]) :: Pattern Int

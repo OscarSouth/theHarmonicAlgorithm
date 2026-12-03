@@ -147,6 +147,7 @@ library:
     - Harmonic.Interface.Tidal.Utils
     - Harmonic.Interface.Tidal.Motif
     - Harmonic.Interface.Tidal.Display
+    - Harmonic.Interface.Tidal.Info
     - Harmonic.Interface.Tidal.Devices.S1
     - Harmonic.Interface.Tidal.Devices.P6
     - Harmonic.Interface.Tidal.Devices.JV1010

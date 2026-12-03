@@ -1878,6 +1878,7 @@ stopSync >> hush
 --             [wind, strg] = section piece <$> ["wind", "strg"] · staff "moog"
 --             runSync tempo · runSyncFrom a · runSyncBetween a b
 --             runSyncLoop a b · stopSync · preroll 4 d · tempi blocks
+--             info k (bar · harmony now and next · sections, on the tidal-monitor)
 --             dyn "p" · ramp lo hi · flute' M 1 "p" k degrees
 --
 -- Explicit: fromChords [[0,4,7], ...] · prog (notesToPCs <$> [[C,E,G]])

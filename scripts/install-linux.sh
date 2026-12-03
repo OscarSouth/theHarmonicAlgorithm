@@ -198,8 +198,9 @@ fi
 # --check reports whether the patch is present rather than announcing an action,
 # so an already-correct install shows nothing pending.
 if [ "$CHECK" -eq 1 ]; then
-  if grep -q "async sendToListener" "$PKG/lib/console-view.js" 2>/dev/null; then
-    ok "listener patch: present"
+  if grep -q "async sendToListener" "$PKG/lib/console-view.js" 2>/dev/null &&
+     grep -q "this.eventIds = \[null\]" "$PKG/lib/event-highlighter.js" 2>/dev/null; then
+    ok "listener + highlight patches: present"
   else
     ok "would: scripts/pulsar-apply-patches"
   fi
