@@ -743,3 +743,48 @@ of any machine that has been idle.
   `boeing drone timbre`, `boeing impact timbre`, `electric bass overtones`, `juno`,
   `piano timbre`, `sh101`, `sine wave timbre`. They are v2-era API and would need porting.
   Decide whether they belong in `live/local/` or upstream.
+
+---
+
+## Second Mac — macOS → macOS (December 2026)
+
+The rig moves from the Mac it was written on to a new one, by clone and
+`scripts/install-macos.sh`. This section is the working record of that move: the
+script was written and checked on the old machine, and is to be corrected against
+the new one as each step meets it. Fill it in as you go; fold lasting findings into
+the script and delete what they supersede.
+
+**Layout.** The checkout lives at `~/theHarmonicAlgorithm`, as on Linux, with
+`~/.stack/global-project` symlinked to it (step 0). On the old Mac the checkout *is*
+`~/.stack/global-project`, so that step has only ever been seen answering "resolves
+to this checkout".
+
+**Known before leaving the old machine** (`--check`, macOS 26.6, arm64, 2026-12-10):
+
+- Steps 0–3, 5, 6 and 8 report correct. Step 9 has never run here: the launcher was
+  reached through zsh functions holding an absolute path, which the symlink in
+  `~/.local/bin` replaces.
+- **The plugin patches are gone on the old Mac.** `tidalcycles` was upgraded to 4.3.0
+  on 27 November and neither the console bridge nor the Hydra patch is present, with
+  no symptom reported: the failure §18 describes. `scripts/pulsar-apply-patches` has
+  not been run against 4.3.0 on either platform; expect its anchors to need checking.
+- `pulsar` and `ppm` are on `PATH` here only because of symlinks made by hand into
+  `/usr/local/bin`. The script falls back to the tools inside `Pulsar.app` and
+  `SuperCollider.app`; that fallback is untested.
+- `timeout` and `sha256sum` are replaced by a `perl` alarm and `shasum -a 256`.
+  Step 11 (`--with-graph`) has not been run on macOS at all.
+- SuperCollider is 3.14.0 here; the quarks are SuperDirt, Dirt-Samples and Vowel.
+  The script requires the first two and says how to install them; it does not
+  install them.
+
+**To record on the new machine.**
+
+| step | `--check` said | what the real run did | fix made to the script |
+|---|---|---|---|
+| | | | |
+
+**Still done by hand** (add to this list rather than to memory): Homebrew, the three
+casks, ghcup, the SSH key and commit signing, the two quarks, Audio MIDI Setup, the
+MIDI interface names in `~midiPriorities`, `live/local` (a separate private clone)
+and its per-machine `rig.hs`.
+
