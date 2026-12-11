@@ -796,11 +796,11 @@ A second real run reported every step already done.
 | 8 | no `tidalcycles:` block, which would have aborted the real run | wrote the block | `pulsar_config.py` creates the block under `"*"`. Pulsar saves only non-default settings, so a fresh `config.cson` is `{}` and opening Pulsar never adds the block |
 | 9 | would symlink | symlinked. `~/.local/bin` is already on `PATH` from `~/.zshenv`. The first boot then failed: "'sclang' could not be spawned". The plugin spawns `sclang` by name with no path setting, and the cask puts nothing on `PATH` | step 9 writes a two-line `~/.local/bin/sclang` wrapper that `exec`s the bundle's binary. A symlink does not work: sclang finds its class library relative to the path it was started by, and through a symlink it compiles nothing |
 | 10 | would warm | `Ok, 55 modules added.` | the summary printed a fixed 51. It now repeats step 10's line |
-| 11 | skipped | skipped | — |
+| 11 | skipped. With `--with-graph`: would load, even once the graph was loaded | `--with-graph`, Docker Desktop running: pulled `neo4j:5.26`, checksummed and loaded `corpus-v3`, 1654 nodes. A re-run found it populated, and `seek "*"` generates | `--check` now asks the running database before reporting the step as pending |
+| boot | — | `livecode jv`: Tidal booted, SuperDirt connected to the U2MIDI Pro, LED coordinator and Q-Link bridge up. But the REPL compiled all 55 modules `interpreted`. The plugin starts the interpreter twice; the autocomplete `:browse` instance won the cache lock and the REPL fell to bytecode | `live/system/bin/ghci` waits up to 30 s for a held lock instead of falling back at once. The browser releases it within seconds. In a simulation of the race, the REPL then loaded the -O2 objects. The next boot went straight to `Ok, 55 modules added.`, generating online. Hydra: atom-hydra 0.4.3, both patches, fps 60 and no audio capture, all verified live. Ghostty's camera grant reaches Pulsar. Camera index 0 is OBS's virtual camera when OBS is installed |
 
 Not reached by this run:
 - The fallback to the tools inside the `.app` bundles. The `pulsar` cask links `pulsar.sh` onto `PATH`, so it was never needed.
-- `--with-graph` on macOS.
 
 `live/system/bin/livecode` now defaults `--no-monitor` on Darwin. `start_monitor` finds no terminal and no `ss(8)` there, and the old Mac had a zsh wrapper passing the flag. The command on both Macs is plain `livecode`, through the step 9 symlink, with no shell wrapper. `livecode jv` / `livecode nano` write `live/local/rig.hs` before anything boots, which both
 `BootTidal.hs` and `superdirt_startup.scd` read. That is for a machine that moves between the

@@ -20,10 +20,11 @@
 # boot -- the REPL, plus a second instance it uses to :browse for autocomplete
 # -- and two compilers sharing an -odir race each other's .o.tmp renames
 # ("renameFile ... does not exist" mid-boot) and strand mixed-ABI objects.
-# The first instance to claim the PID lock gets the object cache; any other
-# concurrent instance (the autocomplete browser, or an accidental reboot over
-# a live session) falls back to a plain bytecode GHCi, which writes nothing
-# and needs no lock. The lock lives inside the odir, so wiping a poisoned
+# The first instance to claim the PID lock gets the object cache; another
+# waits up to 30 s for it -- the autocomplete browser releases it within
+# seconds -- and past that (an accidental reboot over a live session) falls
+# back to a plain bytecode GHCi, which writes nothing and needs no lock.
+# The lock lives inside the odir, so wiping a poisoned
 # odir (rm -rf .stack-work/live-odir) also clears it; a crashed session's
 # stale lock is ignored via a liveness check.
 #
@@ -48,16 +49,26 @@ bytecode() {
     ghci theHarmonicAlgorithm:lib
 }
 
-# Another live instance holds the object cache -> bytecode fallback.
-if [ -f "$lock" ] && kill -0 "$(cat "$lock" 2>/dev/null)" 2>/dev/null; then
-  bytecode
-fi
-
+# Another live instance holds the object cache -> wait for it, then bytecode.
+# The two boot-time instances race for the lock, and the autocomplete browser
+# often wins; it exits once its :browse is answered, so the REPL waits for it
+# rather than taking the slow path for the whole session. A lock still held
+# after the wait is a live session (a reboot over a running one): bytecode.
+held() { [ -f "$lock" ] && kill -0 "$(cat "$lock" 2>/dev/null)" 2>/dev/null; }
 mkdir -p "$odir"
-echo $$ > "$lock"
-# Two instances start near-simultaneously on every boot; whoever's PID
-# survives the write-then-verify owns the odir, the loser goes bytecode.
-[ "$(cat "$lock" 2>/dev/null)" = "$$" ] || bytecode
+n=0
+while :; do
+  if ! held; then
+    echo $$ > "$lock"
+    # Two instances can find the lock free together; whoever's PID survives
+    # the write-then-verify owns the odir, the other keeps waiting.
+    sleep 0.1
+    [ "$(cat "$lock" 2>/dev/null)" = "$$" ] && break
+  fi
+  [ $n -ge 120 ] && bytecode          # 30 s
+  sleep 0.25
+  n=$((n + 1))
+done
 
 # A crash mid-compile can strand .tmp files; they are never valid input.
 find "$odir" -name '*.tmp' -delete 2>/dev/null || true

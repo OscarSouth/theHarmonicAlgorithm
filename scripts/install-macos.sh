@@ -326,27 +326,36 @@ fi
 step "11. composer graph"
 if [ "$GRAPH" -eq 0 ]; then
   note "skipped -- pass --with-graph. seek \"none\" works without it."
-elif would "docker compose up -d neo4j; download+load $CORPUS_TAG"; then :
 else
-  docker info >/dev/null 2>&1 || die "Docker is installed but not running. Start Docker Desktop and re-run."
-  docker compose up -d neo4j
-  i=0; while [ $i -lt 40 ] && ! curl -sf -o /dev/null http://127.0.0.1:7474/; do sleep 3; i=$((i+1)); done
-  NODES=$(curl -s -u neo4j:password -H 'Content-Type: application/json' \
+  # Asked of the running database, so --check reports a loaded graph as done
+  # rather than as pending.
+  nodes() { curl -s -u neo4j:password -H 'Content-Type: application/json' \
     -d '{"statement":"MATCH (n) RETURN count(n) AS n"}' \
-    http://127.0.0.1:7474/db/neo4j/query/v2 2>/dev/null | grep -o '\[\[[0-9]*\]\]' | tr -cd 0-9 || true)
-  if [ -n "${NODES:-}" ] && [ "${NODES:-0}" -gt 0 ] 2>/dev/null; then
-    ok "graph already populated ($NODES nodes)"
+    http://127.0.0.1:7474/db/neo4j/query/v2 2>/dev/null | grep -o '\[\[[0-9]*\]\]' | tr -cd 0-9 || true; }
+  populated() { [ -n "$NODES" ] && [ "$NODES" -gt 0 ] 2>/dev/null; }
+  NODES=$(nodes)
+  if populated; then
+    ok "graph populated ($NODES nodes)"
+  elif would "docker compose up -d neo4j; download+load $CORPUS_TAG"; then :
   else
-    D="$REPO/.stack-work/corpus"; mkdir -p "$D"
-    B=https://github.com/OscarSouth/theHarmonicAlgorithm/releases/download/$CORPUS_TAG
-    [ -f "$D/ycacl-graph.dump" ] || curl -L --progress-bar -o "$D/ycacl-graph.dump" "$B/ycacl-graph.dump"
-    curl -sL -o "$D/SHA256SUMS" "$B/SHA256SUMS"
-    ( cd "$D" && shasum -a 256 -c SHA256SUMS ) || die "corpus checksum mismatch"
-    docker compose stop neo4j
-    docker run --rm -i -v "$REPO/neo4j/data:/data" neo4j:5.26 \
-      neo4j-admin database load neo4j --from-stdin --overwrite-destination < "$D/ycacl-graph.dump"
+    docker info >/dev/null 2>&1 || die "Docker is installed but not running. Start Docker Desktop and re-run."
     docker compose up -d neo4j
-    ok "corpus loaded"
+    i=0; while [ $i -lt 40 ] && ! curl -sf -o /dev/null http://127.0.0.1:7474/; do sleep 3; i=$((i+1)); done
+    NODES=$(nodes)
+    if populated; then
+      ok "graph already populated ($NODES nodes)"
+    else
+      D="$REPO/.stack-work/corpus"; mkdir -p "$D"
+      B=https://github.com/OscarSouth/theHarmonicAlgorithm/releases/download/$CORPUS_TAG
+      [ -f "$D/ycacl-graph.dump" ] || curl -L --progress-bar -o "$D/ycacl-graph.dump" "$B/ycacl-graph.dump"
+      curl -sL -o "$D/SHA256SUMS" "$B/SHA256SUMS"
+      ( cd "$D" && shasum -a 256 -c SHA256SUMS ) || die "corpus checksum mismatch"
+      docker compose stop neo4j
+      docker run --rm -i -v "$REPO/neo4j/data:/data" neo4j:5.26 \
+        neo4j-admin database load neo4j --from-stdin --overwrite-destination < "$D/ycacl-graph.dump"
+      docker compose up -d neo4j
+      ok "corpus loaded"
+    fi
   fi
 fi
 
