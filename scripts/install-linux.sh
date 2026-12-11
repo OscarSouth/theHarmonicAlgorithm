@@ -24,6 +24,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 GHC_WANT=9.10.3
 PLUGIN_MIN=4.1.3
+HYDRA_MIN=0.4.3
 CORPUS_TAG=corpus-v3
 
 CHECK=0; BUILD=1; GRAPH=0
@@ -179,8 +180,9 @@ fi
 # ------------------------------------------------------- 7. Pulsar pkg -----
 step "7. tidalcycles package (>= $PLUGIN_MIN)"
 if pgrep -x pulsar >/dev/null 2>&1; then
-  die "Pulsar is running. Close it first -- it rewrites config.cson on exit and
-     the package directory cannot be replaced underneath it."
+  if [ "$CHECK" -eq 1 ]; then note "Pulsar is running -- a real run needs it closed"
+  else die "Pulsar is running. Close it first -- it rewrites config.cson on exit and
+     the package directory cannot be replaced underneath it."; fi
 fi
 PKG="$HOME/.pulsar/packages/tidalcycles"
 PV=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$PKG/package.json" 2>/dev/null | head -1 || true)
@@ -192,6 +194,17 @@ elif [ "$PV" = "$PLUGIN_MIN" ] || [ "$(printf '%s\n%s\n' "$PLUGIN_MIN" "$PV" | s
 elif would "upgrade tidalcycles $PV -> $PLUGIN_MIN+"; then :
 else
   pulsar -p install tidalcycles; ok "upgraded from $PV"
+fi
+
+# Hydra (visuals, camera input). Installed from GitHub: the package registry
+# stops at 0.3.6, behind the repository's line. Its patch below is skipped when
+# it is absent.
+HV=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HOME/.pulsar/packages/atom-hydra/package.json" 2>/dev/null | head -1 || true)
+if [ -n "$HV" ] && [ "$(printf '%s\n%s\n' "$HYDRA_MIN" "$HV" | sort -V | tail -1)" = "$HV" ]; then
+  ok "atom-hydra $HV (>= $HYDRA_MIN)"
+elif would "pulsar -p install ojack/atom-hydra (have: ${HV:-none})"; then :
+else
+  pulsar -p install ojack/atom-hydra && ok "atom-hydra installed from GitHub (was: ${HV:-none})"
 fi
 
 # ppm replaces the whole package directory, so local patches must follow it.
@@ -257,26 +270,35 @@ fi
 step "11. composer graph"
 if [ "$GRAPH" -eq 0 ]; then
   note "skipped -- pass --with-graph. seek \"none\" works without it."
-elif would "docker compose up -d neo4j; download+load $CORPUS_TAG"; then :
 else
-  docker compose up -d neo4j
-  i=0; while [ $i -lt 40 ] && ! curl -sf -o /dev/null http://127.0.0.1:7474/; do sleep 3; i=$((i+1)); done
-  NODES=$(curl -s -u neo4j:password -H 'Content-Type: application/json' \
+  # Asked of the running database, so --check reports a loaded graph as done
+  # rather than as pending.
+  nodes() { curl -s -u neo4j:password -H 'Content-Type: application/json' \
     -d '{"statement":"MATCH (n) RETURN count(n) AS n"}' \
-    http://127.0.0.1:7474/db/neo4j/query/v2 2>/dev/null | grep -o '\[\[[0-9]*\]\]' | tr -cd 0-9 || true)
-  if [ -n "${NODES:-}" ] && [ "${NODES:-0}" -gt 0 ] 2>/dev/null; then
-    ok "graph already populated ($NODES nodes)"
+    http://127.0.0.1:7474/db/neo4j/query/v2 2>/dev/null | grep -o '\[\[[0-9]*\]\]' | tr -cd 0-9 || true; }
+  populated() { [ -n "$NODES" ] && [ "$NODES" -gt 0 ] 2>/dev/null; }
+  NODES=$(nodes)
+  if populated; then
+    ok "graph populated ($NODES nodes)"
+  elif would "docker compose up -d neo4j; download+load $CORPUS_TAG"; then :
   else
-    D="$REPO/.stack-work/corpus"; mkdir -p "$D"
-    B=https://github.com/OscarSouth/theHarmonicAlgorithm/releases/download/$CORPUS_TAG
-    [ -f "$D/ycacl-graph.dump" ] || curl -L --progress-bar -o "$D/ycacl-graph.dump" "$B/ycacl-graph.dump"
-    curl -sL -o "$D/SHA256SUMS" "$B/SHA256SUMS"
-    ( cd "$D" && sha256sum -c SHA256SUMS ) || die "corpus checksum mismatch"
-    docker compose stop neo4j
-    docker run --rm -i -v "$REPO/neo4j/data:/data" neo4j:5.26 \
-      neo4j-admin database load neo4j --from-stdin --overwrite-destination < "$D/ycacl-graph.dump"
     docker compose up -d neo4j
-    ok "corpus loaded"
+    i=0; while [ $i -lt 40 ] && ! curl -sf -o /dev/null http://127.0.0.1:7474/; do sleep 3; i=$((i+1)); done
+    NODES=$(nodes)
+    if populated; then
+      ok "graph already populated ($NODES nodes)"
+    else
+      D="$REPO/.stack-work/corpus"; mkdir -p "$D"
+      B=https://github.com/OscarSouth/theHarmonicAlgorithm/releases/download/$CORPUS_TAG
+      [ -f "$D/ycacl-graph.dump" ] || curl -L --progress-bar -o "$D/ycacl-graph.dump" "$B/ycacl-graph.dump"
+      curl -sL -o "$D/SHA256SUMS" "$B/SHA256SUMS"
+      ( cd "$D" && sha256sum -c SHA256SUMS ) || die "corpus checksum mismatch"
+      docker compose stop neo4j
+      docker run --rm -i -v "$REPO/neo4j/data:/data" neo4j:5.26 \
+        neo4j-admin database load neo4j --from-stdin --overwrite-destination < "$D/ycacl-graph.dump"
+      docker compose up -d neo4j
+      ok "corpus loaded"
+    fi
   fi
 fi
 
@@ -288,13 +310,14 @@ if [ "$CHECK" -eq 1 ]; then
 else
   cat <<SUMMARY
   Start the rig with:   livecode          (or live/system/bin/livecode)
+                        livecode jv|nano  (set the sound module, then start)
                         livecode --attach (re-inject the Q-Link bridge)
 
   In Pulsar, boot TidalCycles and read the console. A healthy boot says:
       * custom path configured        -> your ghciPath took
       * found in the current directory -> the right BootTidal.hs
       (no "Compiling" lines)          -> the -O2 object cache is warm
-      Ok, 51 modules added.
+      ${N:-Ok, <n> modules added.}  (as step 10 reported)
       Connected to SuperDirt.
       theHarmonicAlgorithm V3 boot complete.
 
@@ -305,5 +328,6 @@ else
       s.options.device       leave UNSET on Linux -- it names a JACK server
       s.options.sampleRate   must match your JACK graph
       ~midiPriorities        add your own interfaces
+  and live/local/rig.hs, the sound module: "livecode jv|nano" writes it.
 SUMMARY
 fi

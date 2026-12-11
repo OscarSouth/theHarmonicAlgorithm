@@ -654,7 +654,7 @@ Choose BootTidal.hs path
  * found in the current directory
  * load BootTidal.hs from /Users/…/live/BootTidal.hs
 Listening for external osc messages on 127.0.0.1:6013
-Ok, 51 modules added.
+Ok, 58 modules added.
 [TidalCycles version 1.10.1]
 Listening for external controls on 127.0.0.1:6010
 Connected to SuperDirt.
@@ -672,7 +672,7 @@ Four things to read out of that:
   built and says nothing. If the cache is cold or `src/` has changed you get one line per
   module ending in `…/live-odir/Harmonic/Config.o`; **if those lines end in
   `interpreted`, the wrapper is not being used.**
-- `Ok, 51 modules` rather than 52 — the wrapper targets the library alone, where a bare
+- `Ok, 58 modules` rather than 59 — the wrapper targets the library alone, where a bare
   `stack ghci` also loads `app/Main.hs`. Nothing in the live surface uses it, and dropping
   it removes two spurious warnings (`-threaded` incompatible, duplicate `Paths_` module).
 

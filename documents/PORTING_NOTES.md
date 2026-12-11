@@ -793,7 +793,7 @@ A second real run reported every step already done.
 | 4 | would build | built, 1263 examples, 0 failures | — |
 | 5 | sclang answered within the timeout | symlinked | — |
 | 6 | would symlink | moved Pulsar's stock `snippets.cson` to `.bak`, symlinked | — |
-| 7 | would install, would patch | installed 4.3.0. The listener patch's anchors still match 4.3.0 and it applied. `atom-hydra` was not installed, so the Hydra patch was skipped | step 7 installs `atom-hydra` from GitHub (`ojack/atom-hydra`, >= 0.4.3, hydra-synth 1.3.18, the old Mac's version). The registry stops at 0.3.6. It replaced a registry 0.3.6 here and the Hydra patch applied. `install-linux.sh` still lacks this |
+| 7 | would install, would patch | installed 4.3.0. The listener patch's anchors still match 4.3.0 and it applied. `atom-hydra` was not installed, so the Hydra patch was skipped | step 7 installs `atom-hydra` from GitHub (`ojack/atom-hydra`, >= 0.4.3, hydra-synth 1.3.18, the old Mac's version). The registry stops at 0.3.6. It replaced a registry 0.3.6 here and the Hydra patch applied |
 | 8 | no `tidalcycles:` block, which would have aborted the real run | wrote the block | `pulsar_config.py` creates the block under `"*"`. Pulsar saves only non-default settings, so a fresh `config.cson` is `{}` and opening Pulsar never adds the block |
 | 9 | would symlink | symlinked. `~/.local/bin` is already on `PATH` from `~/.zshenv`. The first boot then failed: "'sclang' could not be spawned". The plugin spawns `sclang` by name with no path setting, and the cask puts nothing on `PATH` | step 9 writes a two-line `~/.local/bin/sclang` wrapper that `exec`s the bundle's binary. A symlink does not work: sclang finds its class library relative to the path it was started by, and through a symlink it compiles nothing |
 | 10 | would warm | `Ok, 55 modules added.` | the summary printed a fixed 51. It now repeats step 10's line |
@@ -803,8 +803,8 @@ A second real run reported every step already done.
 Not reached by this run:
 - The fallback to the tools inside the `.app` bundles. The `pulsar` cask links `pulsar.sh` onto `PATH`, so it was never needed.
 
-`live/system/bin/livecode` now defaults `--no-monitor` on Darwin. `start_monitor` finds no terminal and no `ss(8)` there, and the old Mac had a zsh wrapper passing the flag. The command on both Macs is plain `livecode`, through the step 9 symlink, with no shell wrapper. `livecode jv` / `livecode nano` write `live/local/rig.hs` before anything boots, which both
-`BootTidal.hs` and `superdirt_startup.scd` read. That is for a machine that moves between the
+`live/system/bin/livecode` now defaults `--no-monitor` on Darwin. `start_monitor` finds no terminal and no `ss(8)` there, and the old Mac had a zsh wrapper passing the flag. The command on both Macs is plain `livecode`, through the step 9 symlink, with no shell wrapper. `livecode jv` / `livecode nano` write `live/local/rig.hs` before anything boots, which
+`BootTidal.hs` reads for the instrument channel maps. That is for a machine that moves between the
 home JV-1010 and the studio NanoSynth. Plain `livecode` keeps the last one set.
 
 **Still done by hand** (add to this list rather than to memory): Homebrew, the casks
@@ -815,3 +815,33 @@ camera is charged to it), `live/local` (a separate private clone) and its per-ma
 `rig.hs`, and the `vantablack-syntax` theme. Its GitHub repository is gone, so it is
 copied from an existing `~/.pulsar/packages`.
 
+### Linux, after the merge (2026-12-11)
+
+The Mac branch merged into the Linux machine's work without conflicts.
+`install-linux.sh` took the Mac's step 7 (`atom-hydra` from GitHub), step 11 (`nodes`
+asked of the running database) and summary (step 10's line, `livecode jv|nano`), and
+`--check` now only notes a running Pulsar instead of aborting. `install-macos.sh` took
+the Linux step 7 additions: the `ha-cues` symlink and the event-highlighter patch in
+`--check`. The step 7 blocks match line for line apart from `pulsar` / `"$PULSAR"`.
+
+Linux machine: Ubuntu 24.04.5, kernel 6.8 lowlatency, x86_64. SuperCollider 3.13.0,
+Pulsar 1.133.1, GHC 9.10.3 and stack 3.11.1 (ghcup), python 3.12, tidalcycles 4.3.0,
+atom-hydra 0.4.3.
+
+| step | `--check --with-graph` said | the real run (`--with-graph`) |
+|---|---|---|
+| 1–3, 5, 6, 8, 9 | correct | correct |
+| 4 | would build | built, 1343 examples, 0 failures |
+| 7 | tidalcycles 4.3.0, atom-hydra 0.4.3, listener + highlight patches present, ha-cues linked | all three patch sets reported already correct, against 4.3.0 |
+| 10 | would warm | `Ok, 58 modules added.` |
+| 11 | graph populated, 1654 nodes | same |
+
+A second real run changed nothing. Two `live/system/bin/ghci` instances started 50 ms
+apart, as the plugin starts them, both loaded the -O2 objects: the second waited for
+the lock rather than going to bytecode.
+
+No wrapper on Linux passes `livecode` an argument: `stream-session` starts it bare,
+and the documented form is `livecode --attach`, which the launcher accepts.
+
+The Mac takes the `ha-cues` symlink and the highlight patch by re-running
+`install-macos.sh` on `main`. The module count there is 58 as well.

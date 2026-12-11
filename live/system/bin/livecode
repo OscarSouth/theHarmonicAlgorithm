@@ -176,10 +176,9 @@ for a in "$@"; do
   esac
 done
 
-# The rig is the one line in live/local/rig.hs, read at boot by both BootTidal.hs
-# (instrument channel maps) and superdirt_startup.scd (the subKick LED range),
-# so writing it here keeps the two in step. Without an argument the file is left
-# as it is. live/local is the private clone; it is never created here, since a
+# The rig is the one line in live/local/rig.hs, read at boot by BootTidal.hs to
+# bind every instrument name to that module's channel map. Without an argument
+# the file is left as it is. live/local is the private clone; it is never created here, since a
 # directory in its place would block the clone.
 rig_file="$live/local/rig.hs"
 if [ -n "$rig" ]; then
