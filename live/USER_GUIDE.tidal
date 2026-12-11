@@ -11,12 +11,13 @@
 --
 -- ── MIDI OUTPUT ──
 -- This system outputs MIDI on TidalCycles channels 1–16 (d01–d16).
--- Everything in this guide transmits on MIDI channel 1 (d01),
--- except the groove sections (channel 10, drums). Route channel 1
--- in your MIDI setup to a polyphonic sound: piano, Rhodes, pad,
--- polysynth. That's your instrument for the whole walkthrough.
--- (On the studio rig channel 1 is the `grnd` grand-piano block; the
--- full map is in documents/LIVE_ENVIRONMENT.md.)
+-- Everything in this guide transmits on the piano channel,
+-- pianoChannel (set in Section 0; 7 on the reference rig, where
+-- it reaches the MPC's `grnd` track), except the groove sections
+-- (channel 10, drums). Route that channel in your MIDI setup to a
+-- polyphonic sound: piano, Rhodes, pad, polysynth. That's your
+-- instrument for the whole walkthrough. The full map is in
+-- documents/LIVE_ENVIRONMENT.md.
 --
 -- ── THE GRAPH ──
 -- Generation draws on a Neo4j graph of harmonic transitions
@@ -70,8 +71,12 @@ hush
 -- GOAL: Confirm the three moving parts (MIDI, the library and
 -- the graph) before anything musical.
 
+-- The MIDI channel every piano line in this guide plays on:
+-- 7 reaches the MPC's grnd track (and the JV's continuo voice). Set it to your own instrument's channel.
+pianoChannel = 7
+
 -- 1. MIDI: you should hear one middle C on the piano channel.
-once $ note "0" # ch 01 # legato 0.9
+once $ note "0" # ch pianoChannel # legato 0.9
 
 -- 2. Library: the boot banner said "theHarmonicAlgorithm V3 boot
 --    complete." If not, re-boot with live/BootTidal.hs.
@@ -201,8 +206,8 @@ hush
 -- src/Harmonic/Interface/Tidal/Bridge.hs    (arrange, rep)
 --
 -- GOAL: Turn a progression into sound.
--- This is the first audible generation. Make sure MIDI ch 1 is
--- routed. Uses: tempo (Section 0), start (Section 1).
+-- This is the first audible generation. Make sure the piano
+-- channel (pianoChannel, Section 0) is routed. Uses: tempo (Section 0), start (Section 1).
 
 s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen
 
@@ -216,12 +221,12 @@ form = [ at 0 1 1 s ]
 -- launcher needs. `rep s 1` derives "one chord per bar".
 k = iK tempo form (rep s 1)
 
--- A minimal launcher. `p01` is pattern 01, routed to d01 (MIDI
--- channel 1). `f` is a transformation (id here), `k` the IK
+-- A minimal launcher. `p01` is pattern 01, a stream playing on
+-- the piano channel. `f` is a transformation (id here), `k` the IK
 -- context, `d` a dynamics scalar. Later sections reuse this
 -- launcher.
 p01 f k d = d01 $ do
-  let o = ch 01
+  let o = ch pianoChannel
   f
     $ stack [silence
       , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
@@ -244,6 +249,17 @@ do
 --   flow         voicing function (Section 7)
 --   (overlapF 0) progression modifier (Section 9)
 --   ["~", pat]   patterns of voicing degrees (0 = lowest voice)
+
+-- Transport. `runSync tempo` starts the session clock: it hushes,
+-- sets the tempo and opens on bar 0, the four beats before bar 1.
+-- MIDI clock runs from bar 0 and one Start lands on bar 1, so
+-- hardware locks before the music begins. Evaluate it once, then
+-- re-run the launcher freely: forms and chord selection sit on
+-- cycle positions, so a relaunch stays in phase with the hardware.
+-- `hush` leaves the clock running; `stopSync` sends Stop and ends it.
+runSync tempo
+
+stopSync
 
 -- ── TRY THIS ──
 -- Change the pattern to "[0 1 2 3 4 5 6 7]/8" for twice the
@@ -436,7 +452,7 @@ s <- seek "*" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen
 do
   let k = iK tempo [at 0 1 1 s] (rep s 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch 01 |* vel 0.8)
+    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.8)
     ]
 
 hush
@@ -445,7 +461,7 @@ hush
 do
   let k = iK tempo [at 0 1 1 s] (rep s 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0 1 2 3]/4"] # ch 01 |* vel 0.8)
+    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.8)
     ]
 
 hush
@@ -454,7 +470,7 @@ hush
 do
   let k = iK tempo [at 0 1 1 s] (rep s 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch 01 |- oct 2 |* vel 0.9)
+    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch pianoChannel |- oct 2 |* vel 0.9)
     ]
 
 hush
@@ -551,7 +567,7 @@ do
   mapM_ id [hush, setbpm tempo
     , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 1) ["~"
         , "[0 1 2 3 4 5 6 7]/2"
-      ] # ch 01 |* vel 0.8)
+      ] # ch pianoChannel |* vel 0.8)
     ]
 
 hush
@@ -562,7 +578,7 @@ do
   mapM_ id [hush, setbpm tempo
     , (d01 $ arrange' (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
         , "[0 1 2 3 4 5 6 7]/2"
-      ] # ch 01 |* vel 0.8)
+      ] # ch pianoChannel |* vel 0.8)
     ]
 
 hush
@@ -818,7 +834,7 @@ arcForm =
 
 -- A launcher with two patterns gated at different ranges
 p01arc f k d = d01 $ do
-  let o = ch 01
+  let o = ch pianoChannel
   f
     $ stack [silence
       -- Chord pad throughout
@@ -915,7 +931,7 @@ hush
 -- Any signal works: an LFO, a random walk, a MIDI CC. (The
 -- Q-Link controller bridge in BootTidal.hs, qlink1..4, xyX/xyY
 -- and exP, supplies hardware CC signals on this interface; see
--- the source comments. The LED display feed `display k` is
+-- the source comments. The LED display feed `display "" k` is
 -- likewise hardware-specific. Both are pointers, outside this
 -- walkthrough.)
 
@@ -1129,14 +1145,14 @@ walk f k d = p "lineHarmony"
   $ f
     $ lineHarmony d k root [ "~"
       , "[1 2 3 4]/4"          -- full quarters
-    ] # ch 01 # legato 0.95
+    ] # ch pianoChannel # legato 0.95
 
 s <- seek "*" $ cue start $ tonal (hcKey "0#" $ hContext) $ len 8 $ entropy 0.4 $ gen
 
 do
   let k = iK tempo [at 0 1 1 s] (rep s 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0,1,2]/1"] # ch 01 |+ oct 1 |* vel 0.4 |= legato 3.6)
+    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0,1,2]/1"] # ch pianoChannel |+ oct 1 |* vel 0.4 |= legato 3.6)
     , walk id k 0.9
     ]
 
@@ -1192,7 +1208,7 @@ hush
 s <- seek "*" $ cue start $ tonal (hcKey "0#" $ hContext) $ len 4 $ entropy 0.5 $ gen
 
 p01satb f k d = d01 $ do
-  let o = ch 01
+  let o = ch pianoChannel
   f
     $ stack [silence
       -- Soprano: top voice
@@ -1228,7 +1244,7 @@ hush
 -- voiceLines record (base, ', ''), all ordinary degree patterns;
 -- unset tiers default to one and two degrees up.
 p01div f k d = d01 $ do
-  let o  = ch 01
+  let o  = ch pianoChannel
       vl = voiceLines {_vl = "~"
         , soprano = "[3 2 1 0]/4"    -- desk 1
         , soprano' = "[5 4 3 2]/4"   -- desk 2 (a third up)
@@ -1267,7 +1283,7 @@ sP17 <- seek "*" $ len 8 $ entropy 0.4 $ genVI
 do
   let k = iK tempo [at 0 1 1 sP17] (rep sP17 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0]/1"]       # ch 01 |- oct 1 |* vel 0.8)
+    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0]/1"]       # ch pianoChannel |- oct 1 |* vel 0.8)
     , (d02 $ arrange (0, 1) k (-9, 9) S flow (overlapF 0) ["~", "[0 2 4 6]/2"] # ch 02 |+ oct 1 |* vel 0.5)
     ]
 
@@ -1327,7 +1343,7 @@ s <- seek "*" $ cue start $ tonal (hcKey "0#" $ hContext) $ len 4 $ entropy 0.5 
 --   [ (wholeStart e, value e) | e <- queryArc (rev contour) (Arc 0 1) ]
 
 p01mot f k d = d01 $ do
-  let o = ch 01
+  let o = ch pianoChannel
   f
     $ stack [silence
       -- the contour as an upper voice
@@ -1405,8 +1421,8 @@ pc19 <- seek "*" $ cue start $ len 8 $ entropy 0.5 $ genVI'
 p19 layer = do
   let k = iK tempo [at 0 1 1 pc19] (rep pc19 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) layer flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch 01 |* vel 0.7 |= legato 1.2)
-    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch 01 |- oct 2 |* vel 0.7 |= legato 3.6)
+    , (d01 $ arrange (0, 1) k (-9, 9) layer flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.7 |= legato 1.2)
+    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch pianoChannel |- oct 2 |* vel 0.7 |= legato 3.6)
     ]
 
 p19 T    -- triads: 3 tones cycle
@@ -1490,8 +1506,8 @@ pc20 <- seek "*" $ cue start $ len 8 $ entropy 0.3 $ genE'
 p20 = do
   let k = iK tempo [at 0 1 1 pc20] (rep pc20 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) TS flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch 01 |* vel 0.7 |= legato 1.2)
-    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch 01 |- oct 2 |* vel 0.7 |= legato 3.6)
+    , (d01 $ arrange (0, 1) k (-9, 9) TS flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.7 |= legato 1.2)
+    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch pianoChannel |- oct 2 |* vel 0.7 |= legato 3.6)
     ]
 
 p20
@@ -1597,7 +1613,7 @@ pc21a <- seek "*" $ attempt 3 8 $ cue jstart $ len 8 $ entropy 0.4 $ genJ''
 p21 = do
   let k = iK tempo [at 0 1 1 pc21] (rep pc21 1)
   mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch 01 |* vel 0.7 |= legato 1.2)
+    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.7 |= legato 1.2)
     , (p "lineHarmony" $ lineHarmony 0.9 k root ["~", "[1 2 3 4]/4"] # ch 08 # legato 0.95)
     ]
 
@@ -1658,7 +1674,7 @@ hush
 -- shouldn't be a snippet.
 --
 -- ── THE PREFIX INDEX (live/system/pulsar/snippets.cson) ──
---   session      transport · state (a full launch block)
+--   session      state (a full launch block, runSync first)
 --   generation   ctx · gen · formless · dance
 --   launcher     launch · p · rr · slate · cc · mark · harm · minimal · deeptech
 --   groove/lines subk · walk
@@ -1687,7 +1703,7 @@ hush
 -- SECTION 23 — Score mode (literal / linear)
 -- ══════════════════════════════════════════════════════════
 -- src/Harmonic/Interface/Tidal/Score.hs
--- live/examples/04-SCORE.tidal              (a 2021 concert opening, ported)
+-- live/examples/04-SCORE.tidal              (Bach, Air BWV 1068, bars 1-6)
 --
 -- GOAL: Write note for note on a bar timeline, in the same
 -- blocks as the generated material.
@@ -1708,30 +1724,38 @@ hush
 --                        octave; the octave argument lifts the line
 --   bars b1 b2 $ pat     a block on score bar numbers (1-indexed,
 --                        end inclusive); each block runs on its own
---                        clock, so "…/4" is one bar from the entry
---   score pre blocks     seqP behind `pre` bars; `preroll pre k`
---                        delays the form to match; the tempo is the
---                        first block (bars 1 8 $ bpm tempo) — the
---                        stream owns the clock, never setbpm
+--                        clock, so "…/4" is one bar from the entry,
+--                        while what it reads from k (chords, form)
+--                        stays on the piece's
+--   score blocks         the blocks as one stream (seqP); bar 1 is
+--                        cycle 0, bar 0 the four beats before it,
+--                        where runSync opens: silent in a piece,
+--                        `preroll 4 $ d 0.5` counts in there
+--   setbpm tempo         the tempo, on "t" as in every launcher;
+--                        `tempi [bars 1 8 $ bpm 80, bars 9 12 $
+--                        bpm 72]` when it changes
+--   runSyncFrom 9 tempo  start at bar 9 (bar 0 still counts in);
+--                        runSyncBetween 9 12 tempo plays 9-12 once,
+--                        runSyncLoop 9 12 tempo repeats them; with
+--                        the runSync line commented out the
+--                        launcher re-sends in place, at the
+--                        current bar
 --   dyn "p"              the mark table, ffff 1.0 … p 0.40 … pppp 0.25
 --   ramp lo hi           a 64-step line across one cycle
---   staff beats strs     one string per bar joined into a weighted
---                        sequence over a block's beats (a harvested
---                        transcription: scripts/midi2score.py)
 
 key = inKey D "major"
 
 do
   let k = iK tempo [rh 1 1 0.8 key] (rep key 1)
-  mapM_ id [hush, resetCycles
-    ,p "score" $ score 0
-      [bars 1 8 $ bpm tempo                                                                  -- the tempo, first
-      ,bars 1 4 $ note (degrees M 0 k "[0 2 4 7]/4") # ch 1 # vel (dyn "p")                 -- a bass line, degrees in D at the bass anchor
-      ,bars 3 4 $ note (degrees M 1 k "[7 9 11 . 12@3 ~]/2") # ch 1 # vel (dyn "p mf")      -- the tune an octave up, marks per onset
-      ,bars 5 8 $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", "[0,1,2]/4"] # ch 1 # vel 0.6   -- the chords, same sequence
+  runSync tempo     -- or runSyncLoop 3 4 tempo
+  mapM_ id [launch, setbpm tempo, preroll 4 0.5
+    ,p "tutti" $ score
+      [bars 1 4 $ note (degrees M 0 k "[0 2 4 7]/4") # ch pianoChannel # vel (dyn "p")                 -- a bass line, degrees in D at the bass anchor
+      ,bars 3 4 $ note (degrees M 1 k "[7 9 11 . 12@3 ~]/2") # ch pianoChannel # vel (dyn "p mf")      -- the tune an octave up, marks per onset
+      ,bars 5 8 $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", "[0,1,2]/4"] # ch pianoChannel # vel 0.6   -- the chords, same sequence
       ]]
 
-hush
+stopSync >> hush
 
 -- Swap the key for Section 17's progression and the same lines
 -- follow its bars — T reads each chord, S its pentatonic, M its
@@ -1739,22 +1763,30 @@ hush
 
 do
   let k = iK tempo [rh 1 1 0.8 s] (rep s 1)
-  mapM_ id [hush, resetCycles
-    ,p "score" $ score 0
-      [bars 1 4 $ bpm tempo
-      ,bars 1 4 $ note (degrees T 0 k "[0 1 2 1]/4") # ch 1 # vel (dyn "p")
-      ,bars 1 4 $ note (degrees M 1 k "[0 2 4 . 3 2 1 0]/4") # ch 1 # vel (dyn "mp")
+  runSync tempo
+  mapM_ id [launch, setbpm tempo, preroll 4 0.5
+    ,p "tutti" $ score
+      [bars 1 4 $ note (degrees T 0 k "[0 1 2 1]/4") # ch pianoChannel # vel (dyn "p")
+      ,bars 1 4 $ note (degrees M 1 k "[0 2 4 . 3 2 1 0]/4") # ch pianoChannel # vel (dyn "mp")
       ]]
 
-hush
+stopSync >> hush
 
 -- The orchestra has a literal form of every instrument —
 -- `flute' M 1 "p" k degrees` beside `flute T (0,1) k vl flow
 -- Soprano` — with the same range, channel and articulation tags
--- (# pizz); a piece is one statement: tempo blocks first, every
--- stack under its bar range, a recurring block let-bound inside. See
--- documents/ALGORITHMIC_ORCHESTRATION.md and the example file,
--- which ports the opening of a 2021 concert piece line for line.
+-- (# pizz). A piece is written once, top to bottom in bar
+-- order, and one equation unpacks a launcher function per
+-- section: [wind, strg] = section piece <$> ["wind", "strg"],
+-- the piece in its `where`. Instruments play in their family's
+-- section, `staff "moog" $ …` labels a line for its own, and the
+-- launcher is the kinetic one (,strg f k $ d 0.9). See documents/ALGORITHMIC_ORCHESTRATION.md
+-- and the example file: Bach's Air (BWV 1068), tune and bass
+-- as degrees of a key whose states act as key signatures.
+-- States on one tonic number their degrees alike, so a mode
+-- change is an accidental (D major / D lydian: degree 3 is G /
+-- G#); `warp` picks the state on the piece's clock, constant
+-- to swap the harmony, moving to run it on its own cycle.
 
 -- ── TRY THIS ──
 -- Change the tune's marks to "pp f"; then move the chords to
@@ -1842,7 +1874,11 @@ hush
 --               progOverlap, progOverlapF, progOverlapB
 --
 -- Score mode: key = inKey D "major" (a one-bar progression) · degrees M 1 k "…"
---             bars b1 b2 $ pat · score pre blocks · preroll pre k
+--             bars b1 b2 $ pat (bar 0 the pre-roll) · score blocks
+--             [wind, strg] = section piece <$> ["wind", "strg"] · staff "moog"
+--             runSync tempo · runSyncFrom a · runSyncBetween a b
+--             runSyncLoop a b · stopSync · preroll 4 d · tempi blocks
+--             display order k (12 Step, and the bar · harmony · sections panel)
 --             dyn "p" · ramp lo hi · flute' M 1 "p" k degrees
 --
 -- Explicit: fromChords [[0,4,7], ...] · prog (notesToPCs <$> [[C,E,G]])

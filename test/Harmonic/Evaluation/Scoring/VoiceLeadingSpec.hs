@@ -284,6 +284,13 @@ spec = do
       let solved = solveFlow input
       length solved `shouldBe` 4
 
+    it "avoids a fifth moving in parallel with the bass where a smooth way out exists" $ do
+      -- C F G F: over the bass F G, the F chord's C would move to D
+      let cs = [[0,4,7],[5,9,0],[7,11,2],[5,9,0]]
+          withBass v = zipWith (:) (map (subtract 12 . minimum) (solveRoot cs)) v
+          edges v = sum (zipWith parallels (withBass v) (drop 1 (withBass v) ++ take 1 (withBass v)))
+      edges (solveFlow cs) `shouldBe` 0
+
   describe "allVoicings (N-note generalization)" $ do
 
     it "triad candidate set is the full placement product (historical shape)" $ do

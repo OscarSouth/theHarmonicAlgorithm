@@ -22,9 +22,10 @@ spec = describe "display feed: unprimed = bars, primed = seconds" $ do
       kin  = formK 120 [rh 1 0 0 prog, rh 17 1 1 prog, rh 33 0 0 prog]
       k    = (kin, pure 1 :: Pattern Int)
       num v = case v of { VF x -> Just x; VN x -> Just (realToFrac x); _ -> Nothing }
-      cc n p = [ v | e <- queryArc p (Arc 0 1), eventHasOnset e
+      ccAt arc n p = [ v | e <- queryArc p arc, eventHasOnset e
                    , (Map.lookup "ctlNum" (value e) >>= num) == Just n
                    , Just v <- [Map.lookup "control" (value e) >>= num] ]
+      cc = ccAt (Arc 0 1)
 
   it "displayClock broadcasts the loop length in BARS (CC 115 low byte = 32)" $
     cc 115 (displayClock k) `shouldBe` [32]
@@ -37,3 +38,7 @@ spec = describe "display feed: unprimed = bars, primed = seconds" $ do
 
   it "the seconds counter reads seconds elapsed (0 in the first second), as at and mark' take them" $
     take 1 (cc 118 (displayClock' k)) `shouldBe` [0]
+
+  it "both counters are blank (0) in bar 0, the negative cycles runSync opens on" $ do
+    take 1 (ccAt (Arc (-2) (-1)) 118 (displayClock k)) `shouldBe` [0]
+    take 1 (ccAt (Arc (-2) (-1)) 118 (displayClock' k)) `shouldBe` [0]

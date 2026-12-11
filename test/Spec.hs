@@ -52,6 +52,9 @@ import qualified Harmonic.Interface.Tidal.GrooveSpec as GrooveSpec
 import qualified Harmonic.Interface.Tidal.FormSpec as FormSpec
 import qualified Harmonic.Interface.Tidal.OrchestraSpec as OrchestraSpec
 import qualified Harmonic.Interface.Tidal.ScoreSpec as ScoreSpec
+import qualified Harmonic.Interface.Tidal.OrnamentSpec as OrnamentSpec
+import qualified Harmonic.Interface.Tidal.ContinuoSpec as ContinuoSpec
+import qualified Harmonic.Interface.Tidal.InfoSpec as InfoSpec
 import qualified Harmonic.Interface.Tidal.ArrangerSpec as ArrangerSpec
 import qualified Harmonic.Interface.Tidal.RecallSpec as RecallSpec
 import qualified Harmonic.Interface.Tidal.UtilsSpec as UtilsSpec
@@ -89,6 +92,9 @@ main = hspec $ do
   describe "Harmonic.Interface.Tidal.Form" FormSpec.spec
   describe "Harmonic.Interface.Tidal.Orchestra" OrchestraSpec.spec
   describe "Harmonic.Interface.Tidal.Score" ScoreSpec.spec
+  describe "Harmonic.Interface.Tidal.Ornament" OrnamentSpec.spec
+  describe "Harmonic.Interface.Tidal.Continuo" ContinuoSpec.spec
+  describe "Harmonic.Interface.Tidal.Info" InfoSpec.spec
   describe "Harmonic.Interface.Tidal.Arranger" ArrangerSpec.spec
   describe "Harmonic.Interface.Tidal.Recall" RecallSpec.spec
   describe "Harmonic.Interface.Tidal.Utils" UtilsSpec.spec

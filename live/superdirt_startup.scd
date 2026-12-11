@@ -189,6 +189,11 @@ s.reboot {
       '/run-code', nil, 57121
     );
 
+    // Pushes the console's content above the visible panel, leaving it blank.
+    // qlink-bridge.scd calls it as the last startup output; Tidal's `sdc`
+    // calls it through the backdoor above.
+    ~consoleClear = { 40.do { "".postln } };
+
     // ----------------------------------------------------------------------
     // LED coordinator: passive pitch-class LED state machine.
     // Loads system/led-coordinator.scd, hooks into the SafeMIDIOut wrapper
@@ -202,7 +207,7 @@ s.reboot {
       ~midiSafe.onNoteOff = { |c, n, v| ~ledCoordinator.onNoteOff(c, n, v) };
       ~midiSafe.onControl = { |c, ct, v| ~ledCoordinator.onControl(c, ct, v) };
       ~ledCoordinator.watch(7, nil);          // ch 8  = lineHarmony, all notes
-      ~ledCoordinator.watch(9, (36..47));     // ch 10 = subKick range only
+      ~ledCoordinator.watch(9, (12..23));     // ch 10 = subKick range only
       "====> LED coordinator wired to SafeMIDIOut on ch 8 + ch 10 (subKick range).".postln;
     };
 

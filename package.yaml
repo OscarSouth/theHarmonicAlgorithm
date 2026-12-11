@@ -1,5 +1,5 @@
 name:                theHarmonicAlgorithm
-version:             3.2.0
+version:             3.3.0
 license:             GPL-3.0-only
 author:              "Oscar South"
 maintainer:          "oscarsouth@gmail.com"
@@ -144,9 +144,12 @@ library:
     - Harmonic.Interface.Tidal.Instruments
     - Harmonic.Interface.Tidal.Orchestra
     - Harmonic.Interface.Tidal.Score
+    - Harmonic.Interface.Tidal.Ornament
+    - Harmonic.Interface.Tidal.Continuo
     - Harmonic.Interface.Tidal.Utils
     - Harmonic.Interface.Tidal.Motif
     - Harmonic.Interface.Tidal.Display
+    - Harmonic.Interface.Tidal.Info
     - Harmonic.Interface.Tidal.Devices.S1
     - Harmonic.Interface.Tidal.Devices.P6
     - Harmonic.Interface.Tidal.Devices.JV1010

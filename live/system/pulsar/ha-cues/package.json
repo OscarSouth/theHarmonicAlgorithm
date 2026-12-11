@@ -1,0 +1,10 @@
+{
+  "name": "ha-cues",
+  "main": "./lib/main",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lights where a Harmonic Algorithm piece is in the open .tidal files: the sounding sections, the form row, the bar, the key or chord state, the selection step and the repeat signs. Fed by the info thread in live/BootTidal.hs on UDP 6014.",
+  "engines": {
+    "atom": ">=1.0.0 <2.0.0"
+  }
+}

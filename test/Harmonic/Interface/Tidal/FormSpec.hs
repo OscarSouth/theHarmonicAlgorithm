@@ -132,20 +132,20 @@ spec = do
 
   describe "ki (range gating)" $ do
     it "passes events when signal in range" $ do
-      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True)
+      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = ki (0.3, 0.7) ik (note "0")
           evs = queryArc result (Arc 0 1)
       length evs `shouldSatisfy` (> 0)
 
     it "blocks events when signal outside range" $ do
-      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True)
+      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = ki (0.6, 0.9) ik (note "0")
           evs = queryArc result (Arc 0 1)
       length evs `shouldBe` 0
 
-    let ikAt x = (Kinetics (pure x) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True), parseBP_E "1" :: Pattern Int) :: IK
+    let ikAt x = (Kinetics (pure x) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence, parseBP_E "1" :: Pattern Int) :: IK
         sounds band x = not (null (queryArc (ki band (ikAt x) (note "0")) (Arc 0 1)))
 
     it "includes its lower bound" $
@@ -166,14 +166,14 @@ spec = do
 
   describe "slate" $ do
     it "activates patterns when in range" $ do
-      let kin = Kinetics (pure 0.8) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True)
+      let kin = Kinetics (pure 0.8) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = slate (0.5, 1.0) ik [note "0", note "1"]
           evs = queryArc result (Arc 0 1)
       length evs `shouldSatisfy` (> 0)
 
     it "blocks patterns when outside range" $ do
-      let kin = Kinetics (pure 0.2) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True)
+      let kin = Kinetics (pure 0.2) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = slate (0.5, 1.0) ik [note "0", note "1"]
           evs = queryArc result (Arc 0 1)
@@ -181,7 +181,7 @@ spec = do
 
   describe "withForm" $ do
     it "applies function using progression from kinetics" $ do
-      let kin = Kinetics (pure 1.0) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True)
+      let kin = Kinetics (pure 1.0) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = withForm ik (\_ -> note "42")
           evs = queryArc result (Arc 0 1)
@@ -202,6 +202,14 @@ spec = do
           -- Query near start: should have testProgA
           evs = queryArc (kProg k) (Arc 0 1)
       all (\e -> value e == testProgA) evs `shouldBe` True
+
+    it "kRow names the row in play as written, each held across its segment" $ do
+      let k = formK 60 [rh 9 0 0 testProgA, rh 1 0 0 testProgA, rh 17 0 0 testProgB, rh 25 0 0 testProgA]
+          rowAt c = map (\e -> (value e, whole e)) (queryArc (kRow k) (Arc c (c + 1/1000)))
+      rowAt 0  `shouldBe` [(1, Just (Arc 0 32))]
+      rowAt 40 `shouldBe` [(0, Just (Arc 32 64))]
+      rowAt 64 `shouldBe` [(2, Just (Arc 64 96))]
+      rowAt 96 `shouldBe` [(1, Just (Arc 96 128))]   -- the last node closes the loop
 
   -- mark / mark': form-relative one-shot placement. Three-node bar form at
   -- 120 bpm (cps 2): loop = 32 bars = 128 cycles.

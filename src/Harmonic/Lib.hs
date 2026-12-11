@@ -73,6 +73,7 @@
 -- * "Harmonic.Framework.Builder" — the generation engine and every modifier
 -- * "Harmonic.Interface.Tidal.Orchestra" — the 15 orchestral instruments
 -- * "Harmonic.Interface.Tidal.Score" — score mode: bar blocks, key degrees, dynamic marks
+-- * "Harmonic.Interface.Tidal.Ornament" — score mode: ornament signs over a degree line (@orn@)
 -- * "Harmonic.Interface.Tidal.Arranger" — voicing strategies and rearranging
 -- * "Harmonic.Interface.Tidal.Form" — form and kinetics
 --
@@ -241,8 +242,8 @@ module Harmonic.Lib (
 
   -- ** Form and kinetics
   FormNode(..), FormTime(..), Transition(..), Kinetics(..), IK,
-  at, at', rh, rh', iK, lK, preroll, formK,
-  ki, slate, withForm, isolate, isolate',
+  at, at', rh, rh', iK, lK, formK,
+  ki, slate, kinPick, withForm, isolate, isolate',
   mark, mark', markbar, marksec, markAt,
 
   -- ** Arranger functions (voicing paradigms)
@@ -274,9 +275,11 @@ module Harmonic.Lib (
   module Harmonic.Interface.Tidal.Instruments,
   module Harmonic.Interface.Tidal.Orchestra,
   module Harmonic.Interface.Tidal.Score,
+  module Harmonic.Interface.Tidal.Ornament,
   module Harmonic.Interface.Tidal.Utils,
   module Harmonic.Interface.Tidal.Motif,
   module Harmonic.Interface.Tidal.Display,
+  module Harmonic.Interface.Tidal.Info,
   module Harmonic.Interface.Tidal.Devices.S1,
   module Harmonic.Interface.Tidal.Devices.P6,
   module Harmonic.Interface.Tidal.Devices.RC10R,
@@ -367,16 +370,18 @@ import Harmonic.Interface.Tidal.Groove
 import Harmonic.Interface.Tidal.LineHarmony (lineHarmony)
 import Harmonic.Interface.Tidal.Form (
     FormNode(..), FormTime(..), Transition(..), Kinetics(..), IK,
-    at, at', rh, rh', iK, lK, preroll, formK,
-    ki, slate, withForm, isolate, isolate',
+    at, at', rh, rh', iK, lK, formK,
+    ki, slate, kinPick, withForm, isolate, isolate',
     mark, mark', markbar, marksec, markAt
   )
 import Harmonic.Interface.Tidal.Instruments
 import Harmonic.Interface.Tidal.Orchestra
 import Harmonic.Interface.Tidal.Score
+import Harmonic.Interface.Tidal.Ornament
 import Harmonic.Interface.Tidal.Utils
 import Harmonic.Interface.Tidal.Motif
 import Harmonic.Interface.Tidal.Display
+import Harmonic.Interface.Tidal.Info
 import Harmonic.Interface.Tidal.Devices.S1
 import Harmonic.Interface.Tidal.Devices.P6
 import Harmonic.Interface.Tidal.Devices.RC10R

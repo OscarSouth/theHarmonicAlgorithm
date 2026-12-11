@@ -49,7 +49,6 @@ module Harmonic.Interface.Tidal.Form
   , rh'
   , iK
   , lK
-  , preroll
 
     -- * Realization
   , formK
@@ -69,9 +68,15 @@ module Harmonic.Interface.Tidal.Form
   , isolate'
   , withForm
 
+    -- * Piece clock
+  , inBlock
+  , pieceClock
+  , blockOffset
+
   ) where
 
 import Data.List (nub, sortOn)
+import qualified Data.Map.Strict as Map
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import Sound.Tidal.Context
 
@@ -126,6 +131,15 @@ data Kinetics = Kinetics
   , kDegrees  :: Int -> Bool                   -- ^ Launcher-wide degree filter, applied by
                                                --   @arrange@ on top of each line's own range
                                                --   ('isolate', 'isolate''); @const True@ = all.
+  , kRow      :: Pattern Int                   -- ^ The form row in play: its index in the
+                                               --   list as written (0 = the first), each
+                                               --   event's whole spanning the row's segment.
+  , kBar      :: Pattern Time                  -- ^ The score time in play: the piece time
+                                               --   itself, or the printed time under
+                                               --   'Harmonic.Interface.Tidal.Score.assembleK'.
+  , kOrder    :: Pattern [(Int, Int)]          -- ^ The words of the @assemble@ order in play,
+                                               --   as (offset, length) in its string; silence
+                                               --   outside 'Harmonic.Interface.Tidal.Score.assembleK'.
   }
 
 -- |Performance context: Kinetics bundled with chord selection pattern.
@@ -153,7 +167,7 @@ rh' b k d pc = FormNode (Bars b) k d pc Snap
 --
 -- @k = iK tempo [at 0 0 0 s, at 30 1 1 s] (warp \"[1 2 3 4]\/8\")@
 iK :: Double -> [FormNode] -> Pattern Int -> IK
-iK bpm nodes chordPat = (formK bpm nodes, chordPat)
+iK bpm nodes chordPat = onPieceClock (formK bpm nodes, chordPat)
 
 -- |Live kinetics: build IK from reactive kinetics\/dynamics signals.
 -- Bypasses form interpolation — use when the envelope is driven by live
@@ -165,19 +179,17 @@ lK :: Pattern Double          -- ^ Kinetics signal (0-1, live)
    -> PC.ProgressionContext   -- ^ Active 3-layer progression
    -> Pattern Int             -- ^ Chord-selection pattern
    -> IK
-lK sigP dyn pc chordPat = (Kinetics sigP dyn (pure pc) [pc] 0 0 (const True), chordPat)
+lK sigP dyn pc chordPat = onPieceClock (Kinetics sigP dyn (pure pc) [pc] 0 0 (const True) (pure 0) (sig id) silence, chordPat)
 
--- |Delay a performance context by @n@ bars, so a form written in score bars
--- lines up with a sequence that 'Harmonic.Interface.Tidal.Score.score'
--- starts after @n@ bars of pre-roll: the kinetics, the dynamic arc, the
--- progression and the chord selection all move together.
---
--- @k = preroll pre $ iK tempo form (rep key 1)@
-preroll :: Int -> IK -> IK
-preroll nBars (kin, chordPat) =
-  let sh :: Pattern a -> Pattern a
-      sh = rotR (fromIntegral nBars * realToFrac beatsPerBar)
-  in (kin { kSignal = sh (kSignal kin), kDynamic = sh (kDynamic kin), kProg = sh (kProg kin) }, sh chordPat)
+-- The time-varying parts of a context, on the piece clock (see 'pieceClock').
+onPieceClock :: IK -> IK
+onPieceClock (kin, chordPat) =
+  ( kin { kSignal  = pieceClock (kSignal kin)
+        , kDynamic = pieceClock (kDynamic kin)
+        , kProg    = pieceClock (kProg kin)
+        , kRow     = pieceClock (kRow kin)
+        , kBar     = pieceClock (kBar kin) }
+  , pieceClock chordPat )
 
 -------------------------------------------------------------------------------
 -- Realization
@@ -229,13 +241,16 @@ formK :: Double -> [FormNode] -> Kinetics
 formK bpm nodes0 = Kinetics
   { kSignal   = formSignal cpsV nodes fnKinetics
   , kDynamic  = formSignal cpsV nodes fnDynamic
-  , kProg     = formStep   cpsV nodes fnProg
+  , kProg     = formStep   cpsV [ (nd, fnProg nd) | nd <- nodes ]
   , kProgs    = nub (map fnProg nodes)
   , kLoopSecs = case nodes of
                   (_:_:_) -> nodeSecs cpsV (last nodes)   -- multi-node: form duration (seconds)
                   _       -> 0                           -- single-node or empty: atemporal
   , kCps      = cpsV
   , kDegrees  = const True
+  , kRow      = formStep cpsV (sortOn (nodeCycles cpsV . fst) (zip nodes0 [0 ..]))
+  , kBar      = sig id
+  , kOrder    = silence
   }
   where
     cpsV = bpm / 60
@@ -267,17 +282,18 @@ formSignal cpsV nodes  accessor =
   in slow (pure totalCycles) $ timecat segments
 
 -- |Step signal: hold each node's value until the next (progression can't ramp).
--- Independent of 'fnTrans'. Single node: constant value.
-formStep :: Double -> [FormNode] -> (FormNode -> a) -> Pattern a
-formStep _   []     _        = silence
-formStep _   [node] accessor = pure (accessor node)
-formStep cpsV nodes  accessor =
-  let totalCycles = realToFrac (nodeCycles cpsV (last nodes)) :: Time
+-- Independent of 'fnTrans'. Single node: constant value. The nodes come
+-- sorted by time, each with its value.
+formStep :: Double -> [(FormNode, a)] -> Pattern a
+formStep _   []       = silence
+formStep _   [(_, v)] = pure v
+formStep cpsV nodes   =
+  let totalCycles = realToFrac (nodeCycles cpsV (fst (last nodes))) :: Time
       pairs       = zip nodes (drop 1 nodes)
       segments    = [ ( realToFrac (nodeCycles cpsV n2 - nodeCycles cpsV n1)
-                      , pure (accessor n1)
+                      , pure v1
                       )
-                    | (n1, n2) <- pairs
+                    | ((n1, v1), (n2, _)) <- pairs
                     ]
   in slow (pure totalCycles) $ timecat segments
 
@@ -393,3 +409,38 @@ withDegrees keep (kin, chordPat) =
 withForm :: IK -> (PC.ProgressionContext -> Pattern ValueMap) -> Pattern ValueMap
 withForm (kin, _) f = innerJoin $ fmap f (kProg kin)
 
+-------------------------------------------------------------------------------
+-- Piece clock
+--
+-- A score block ('Harmonic.Interface.Tidal.Score.bars') plays its written
+-- patterns on a clock that starts at the block, so a figure starts on its
+-- first note wherever the block sits. What a line reads from its 'IK' (the
+-- chord selection, kinetics, dynamics and the form's progression) belongs to
+-- the piece, not the block. The block records where its clock starts in the
+-- query state; the IK's patterns read that record and answer at piece time.
+-- Outside a block there is no record and both wrappers are identities.
+-------------------------------------------------------------------------------
+
+blockKey :: String
+blockKey = "_blockStart"
+
+-- |Where the enclosing block's clock starts, in piece cycles; 0 outside one.
+-- Code that turns an event time into a piece position without going through
+-- a pattern query (a chord lookup by 'queryArc') adds this to the time.
+blockOffset :: State -> Time
+blockOffset st = case Map.lookup blockKey (controls st) of
+  Just (VR o) -> o
+  _           -> 0
+
+-- |A pattern whose clock starts at piece cycle @o@: its queries carry @o@,
+-- added to any enclosing block's, for the IK patterns inside to read.
+inBlock :: Time -> Pattern a -> Pattern a
+inBlock o p = p { query = \st -> query p st { controls = Map.insert blockKey (VR (o + blockOffset st)) (controls st) } }
+
+-- |A pattern on the piece clock: inside a block it is queried at piece time
+-- and its events returned on the block's clock. 'iK' and 'lK' put every
+-- time-varying part of a context on it.
+pieceClock :: Pattern a -> Pattern a
+pieceClock p = p { query = \st -> case blockOffset st of
+  0 -> query p st
+  o -> query (rotL o p) st { controls = Map.delete blockKey (controls st) } }

@@ -15,23 +15,13 @@
 
   # ── Session ───────────────────────────────────────────────
 
-  'transport':
-    'prefix': 'transport'
-    'body': '''
-       -- TRANSPORT
-      mapM_ id [p "transport"
-       $ seqP
-         $ sync 999999 ++ [runSeq]
-       ,resetCycles,hush,allNotesOff
-       ,setcps (tempo/60)
-       ]
-    '''
-
-
   'orchestrator':
     'prefix': 'state'
     'body': '''
       tempo = $1
+
+       -- TRANSPORT
+      runSync tempo
 
       ctx = hcKey "$2"
         $ hcRoots "$2"
@@ -60,7 +50,7 @@
         putStrLn "LAUNCH ¬¬"
         print s
         mapM_ id [hush, setbpm tempo
-          -- ,display k
+          -- ,display "" k
           -- ,kmap f k T                 -- X3 mapper state: T | S | M | TS | TM | SM | TSM | PT
           -- ,rc10 f k $d 1               -- RC-10R looper structure
           -- ,dkit f k $d 0.99            -- RC-10R drum kit, through the MPC
@@ -159,8 +149,8 @@
           -- k = isolate (-4,2) $ iK tempo form r   -- degrees -4..2 only; isolate' keeps all but
         putStrLn "LAUNCH ¬¬"; print s
         mapM_ id [hush, setbpm tempo
-          ,display k
-          -- ,display' k           -- seconds instead of bars
+          ,display "" k
+          -- ,display' "" k           -- seconds instead of bars
           -- ,metronome 4 $d 0.3
           -- ,count  k $d 0.6
           -- ,grnd f k $d 0.9
@@ -186,6 +176,24 @@
 
 
   # ── Sections & Instruments ────────────────────────────────
+
+  'continuo section':
+    'prefix': 'ctuo'
+    'body': '''
+      ctuo f k d = p "ctuo" $ do
+        let vl = voiceLines {_vl = "~"
+              , continuo = "${1:1}"    -- chords: 1 whole notes, 2 halves, 4 quarters, 8 eighths
+              , basso    = "${2:2}"    -- the bass line, the same
+              , style    = "${3:plain}"   -- plain broken brise alberti sweep
+              , suspend  = ${4:0}      -- suspensions: 0 none, 1 wherever one fits
+              , graces   = ${5:0}      -- ornaments: 0 none, 1 wherever one fits
+              }
+        f
+          $ stack [silence
+              , harpsichord T (0,1) k vl grid Continuo
+          ] |* vel d
+    '''
+
 
   'orchestral section':
     'prefix': 'orchsec'
@@ -247,29 +255,37 @@
 
   # ── Score ─────────────────────────────────────────────────
 
-  'score (one statement: tempo blocks, stacks on bar numbers)':
+  'score (a linear piece unpacked into sections, launcher)':
     'prefix': 'score'
     'body': '''
       tempo = $1
-      pre   = 1
       key   = inKey $2 "$3"
       form  = [rh 1 1 0.8 key]
 
-      piece f k d = p "score" $ f $ score pre
-        [bars 1 8 $ bpm tempo
-        ,bars 1 4 $ stack [silence
-           ,$4' M 1 "p" k "$5"
-           ,$6' M 0 "p" k "$7" # pizz
-           ]
-        ] |* vel d
+      [wind, strg] = section piece <$> ["wind", "strg"]
+        where
+        piece k = score
+           -- bars 1-4
+          [bars 1 4 $ stack [silence
+              -- $4
+             ,$4' M 1 "p" k "$5"
+              -- $6
+             ,$6' M 0 "p" k "$7" # pizz
+             ]
+          ]
 
       do
         let f = id
             d = (* 1)
-            k = preroll pre $ iK tempo form (rep key 1)
-        mapM_ id [hush, resetCycles, display k
-          ,piece f k $ d 0.8
+            k = iK tempo form (rep key 1)
+        runSync tempo     -- runSyncFrom 3 tempo · runSyncBetween 3 4 tempo · runSyncLoop 3 4 tempo · comment out to re-send in place
+        mapM_ id [launch, setbpm tempo, display "" k
+          ,preroll 4 $ d 0.5
+          ,wind f k $ d 0.8
+          ,strg f k $ d 0.8
           ]
+
+      stopSync >> hush
     '''
 
 
@@ -519,11 +535,11 @@
           ]# o # legato 0.01 |* vel d
     '''
 
-  'grand piano (soft, ch 1)':
+  'grand piano (soft, ch 7)':
     'prefix': 'grnd'
     'body': '''
       grnd f k d = p "piano" $ do
-        let o = ch 1
+        let o = ch 7
         f
           $ stack [silence
              -- --

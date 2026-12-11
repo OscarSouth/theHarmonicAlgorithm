@@ -90,6 +90,68 @@ else:
           % ("re-applied" if "sendToListener" in original else "applied"))
 PY
 
+# PATCH: tidalcycles event-highlighter.js, three changes.
+#
+# The plugin rewrites each "…" it evaluates to (deltaContext col id "…") and maps
+# a highlight's row back to that literal through eventIds[row - 1]. A literal
+# Tidal parsed itself -- the boot file's helpers (runSync's MIDI clock, preroll,
+# once $ midicmd …) and any literal the plugin skips (`warp "<…>"`) -- carries row
+# 1, which arrives as eventId 0.
+# 1. eventIds starts with a placeholder, so id 0 names no editor line and the
+#    rewritten literals number from 1. Unpatched, those row-1 events light stray
+#    words on the first literal evaluated in the session.
+# 2. #addHighlight skips an id it has no entry for. Unpatched, it throws inside the
+#    requestAnimationFrame loop, the loop never reschedules, and highlighting is
+#    dead for the rest of the Pulsar session -- which is what any helper stream
+#    sounding before the session's first literal (tempo, then runSync) causes.
+# 3. The highlight is a white underline, as ha-cues marks a word in play.
+E=~/.pulsar/packages/tidalcycles/lib/event-highlighter.js
+python3 - "$E" <<'PY3'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+original = s
+
+EDITS = [
+    ("eventIds placeholder",
+     "    this.eventIds = [];                    // [{textbufferId, row}]\n",
+     "    this.eventIds = [null];                // [{textbufferId, row}]; local patch: id 0 is a literal Tidal parsed itself, no editor line\n"),
+    ("unknown id guard",
+     "    const bufferId = this.eventIds[eventId].bufferId;\n",
+     "    const entry = this.eventIds[eventId];   // local patch; see scripts/pulsar-apply-patches\n"
+     "    if (!entry) return;\n"
+     "    const bufferId = entry.bufferId;\n"),
+    ("marker lookup",
+     "    const rowMarkers = textBufferIdMarkers.get(this.eventIds[eventId].rowStart);\n",
+     "    const rowMarkers = textBufferIdMarkers?.get(entry.rowStart);   // local patch\n"),
+    ("white underline",
+     "        outline: 2px solid red;\n",
+     "        border-bottom: 2px solid white;   /* local patch */\n"),
+]
+
+# Earlier forms of a patched line, stripped back to pristine before applying.
+LEGACY = [
+    ("        outline: 2px solid white;   /* local patch */\n",
+     "        outline: 2px solid red;\n"),
+]
+for old, pristine in LEGACY:
+    s = s.replace(old, pristine)
+
+for name, pristine, patched in EDITS:
+    s = s.replace(patched, pristine)          # strip: converge from any prior state
+    n = s.count(pristine)
+    if n != 1:
+        sys.exit("  event-highlighter.js: expected 1 anchor for %s, found %d -- the "
+                 "plugin has changed shape; update scripts/pulsar-apply-patches" % (name, n))
+    s = s.replace(pristine, patched)          # apply
+
+if s == original:
+    print("  event-highlighter.js: highlight patches already correct")
+else:
+    open(p, "w").write(s)
+    print("  event-highlighter.js: highlight patches applied")
+PY3
+
 # PATCH: atom-hydra main.js, two edits.
 #
 # 1. Construct Hydra with audio analysis off and a 60 fps default. hydra-synth

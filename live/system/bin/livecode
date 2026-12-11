@@ -9,6 +9,9 @@
 # --attach re-injects the bridge into a SuperCollider that is already running,
 # without starting Pulsar.
 #
+# `livecode jv` / `livecode nano` set the sound module (live/local/rig.hs) before
+# anything boots; plain `livecode` keeps the last one set.
+#
 # POSIX sh, and must stay so: zsh is not installed by default on Ubuntu, and
 # zsh-only constructs (${0:A:h:h}, echo interpreting \n) break silently there.
 # The SuperCollider support directory differs per platform and is detected below.
@@ -96,6 +99,29 @@ repo=$(cd "$live/.." && pwd)
 MONITOR="$repo/scripts/tidal-monitor/listener.py"
 monitor_pid=""
 
+# Strip along the bottom of the primary output, read from xrandr at launch: the
+# whole number of rows nearest 5/24 of its height (midway between a quarter and
+# a sixth), and enough columns to cover its width. The terminal sizes itself in
+# whole character cells (WM_NORMAL_HINTS), so the size is computed in cells and
+# the bottom-right corner pinned to the output's; the part-column of overflow
+# goes off the left edge, away from the output to the right. With no xdotool or
+# no primary output the window keeps its default placement.
+place_monitor() {
+  command -v xdotool >/dev/null 2>&1 || return 0
+  g=$(xrandr --current 2>/dev/null | awk '/ connected primary/ {
+        for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+x[0-9]+\+/) { print $i; exit } }')
+  [ -n "$g" ] || return 0
+  w=${g%%x*}; r=${g#*x}; h=${r%%+*}; r=${r#*+}; x=${r%%+*}; y=${r#*+}
+  wid=$(timeout 10 xdotool search --sync --limit 1 --name '^tidal-monitor$') || return 0
+  # base width, base height, width increment, height increment; 0 0 1 1 is pixels.
+  set -- $(xprop -id "$wid" WM_NORMAL_HINTS 2>/dev/null | awk '
+        /base size/ { bw = $5; bh = $7 } /resize increment/ { iw = $5; ih = $7 }
+        END { if (iw > 0 && ih > 0) print bw + 0, bh + 0, iw, ih; else print 0, 0, 1, 1 }')
+  ww=$(( $1 + ($w - $1 + $3 - 1) / $3 * $3 ))
+  wh=$(( $2 + ($h * 5 / 24 - $2 + $4 / 2) / $4 * $4 ))
+  xdotool windowsize "$wid" "$ww" "$wh" windowmove "$wid" $((x + w - ww)) $((y + h - wh))
+}
+
 start_monitor() {
   [ -f "$MONITOR" ] || { echo "tidal-monitor: not found at $MONITOR - skipping"; return; }
   if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ':5000 '; then
@@ -109,9 +135,15 @@ start_monitor() {
   if [ -z "$TERM_EMU" ]; then
     echo "tidal-monitor: no terminal emulator found (set \$TERMINAL) - skipping"; return
   fi
-  setsid "$TERM_EMU" --title="tidal-monitor" --geometry=110x32 \
+  # xfce4-terminal drops its own chrome, so the window shows only the console
+  # text; zoom 2 matches two Ctrl++ steps from the profile font. Other
+  # emulators reject these flags.
+  opts=""
+  [ "$(basename "$TERM_EMU")" = "xfce4-terminal" ] && opts="--hide-borders --hide-scrollbar --zoom=2"
+  setsid "$TERM_EMU" --title="tidal-monitor" --geometry=110x32 $opts \
     -e "sh -c '${MONITOR_PREFIX:-} python3 \"$MONITOR\"; echo; echo \"monitor stopped.\"; read -r _'" \
     >/dev/null 2>&1 &
+  place_monitor
   i=0
   while [ $i -lt 40 ]; do
     command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ':5000 ' && break
@@ -130,15 +162,33 @@ start_monitor() {
 
 attach=0
 monitor=1
+# start_monitor looks only for Linux terminal emulators and ss(8): on macOS it
+# finds neither and skips, so the monitor is off there unless that changes.
+[ "$(uname -s)" = Darwin ] && monitor=0
+rig=""
 for a in "$@"; do
   case "$a" in
     --attach)     attach=1 ;;
     --no-monitor) monitor=0 ;;
+    jv)           rig=jv1010 ;;
+    nano)         rig=nanoSynth ;;
+    *) echo "usage: livecode [jv|nano] [--attach] [--no-monitor]" >&2; exit 2 ;;
   esac
 done
 
+# The rig is the one line in live/local/rig.hs, read at boot by BootTidal.hs to
+# bind every instrument name to that module's channel map. Without an argument
+# the file is left as it is. live/local is the private clone; it is never created here, since a
+# directory in its place would block the clone.
+rig_file="$live/local/rig.hs"
+if [ -n "$rig" ]; then
+  [ -d "$live/local" ] || { echo "livecode: $live/local not found - clone the private repo there first" >&2; exit 1; }
+  printf 'rig = %s\n' "$rig" > "$rig_file"
+fi
+
 clear
 cd "$live" || exit 1
+echo "Rig: $(sed -n 's/^rig = //p' "$rig_file" 2>/dev/null | head -1 | grep . || echo 'jv1010 (default)')"
 
 # Optional machine-local session hook, called as `session-hook start|stop`. The
 # repository carries the mechanism; the content is per-machine and gitignored.

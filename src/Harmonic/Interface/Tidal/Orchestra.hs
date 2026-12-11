@@ -32,6 +32,7 @@ module Harmonic.Interface.Tidal.Orchestra (
     -- | Instrument | Range           |
     -- +============+=================+
     -- | flute      | C3-D6           |
+    -- | piccolo    | D5-C8           |
     -- | oboe       | Bb3-A6          |
     -- | clarinet   | D2-Bb6          |
     -- | bassoon    | Bb1-Eb5         |
@@ -45,22 +46,27 @@ module Harmonic.Interface.Tidal.Orchestra (
     -- | cello      | C2-C6           |
     -- | contrabass | C1-C4           |
     -- +------------+-----------------+
-    flute, oboe, clarinet, bassoon,
+    -- | harpsichord| F1-F6           |
+    -- +------------+-----------------+
+    flute, piccolo, oboe, clarinet, bassoon,
     horn, trombone, basstrom,
     harp, timpani,
     violin1, violin2, viola, cello, contrabass,
+    harpsichord,
 
     -- * Score mode
     -- | The same instruments reading written degrees against a layer of the
     -- progression in the 'IK': @flute' M 1 "p" k "[0 2 4]/4"@. See
     -- "Harmonic.Interface.Tidal.Score".
-    flute', oboe', clarinet', bassoon',
+    flute', piccolo', oboe', clarinet', bassoon',
     horn', trombone', basstrom',
     harp', timpani',
     violin1', violin2', viola', cello', contrabass',
+    harpsichord',
 
     -- * Unpitched percussion
-    bassdrum, tamtam,
+    bassdrum, tamtam, tambourine, triangle, woodblock,
+    crashcymbal, ridecymbal, chimes, snaredrum,
 
     -- * String articulations
     pizz, spicc, marc, legg, arco,
@@ -75,9 +81,10 @@ module Harmonic.Interface.Tidal.Orchestra (
 import Sound.Tidal.Context hiding (voice, clip)
 import qualified Data.Map.Strict as Map
 import Harmonic.Interface.Tidal.Bridge (VoiceFunction, arrange, overlapF)
+import Harmonic.Interface.Tidal.Continuo (Hands(..), continuoLine)
 import Harmonic.Interface.Tidal.Form (IK)
 import Harmonic.Interface.Tidal.Instruments (ch, vel)
-import Harmonic.Interface.Tidal.Score (dyn, degrees)
+import Harmonic.Interface.Tidal.Score (dyn, degrees, staff, marked)
 import Harmonic.Interface.Tidal.Form (Kinetics(..))
 import Harmonic.Interface.Tidal.Utils (oct)
 import Harmonic.Rules.Types.ProgressionContext (Layer(..))
@@ -87,7 +94,11 @@ import Harmonic.Rules.Types.ProgressionContext (Layer(..))
 -------------------------------------------------------------------------------
 
 -- | An SATB voice, at one of five octave transpositions and one of three
--- divisi tiers.
+-- divisi tiers, or a continuo voice.
+--
+-- The continuo voices play a part realised from the chords in the 'IK' ("Harmonic.Interface.Tidal.Continuo"):
+-- @Continuo@ both hands of a keyboard, @Basso@ its bass line alone, @Basso8vb@
+-- that line an octave down. Any instrument takes one in place of an SATB voice.
 --
 -- Divisi tiers: the base 20 voices (tier 0), then the same 20 primed (tier 1,
 -- read the @'@ fields), then double-primed (tier 2, the @''@ fields). Declared
@@ -113,6 +124,8 @@ data Voice
   | Soprano15va'' | Alto15va'' | Tenor15va'' | Bass15va''
   | Soprano8vb''  | Alto8vb''  | Tenor8vb''  | Bass8vb''
   | Soprano15vb'' | Alto15vb'' | Tenor15vb'' | Bass15vb''
+  -- continuo, after the three blocks of 20 that 'voiceBase' and 'voiceTier' divide
+  | Continuo | Basso | Basso8vb
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 -------------------------------------------------------------------------------
@@ -140,6 +153,11 @@ data VoiceLines = VoiceLines
   , alto''   :: Pattern Int     -- ^ Alto, divisi desk 3
   , tenor''  :: Pattern Int     -- ^ Tenor, divisi desk 3
   , bass''   :: Pattern Int     -- ^ Bass, divisi desk 3
+  , continuo :: Pattern Int     -- ^ Continuo chords: notes to the bar (1 whole notes, 2 halves, 4 quarters, 8 eighths), @~@ for none
+  , basso    :: Pattern Int     -- ^ Continuo bass line: notes to the bar
+  , style    :: Pattern String  -- ^ How the continuo's two hands play each chord: @plain@ @broken@ @brise@ @alberti@ @sweep@
+  , suspend  :: Pattern Double  -- ^ Continuo suspensions: 0 none, 1 wherever one fits (@sweep@ takes none)
+  , graces   :: Pattern Double  -- ^ Continuo ornaments: 0 none, 1 wherever one fits
   }
 
 -- | Default voice lines: root in the bass, root 8va in the soprano, inner
@@ -161,6 +179,11 @@ voiceLines = VoiceLines
   , alto''   = "3"
   , tenor''  = "4"
   , bass''   = "2"
+  , continuo = pure 1
+  , basso    = pure 2
+  , style    = pure "plain"
+  , suspend  = pure 0
+  , graces   = pure 0
   }
 
 -------------------------------------------------------------------------------
@@ -170,11 +193,17 @@ voiceLines = VoiceLines
 -- | Strip the divisi prime, giving the tier-0 (base) voice. Relies on the
 -- three identical-order 'Voice' blocks of 20.
 voiceBase :: Voice -> Voice
-voiceBase = toEnum . (`mod` 20) . fromEnum
+voiceBase v | isContinuo v = v
+            | otherwise    = toEnum (fromEnum v `mod` 20)
+
+-- | A voice that plays a realised continuo part.
+isContinuo :: Voice -> Bool
+isContinuo = (>= Continuo)
 
 -- | Divisi tier of a voice: 0 (base), 1 (@'@), 2 (@''@).
 voiceTier :: Voice -> Int
-voiceTier = (`div` 20) . fromEnum
+voiceTier v | isContinuo v = 0
+            | otherwise    = fromEnum v `div` 20
 
 -- | SATB letter of a voice, ignoring octave and divisi tier.
 data VLetter = LtrS | LtrA | LtrT | LtrB
@@ -200,6 +229,7 @@ vlGet v = case (voiceLetter v, voiceTier v) of
 voiceOct :: Voice -> Int
 voiceOct v = case voiceBase v of
   Soprano -> 0; Alto -> 0; Tenor -> 0; Bass -> 0
+  Continuo -> 0; Basso -> 0; Basso8vb -> (-1)
   Soprano8va  -> 1;  Alto8va  -> 1;  Tenor8va  -> 1;  Bass8va  -> 1
   Soprano15va -> 2;  Alto15va -> 2;  Tenor15va -> 2;  Bass15va -> 2
   Soprano8vb  -> (-1); Alto8vb  -> (-1); Tenor8vb  -> (-1); Bass8vb  -> (-1)
@@ -233,9 +263,13 @@ data Rig = Rig
   , rigHorn, rigTrombone, rigBasstrom          :: Int
   , rigHarp, rigTimpani                        :: Int
   , rigViolin1, rigViolin2, rigViola, rigCello, rigContrabass :: Int
-  , rigBassdrum, rigTamtam :: Maybe (Int, Int)
+  , rigBassdrum, rigTamtam, rigTambourine, rigTriangle, rigWoodblock :: Maybe (Int, Int)
     -- ^ @(MIDI note, channel)@; 'Nothing' when the module has no such voice,
     --   so the line loads and stays silent
+  , rigCrashcymbal, rigRidecymbal, rigChimes :: Maybe (Int, Int)
+  , rigSnaredrum :: Maybe ((Int, Int, Int, Int, Int), Int)
+    -- ^ the snare drum's notes — stroke, loud stroke, accent, roll, side
+    --   stick — and their channel
   , rigPizz, rigSpicc, rigMarc, rigLegg, rigArco :: ControlPattern
     -- ^ postfix articulation tags; 'noArt' where the module keeps one channel
     --   per section and the technique has no separate destination
@@ -256,9 +290,12 @@ noArt = pure Map.empty
 -------------------------------------------------------------------------------
 
 -- Pipeline: arrange -> # ch -> |+ oct -> clip (outermost, filters AFTER octave shift)
-instrument :: (Int, Int) -> Int -> Instrument
-instrument bounds chan lyr ki k vl vf v =
-    clip bounds $ arrange ki k (-9,9) lyr vf (overlapF 0) [vlGet v vl] # ch chan |+ oct (fromIntegral (voiceOct v))
+instrument :: String -> (Int, Int) -> Int -> Instrument
+instrument fam bounds chan lyr ki k vl vf v =
+    staff fam $ clip bounds $ line # ch chan |+ oct (fromIntegral (voiceOct v))
+  where
+    line | isContinuo v = continuoLine (if v == Continuo then BothHands else BassOnly) ki k lyr vf (continuo vl) (basso vl) (style vl) (suspend vl) (graces vl)
+         | otherwise    = arrange ki k (-9,9) lyr vf (overlapF 0) [vlGet v vl]
 
 -- | The literal entry to the same instrument: a layer, an octave, a dynamic
 -- mark and a degree pattern read against the progression in the 'IK' (see
@@ -267,9 +304,9 @@ instrument bounds chan lyr ki k vl vf v =
 -- pattern of marks shapes a phrase; the form's dynamic arc scales the result
 -- as it does in 'arrange'. The octave lands before the clip, as the voice's
 -- octave does above.
-instrument' :: (Int, Int) -> Int -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
-instrument' bounds chan lyr octv dy k degs =
-    clip bounds $ note (degrees lyr octv k degs) # ch chan # vel (dyn dy) |* vel (kDynamic (fst k))
+instrument' :: String -> (Int, Int) -> Int -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
+instrument' fam bounds chan lyr octv dy k degs =
+    staff fam $ marked dy $ clip bounds $ note (degrees lyr octv k degs) # ch chan # vel (dyn dy) |* vel (kDynamic (fst k))
 
 -------------------------------------------------------------------------------
 -- Pitched instruments (partial application of instrument)
@@ -291,22 +328,31 @@ instrument' bounds chan lyr octv dy k degs =
 -- and are authoritative; the note-name comments sit 2-4 semitones above the
 -- coded floor for bassoon, horn, trombone and harp. A practical review at the
 -- instrument sets both — never the numbers to the names.
-flute, oboe, clarinet, bassoon, horn, trombone, basstrom, harp, timpani,
+flute, piccolo, oboe, clarinet, bassoon, horn, trombone, basstrom, harp, timpani,
   violin1, violin2, viola, cello, contrabass :: Rig -> Instrument
-flute      = instrument  fluteRange . rigFlute
-oboe       = instrument  oboeRange . rigOboe
-clarinet   = instrument  clarinetRange . rigClarinet
-bassoon    = instrument  bassoonRange . rigBassoon
-horn       = instrument  hornRange . rigHorn
-trombone   = instrument  tromboneRange . rigTrombone
-basstrom   = instrument  basstromRange . rigBasstrom
-harp       = instrument  harpRange . rigHarp
-timpani    = instrument  timpaniRange . rigTimpani
-violin1    = instrument  violin1Range . rigViolin1
-violin2    = instrument  violin2Range . rigViolin2
-viola      = instrument  violaRange . rigViola
-cello      = instrument  celloRange . rigCello
-contrabass = instrument  contrabassRange . rigContrabass
+flute      = instrument "wind"  fluteRange . rigFlute
+piccolo    = instrument "wind"  piccoloRange . rigFlute   -- the flautist doubling: the flute's channel, the piccolo's range
+oboe       = instrument "wind"  oboeRange . rigOboe
+clarinet   = instrument "wind"  clarinetRange . rigClarinet
+bassoon    = instrument "wind"  bassoonRange . rigBassoon
+horn       = instrument "brss"  hornRange . rigHorn
+trombone   = instrument "brss"  tromboneRange . rigTrombone
+basstrom   = instrument "brss"  basstromRange . rigBasstrom
+harp       = instrument "perc"  harpRange . rigHarp
+timpani    = instrument "perc"  timpaniRange . rigTimpani
+violin1    = instrument "strg"  violin1Range . rigViolin1
+violin2    = instrument "strg"  violin2Range . rigViolin2
+viola      = instrument "strg"  violaRange . rigViola
+cello      = instrument "strg"  celloRange . rigCello
+contrabass = instrument "strg"  contrabassRange . rigContrabass
+
+-- | The harpsichord on the rig's continuo channel, in the continuo section
+-- @"ctuo"@. It shares that channel with the harp, so the launcher chooses the
+-- voice: @setContinuo harpsichordV@.
+--
+-- @, harpsichord T (0,1) k vl grid Continuo@
+harpsichord :: Rig -> Instrument
+harpsichord = instrument "ctuo" harpsichordRange . rigContinuo
 
 -- | The score-mode form of each instrument: a layer, an octave (a pattern:
 -- @1@ the melodic register, @"[1,2]"@ two octaves), a dynamic mark, the 'IK'
@@ -314,27 +360,40 @@ contrabass = instrument  contrabassRange . rigContrabass
 -- articulation tags apply as usual:
 --
 -- @, cello' M 0 "p" k "[-4 . 2@3 ~ . -6 . 0@3 ~]/4" # pizz@
-flute', oboe', clarinet', bassoon', horn', trombone', basstrom', harp', timpani',
+flute', piccolo', oboe', clarinet', bassoon', horn', trombone', basstrom', harp', timpani',
   violin1', violin2', viola', cello', contrabass'
   :: Rig -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
-flute'     = instrument' fluteRange . rigFlute
-oboe'      = instrument' oboeRange . rigOboe
-clarinet'  = instrument' clarinetRange . rigClarinet
-bassoon'   = instrument' bassoonRange . rigBassoon
-horn'      = instrument' hornRange . rigHorn
-trombone'  = instrument' tromboneRange . rigTrombone
-basstrom'  = instrument' basstromRange . rigBasstrom
-harp'      = instrument' harpRange . rigHarp
-timpani'   = instrument' timpaniRange . rigTimpani
-violin1'   = instrument' violin1Range . rigViolin1
-violin2'   = instrument' violin2Range . rigViolin2
-viola'     = instrument' violaRange . rigViola
-cello'     = instrument' celloRange . rigCello
-contrabass' = instrument' contrabassRange . rigContrabass
+flute'     = instrument' "wind" fluteRange . rigFlute
+piccolo'   = instrument' "wind" piccoloRange . rigFlute
+oboe'      = instrument' "wind" oboeRange . rigOboe
+clarinet'  = instrument' "wind" clarinetRange . rigClarinet
+bassoon'   = instrument' "wind" bassoonRange . rigBassoon
+horn'      = instrument' "brss" hornRange . rigHorn
+trombone'  = instrument' "brss" tromboneRange . rigTrombone
+basstrom'  = instrument' "brss" basstromRange . rigBasstrom
+harp'      = instrument' "perc" harpRange . rigHarp
+timpani'   = instrument' "perc" timpaniRange . rigTimpani
+violin1'   = instrument' "strg" violin1Range . rigViolin1
+violin2'   = instrument' "strg" violin2Range . rigViolin2
+viola'     = instrument' "strg" violaRange . rigViola
+cello'     = instrument' "strg" celloRange . rigCello
+contrabass' = instrument' "strg" contrabassRange . rigContrabass
+
+-- | The harpsichord, in score mode, on the rig's continuo channel
+-- ('rigContinuo', whose voice @setContinuo harpsichordV@ selects in the boot
+-- file), in the continuo section @"ctuo"@. Its range is the harpsichord's
+-- compass, F1–F6, which the calibrated harpsichord voice spans.
+harpsichord' :: Rig -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
+harpsichord' = instrument' "ctuo" harpsichordRange . rigContinuo
+
+harpsichordRange :: (Int, Int)
+harpsichordRange = (-31, 29)   -- F1–F6 (MIDI 29–89)
 
 -- Range limits of the orchestral sampler patches, shared by both forms.
-fluteRange, oboeRange, clarinetRange, bassoonRange, hornRange, tromboneRange, basstromRange, harpRange, timpaniRange, violin1Range, violin2Range, violaRange, celloRange, contrabassRange :: (Int, Int)
+fluteRange, piccoloRange, oboeRange, clarinetRange, bassoonRange, hornRange, tromboneRange, basstromRange, harpRange, timpaniRange, violin1Range, violin2Range, violaRange, celloRange, contrabassRange :: (Int, Int)
 fluteRange       = (-12,  26)   -- C3–D6  (MIDI 48–86)
+piccoloRange     = ( 14,  48)   -- D5–C8  (MIDI 74–108): the piccolo as it sounds. It plays on the flute's patch, which on
+                                --   the JV-1010 hands over from the flute sample to the piccolo sample above D7
 oboeRange        = ( -2,  33)   -- Bb3–A6 (MIDI 58–93)
 clarinetRange    = (-22,  34)   -- D2–Bb6 (MIDI 38–94)
 bassoonRange     = (-28,  15)   -- Bb1–Eb5 (MIDI 32–75)
@@ -357,15 +416,39 @@ contrabassRange  = (-36,   0)   -- C1–C4  (MIDI 24–60)
 -- fixed sustain. A rig without the voice yields silence.
 hit :: Double -> Maybe (Int, Int) -> Pattern Bool -> ControlPattern
 hit _ Nothing _ = silence
-hit secs (Just (nt, c)) pat = struct pat $ midinote (fromIntegral nt) # ch c # sustain (pure secs)
+hit secs (Just (nt, c)) pat = staff "perc" $ struct pat $ midinote (fromIntegral nt) # ch c # sustain (pure secs)
 
--- | Bass drum and tam-tam, unpitched: a boolean pattern rather than a voice.
--- The tam-tam carries a long sustain.
+-- | The unpitched section: a boolean pattern rather than a voice. The tam-tam
+-- and the triangle ring, the rest are struck short. Where a rig's percussion
+-- is a General MIDI kit on a channel the module shares with other gear, the
+-- voices chosen here (49, 51, 54, 76, 81, 84) sit above the band that gear
+-- uses, so a tambourine never lands on a sub-bass pad.
 --
--- @d1 $ bassdrum \"t ~ ~ t\"@
-bassdrum, tamtam :: Rig -> Pattern Bool -> ControlPattern
-bassdrum r = hit 0.05 (rigBassdrum r)
-tamtam   r = hit 0.5  (rigTamtam r)
+-- @d1 $ bassdrum \"t ~ ~ t\"@   @, tambourine \"[~ t]\"@   @, woodblock \"t*2\"@
+bassdrum, tamtam, tambourine, triangle, woodblock, crashcymbal, ridecymbal, chimes
+  :: Rig -> Pattern Bool -> ControlPattern
+bassdrum    r = hit 0.05 (rigBassdrum r)
+tamtam      r = hit 0.5  (rigTamtam r)
+tambourine  r = hit 0.05 (rigTambourine r)
+triangle    r = hit 0.3  (rigTriangle r)
+woodblock   r = hit 0.05 (rigWoodblock r)
+crashcymbal r = hit 0.3  (rigCrashcymbal r)
+ridecymbal  r = hit 0.3  (rigRidecymbal r)
+chimes      r = hit 0.3  (rigChimes r)
+
+-- | The snare drum from one grid, a symbol per technique: @x@ a stroke, @X@
+-- the loud stroke, @a@ an accent, @k@ the side stick, and @r@ a roll that
+-- lasts its step, so @r\@3@ rolls for three.
+--
+-- @d1 $ snaredrum \"x ~ x a r\@2 ~ k\"@
+snaredrum :: Rig -> Pattern String -> ControlPattern
+snaredrum r pat = staff "perc" $ case rigSnaredrum r of
+  Nothing -> silence
+  Just ((stroke, loud, accent, roll, stick), c) ->
+    stack ((played "r" roll # legato 1)
+           : [ played sym nt # sustain 0.05 | (sym, nt) <- [("x", stroke), ("X", loud), ("a", accent), ("k", stick)] ])
+      # ch c
+  where played sym nt = struct ((== sym) <$> pat) $ midinote (fromIntegral nt)
 
 -------------------------------------------------------------------------------
 -- String articulations (postfix tags)
@@ -415,6 +498,7 @@ divisi nDesks instr lyr rng k vl vf v
     -- @toEnum (+ i * 20)@ crashed the scheduler for @divisi 4@ or an
     -- already-primed voice. Clamp the TIER, keeping the base voice —
     -- desks beyond the top tier double it.
+    primeN _ v' | isContinuo v' = v'
     primeN i v' =
       let idx  = fromEnum v'
           base = idx `mod` 20

@@ -70,7 +70,7 @@ import Harmonic.Rules.Types.ProgressionContext (Layer(..))
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as Pitch
 import qualified Harmonic.Interface.Tidal.Arranger as A
-import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, inBand)
+import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, inBand, blockOffset)
 import Harmonic.Interface.Tidal.Utils (mono')
 
 import Data.Foldable (toList)
@@ -252,7 +252,7 @@ degreeLookup (scales, nChords) chordPat degs
               Nothing -> []
               Just wArc ->
                 let onsetT  = start wArc
-                    ci      = lookupChordAt onsetT chordIdx
+                    ci      = lookupChordAt (onsetT + blockOffset st) chordIdx
                     sc      = scales !! (ci `mod` nChords)
                     noteVal = value nEv
                     scLen   = length sc
@@ -391,7 +391,7 @@ seriesLookup (viable, nChords) keep chordPat contour
            concatMap (\ev -> case whole ev of
              Nothing -> []
              Just w  ->
-               let ci = lookupChordAt (start w) chordIdx
+               let ci = lookupChordAt (start w + blockOffset st) chordIdx
                    vs = viable !! (ci `mod` nChords)
                in [ ev { value = m } | not (null vs)
                                      , let m = vs !! (value ev `mod` length vs)

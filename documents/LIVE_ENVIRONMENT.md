@@ -24,7 +24,8 @@ Pulsar ──spawns──> ghci ──> TidalCycles ──OSC──> SuperDirt �
    │                          │
    │                          └──cF──> Q-Link controller (ch 10, CC 100-111, via OSC 6010)
    │
-   └──/editor/highlights (6013)──> event highlighting in the buffer
+   ├──/editor/highlights (6013)──> event highlighting in the buffer
+   └──/ha/cues (6014, from `display`)──> ha-cues: where the piece is, in the code
 ```
 
 Tidal never touches audio hardware here. Every sound is MIDI, sent through SuperDirt's
@@ -42,9 +43,9 @@ compete for it. They are not performed together:
   aimed at simulated orchestral writing. Library-fixed map in
   [ALGORITHMIC_ORCHESTRATION.md](ALGORITHMIC_ORCHESTRATION.md); `rig = jv1010`, the boot file's default.
 - **The studio orchestra** — the Alesis NanoSynth, one section per channel behind the same
-  instrument functions, reached through a CME U6 that splits the iCA4+ DIN to the MPC
-  (everything) and to the nano (everything but channel 10) and merges the MPC's own out into
-  the nano line. `rig = nanoSynth` in that machine's `live/local/rig.hs`, then `setupRig` once after power-up to
+  instrument functions, reached through a CME U6 that splits the iCA4+ DIN to the MPC and
+  to the nano (everything, both) and merges the MPC's own out into the nano line; the
+  Mother-32 joins it on channel 6 through the MPC's CV out. `rig = nanoSynth` in that machine's `live/local/rig.hs`, then `setupRig` once after power-up to
   send the module its patches and mix ([NANOSYNTH.md](NANOSYNTH.md)). Chain below.
 - **The studio rig** — soft synths, the Moog DFAM and Mother-32, the MPC programs and the
   two AIRA units, aimed at contemporary and jazz material. Map below.
@@ -68,7 +69,7 @@ shadow each other in the session.
 | 7 | `jura` | `juno` | Juno poly bells (soft) |
 | 8 | `walk` | `lineHarmony` | bass line |
 | 9 | `k909`, `kgrv` | `909kit`, `grooveKit` | drum machines (JV drum map, channel overridden) |
-| 10 | `subk`, `kmpc`, `count`, `metronome`, `display`, `kmap`, `rc10` | `subKick`, `mpckit`, … | MPC sub/kick + kit; 12-step LEDs and display (fixed); harmonic state for the X3 mapper (notes 108–119); RC-10R looper lane (CC 70–84); inbound: Q-Links and the 12 Step pedal (CC 100–111) |
+| 10 | `subk`, `kmpc`, `count`, `metronome`, `preroll`, `display`, `kmap`, `rc10` | `subKick`, `mpckit`, … | MPC sub/kick + kit; 12-step LEDs and display (fixed); harmonic state for the X3 mapper (notes 108–119); RC-10R looper lane (CC 70–84); inbound: Q-Links and the 12 Step pedal (CC 100–111) |
 | 11 | `hmnx` | `hmnx` | MPC natural-harmonics keygroup |
 | 12 | `slce` | `slce` | MPC misc-sample kit (pads 1–16 = MIDI 36–51) |
 | 13 | `s101` | `s101` | Roland S-1 synth voice (`s1chan`, all `s1` controls + program) |
@@ -123,8 +124,10 @@ laptop ─USB─ iCA4+ ─DIN out───────────► U6 MIDI In
 MPC MIDI OUT ─────────────────────────► U6 MIDI In 2
 
 U6 MIDI Out 1 ◄ In 1, everything                   ──► MPC MIDI IN     (service lane + whatever the MPC records)
-U6 MIDI Out 2 ◄ In 1 + In 2, channel 10 filtered   ──► NanoSynth MIDI IN
+U6 MIDI Out 2 ◄ In 1 + In 2, everything            ──► NanoSynth MIDI IN
 U6 MIDI Out 3 ◄ In 2, everything                   ──► iCA4+ DIN IN    (the Q-Link / 12 Step return, CC 100-111 ch 10)
+
+MPC CV OUT ◄ ch 6 (an MPC CV track)                ──► Mother-32        (the nano holds the blank program on 6)
 ```
 
 Unlike the home rig's X3, which passes only the MPC's own channels across USB, the U6 sends
@@ -133,10 +136,25 @@ it record any channel.
 
 The rules the U6 preset (`nano studio`) encodes, and why:
 
-- Out 2 carries no channel-10 traffic from either source, so the display, LED, `kmap`,
-  RC-10R and Q-Link lanes never reach the orchestra; the nano's channel 10 is blank anyway,
-  and `nanoKit` only needs the filter lifted. No CC or program-change filter sits on Out 2:
-  `setupRig`'s bank selects and program changes must arrive intact.
+- Out 2 carries channel 10 too, because the nano's kit on 10 is the orchestra's percussion
+  (`crashcymbal` 49, `ridecymbal` 51, `tambourine` 54, `woodblock` 76, `triangle` 81, `chimes` 84). The lane is shared by note band: the
+  MPC's pads keep 0–32 and `kmap` 108–119, the kit answers from 35 and its voices sit
+  between. The lane sits below the kit on both rigs: the kit's eight drum pads 0–7 (the
+  click on 6), the sub a chromatic octave 12–23 with the kick on 24 (the 12 Step's `nano`
+  preset sends the same thirteen notes), "no note" on 11, and the eight `count` pads on
+  25–32. So a sub note never strikes a kit drum, and the U6 needs no note
+  filter (it has none: its filter is by channel and message type, its mapper by input).
+  The CCs of the display, RC-10R and the Q-Link return (33–48, 70–84, 100–111, 113–118)
+  reach the module and are ignored — it answers only CC 1, 7, 10, 11, 64, 91 and 123. No CC
+  or program-change filter sits on Out 2: `setupRig`'s bank selects and program changes
+  must arrive intact.
+- Channel 6 is the Mother-32's, as on the studio map below: an MPC CV track on 6 drives it
+  from the stream the MPC already hears, and the nano's 6 is the blank program at level 0,
+  so the module never sounds those notes. The DFAM's oscillator keytrack can follow any
+  orchestral line the same way (a CV track pointed at that channel); its step trigger has no
+  channel of its own under this map. The nano's trombone (11) and pizzicato (12) sit on the
+  `hmnx` and `slce` channels, so those two MPC programs are not live with the orchestra; 10
+  stays shared by note band as above.
 - In 2 never routes to Out 1 (the MPC would hear itself) and In 1 never routes to Out 3
   (Tidal's stream would come back into the laptop). Those are the two loops.
 - The MPC's MIDI thru is off, globally and per track: it receives all sixteen channels and its
@@ -158,13 +176,16 @@ studio rig's own instruments — none of them is a JV-1010 voice.
 
 #### Note Mapping
 
-| Part | MIDI Note | Range |
-|------|-----------|-------|
-| Sub  | 36–47 | C2–B2 (pitch class → MIDI, mapped from harmonic root) |
-| Kick | 48 (fixed) | C3 |
-| Silence (no sample) | 35 | B1 |
+MPC note names count from C-2 = MIDI 0.
 
-Sub pitches are normalised from the progression's harmonic root pitch class: `pitch_class + 36`. This places the sub register below all orchestral instruments, leaving MIDI 48+ free for anything else sharing the channel.
+| Part | MIDI Note | MPC note |
+|------|-----------|-------|
+| Sub  | 12–23 | C-1–B-1 (pitch class → MIDI, mapped from harmonic root) |
+| Kick | 24 (fixed) | C0 |
+| Silence (no sample) | 11 | B-2 |
+| `count` 1–8 (`kmpc`) | 25–32 | C#0–G#0 |
+
+Sub pitches are normalised from the progression's harmonic root pitch class: `pitch_class + 12`. The layout is the same on both rigs: it sits below the NanoSynth's kit (which answers from 35) and below the JV-map kit's upper set (60–80), so one MPC project and one 12 Step preset serve home and studio.
 
 #### Note durations (no CC64)
 
@@ -354,8 +375,8 @@ silences.
   with the instruments. Swing leaves chord onsets in place, because they fall on bar
   downbeats.
 - **Channel 10, notes 108–119, is clear of everything else on that channel.** Channel 10 is
-  the rig's control lane in both setups: the MPC sub (35–48), the JV-map kit `kmpc` uses
-  (0–9, 60–80), `metronome` and `count`, and the 12 Step's CCs. Every other channel is a
+  the rig's control lane in both setups: the MPC sub (11–24) and `count` (25–32), the JV-map kit `kmpc` uses
+  (0–9, 60–80), `metronome`, `preroll` and `count`, and the 12 Step's CCs. Every other channel is a
   pitched JV-1010 voice in the orchestral setup and would sound the notes.
 
 ### The RC-10R looper (`rc10`)
@@ -423,9 +444,8 @@ every message in flight by 20–36 ms, which was audible as a slipped hit. The M
 MPC no longer sees it.
 
 The MPC track: a MIDI track with output X3 Looper, channel 2; its pads A01–A16 send
-notes 19–34 in order (A01 = G-1), with track Transpose 0. Notes 19–34 are the free run
-between the ch 10 kit (0–15, `count` from 8) and the MPC sub (35–48), so an All Ports
-ch 10 track never plays them. The kit selected with `rcKit` is the one that plays. The 16
+notes 19–34 in order (A01 = G-1), with track Transpose 0. They go out on channel 2, so
+they never meet the sub and `count` that share those note numbers on channel 10. The kit selected with `rcKit` is the one that plays. The 16
 pads (pad 1 bottom-left; RC-10R note in brackets) extend the rig's 8-voice drum map
 upward by family:
 
@@ -499,10 +519,16 @@ annotated copy of the resulting block.
 | **Show error notifications** | off | Otherwise every line stack or GHC writes to stderr raises a modal notification, including ordinary build chatter. Errors still appear in the plugin console. |
 | **SuperDirt → autostart** | on | Starts SuperCollider with `superdirt_startup.scd` from the project root. |
 
-> **No plugin source edit is required.** Earlier setups patched `stackPrefix` in the
-> package's `lib/ghc.js`. That constant is reachable only through `case 'stack':` — with
-> Interpreter `default` and a `ghciPath`, which the `-O2` wrapper needs anyway, the branch
-> never runs. Nothing in the tidalcycles package needs modifying for this project.
+> **Two plugin source edits, both applied by `scripts/pulsar-apply-patches`.** `ppm install`
+> replaces the package directory and drops them silently, so run the script after every
+> plugin upgrade and restart Pulsar:
+>
+> - `lib/console-view.js` mirrors the plugin console to the tidal-monitor (`:5000`).
+> - `lib/event-highlighter.js` keeps event highlighting alive and draws it as a white underline
+>   (see the next section).
+>
+> `lib/ghc.js` needs no edit: its `stackPrefix` is reachable only through `case 'stack':`,
+> and with Interpreter `default` and a `ghciPath` that branch never runs.
 
 Pulsar omits any setting equal to its schema default when it rewrites `config.cson`, and
 `default` *is* the default for Interpreter — so that line may disappear on its own.
@@ -527,6 +553,40 @@ Two smaller consequences of the same rewriting: the regex is naive (`/"([^"]*)"/
 escaped quotes inside a pattern mis-pair; and its exception rule tests the text before
 the quote for `p` followed by a space, which anything containing `chop `, `up ` or
 `jux ` matches by accident — those strings silently lose their highlight.
+
+**Row 1 is not an editor line.** The plugin maps a highlight back to its literal by the row
+`deltaContext` gave it, counted from 1. A literal Tidal parsed itself carries row 1 too:
+the boot file's helpers (runSync's MIDI clock, `preroll`, `once $ midicmd …`) and any literal
+the exception rule skipped (`warp "<…>"`). The stock plugin reads those as the session's
+first evaluated literal. If none exists yet, as when `runSync tempo` runs before any
+pattern, it throws inside its animation loop, and highlighting stays dead until Pulsar
+restarts. The patch numbers rewritten literals from 1 and skips any id it has no entry
+for, so these events light nothing.
+
+### Cues: where the piece is (`ha-cues`)
+
+Event highlighting lights notes. The `ha-cues` package (`live/system/pulsar/ha-cues`,
+symlinked into `~/.pulsar/packages` by `scripts/install-linux.sh`) lights the structure
+around them. The info thread a launcher's `display order k` starts sends its state to UDP 6014 as one `/ha/cues`
+message whenever a cue changes. It checks every 20 ms and sends nothing more, so the cost
+is a few messages a bar. `launch` and `stopSync` clear the cues. The package lights the
+`.tidal` files visible in each pane, and finds its targets by these conventions:
+
+| cue | lights | found as |
+|---|---|---|
+| a section sounds | its head and its launcher entry | `strg f k d = p "strg"` or `[a, b] = section piece <$> ["a", "b"]`, then any line opening `[strg` or `,strg` |
+| the form row | the row, with `bar 4/16 · kin 0.62 ↗ · dyn 0.40 →` after it | the n-th `rh`/`at` node in the file, as written; a one-node form does not light |
+| the state | the selected row of the current node's progression | the list under `name =`, one row per line, where `name` is the node's last word (`rh 17 0.3 0.4 s` → `s = recall …`; `rh 1 1 1 key` → `key = fuse […]`) |
+| the bar | the block that holds it | every `bars n m` with n ≤ bar ≤ m, the printed bar under `assembleK` |
+| the selection step | the word in play | in each `warp "…"` |
+| the repeat signs | the bars in play, and the `:|` that will repeat them | in `order = "…"` |
+
+Commented lines never light. One live form, one `warp` and one `order` per file keep the
+matches unambiguous. The cues are drawn in white, like the event highlights: a bar at the
+left edge of each line in play (section, form row, state, bar), and an underline on each word
+in play. `styles/ha-cues.less` holds the styles. The bar, row and order come from
+`kBar`, `kRow` and `kOrder` on the form, read at the moment Tidal is playing. Like the event
+highlights, they show before the sound by SuperDirt's latency.
 
 ### Snippets
 
@@ -594,7 +654,7 @@ Choose BootTidal.hs path
  * found in the current directory
  * load BootTidal.hs from /Users/…/live/BootTidal.hs
 Listening for external osc messages on 127.0.0.1:6013
-Ok, 51 modules added.
+Ok, 58 modules added.
 [TidalCycles version 1.10.1]
 Listening for external controls on 127.0.0.1:6010
 Connected to SuperDirt.
@@ -612,7 +672,7 @@ Four things to read out of that:
   built and says nothing. If the cache is cold or `src/` has changed you get one line per
   module ending in `…/live-odir/Harmonic/Config.o`; **if those lines end in
   `interpreted`, the wrapper is not being used.**
-- `Ok, 51 modules` rather than 52 — the wrapper targets the library alone, where a bare
+- `Ok, 58 modules` rather than 59 — the wrapper targets the library alone, where a bare
   `stack ghci` also loads `app/Main.hs`. Nothing in the live surface uses it, and dropping
   it removes two spurious warnings (`-threaded` incompatible, duplicate `Paths_` module).
 
@@ -700,6 +760,18 @@ mid-session without restarting the server — `livecode --attach` does exactly t
 a SuperCollider that is already up. Injecting *early*, before `sc_ready`, fails silently:
 the OSC lands nowhere and the encoders simply do nothing.
 
+The bridge's last act is `~consoleClear` (defined in `superdirt_startup.scd`), which
+posts 40 blank lines so the SuperDirt console panel stays empty — space for a visualiser
+behind a translucent Pulsar. The bridge does not echo CC values. Evaluate `sdc` in Tidal to
+blank the panel again mid-session; it sends `~consoleClear.value` through the same backdoor.
+
+The `tidal-monitor` window (the Tidal console mirrored by
+[`scripts/tidal-monitor/listener.py`](../scripts/tidal-monitor/listener.py)) opens as a
+full-width strip along the bottom 5/24 of the primary screen, with no window borders,
+scrollbar or cursor, at zoom 2 (two Ctrl++ steps). The placement uses `xdotool`. With
+the borders gone, xfwm4 still moves the window with Alt + left-drag and resizes it with
+Alt + right-drag.
+
 Ctrl-C stops the session and takes Pulsar with it.
 
 ---
@@ -709,9 +781,10 @@ Ctrl-C stops the session and takes Pulsar with it.
 | Port | Direction | Carries |
 |---|---|---|
 | 57120 | Tidal → SC | SuperDirt; every note and control |
-| 57121 | shell → SC | the `/run-code` backdoor |
+| 57121 | shell, Tidal → SC | the `/run-code` backdoor (Tidal: `sdc`) |
 | 6010 | SC → Tidal | Q-Link controller values, read with `cF` |
 | 6013 | Tidal → Pulsar | `/editor/highlights` event highlighting |
+| 6014 | Tidal → Pulsar | `/ha/cues` from the info thread (`display order k`): the `ha-cues` package |
 
 ---
 

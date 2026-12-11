@@ -37,7 +37,7 @@ where it has one (the NanoSynth); `rigName rig` is printed at boot.
 | 6       | Trombone/Bass  | Brass             |
 | 7       | Harp           | Plucked           |
 | 8       | Timpani        | Pitched perc      |
-| 9       | Bass Drum      | Unpitched perc    |
+| 9       | Bass drum, auxiliary percussion | Unpitched perc |
 | 10      | subKick        | MPC sub/kick      |
 | 11      | Tam-tam        | Unpitched perc    |
 | 12      | Strings pizz   | String artic      |
@@ -48,7 +48,11 @@ where it has one (the NanoSynth); `rigName rig` is printed at boot.
 
 Strings are laid out by technique: every section shares a channel per
 articulation (`pizz` 12, `spicc` 13, `marc` 14, `legg` 15, `arco` 16).
-Patches are a Performance stored on the module. Definitions: `jv1010` in
+Channel 9 is split by key: up to B2 it is the concert bass drum patch (MIDI 36),
+from C3 the Performance's rhythm part, whose user rhythm set holds the auxiliary
+percussion one key apiece. Patches are a Performance stored on the module; its
+balance, dynamic response and stereo placement are calibrated against the
+NanoSynth. Definitions: `jv1010` in
 `Harmonic.Interface.Tidal.Devices.JV1010`.
 
 ### NanoSynth (16 MIDI Channels)
@@ -57,23 +61,26 @@ Patches are a Performance stored on the module. Definitions: `jv1010` in
 |---------|---------------------|------------------------|
 | 1       | Flute               | 74 / Preset 3  SingleFlut |
 | 2       | Oboe                | 68 / Preset 3  Ebony Oboe |
-| 3       | Bassoon             | 70 / Preset 2  SoloBasoon |
-| 4       | Horn                | 60 / User  FlugelSolo |
-| 5       | Trombone, bass trombone | 57 / User  Bone Tone |
-| 6       | Timpani, with tuba  | 60 / Preset 4  Documentar |
-| 7       | Strings pizzicato   | 45 / Preset 3  Pizz Pluck |
-| 8       | Orchestra hit (bass drum) | 55 / Preset 3  Danz Hitz |
-| 9       | Harp (continuo)     | 46 / Preset 3  Harpitz |
-| 10      | service channel (MPC) | 127 / User; `nanoKit` for the module's kit |
-| 11      | Clarinet            | 71 / Preset 2  1stClarnet |
-| 12      | silent              | 127 / User |
+| 3       | Clarinet            | 71 / Preset 2  1stClarnet |
+| 4       | Bassoon             | 70 / Preset 2  SoloBasoon |
+| 5       | Horn                | 60 / User  FlugelSolo |
+| 6       | the Mother-32 (module blank) | 127 / User |
+| 7       | Harp (continuo)     | 46 / Preset 3  Harpitz |
+| 8       | Timpani, with tuba  | 60 / Preset 4  Documentar |
+| 9       | Orchestra hit (bass drum) | 55 / Preset 3  Danz Hitz |
+| 10      | Kit: crash, ride, tambourine, woodblock, triangle, wind chimes (shared with the MPC) | 118 / Preset 3  15ips Kit |
+| 11      | Trombone, bass trombone | 57 / User  Bone Tone |
+| 12      | Strings pizzicato   | 45 / Preset 3  Pizz Pluck |
 | 13      | Violin 1            | 49 / GM  Slo String |
 | 14      | Violin 2            | 49 / GM  Slo String |
 | 15      | Cello               | 43 / Preset 3  Celli |
 | 16      | Double bass, with viola | 41 / User  BiViola |
 
-One section per channel; `pizz` routes any string to 7 and the other
-articulation tags are identity; the tam-tam has no voice. The module is
+The JV-1010's order wherever the module can follow it (winds 1–5, harp 7,
+timpani 8, bass drum 9, pizzicato 12, strings 13–16); channel 6 is the Moog
+Mother-32's, fed from the MPC's CV out, and the trombone takes 11. One
+section per channel; `pizz` routes any string to 12, as on the JV, and the
+other articulation tags are identity; the tam-tam has no voice. The module is
 configured from code — `setupRig` once after power-up — and the full
 reference (ranges, mix, the 640-program list, how the module is addressed)
 is [NANOSYNTH.md](NANOSYNTH.md). Definitions: `nanoSynth` in
@@ -85,8 +92,8 @@ in `documents/LIVE_ENVIRONMENT.md`. No two of these programs are ever live toget
 ### The continuo voice
 
 The orchestra is a fixed, deliberate configuration — it is not extended.
-The one permitted variation is the continuo channel (`rigContinuo`: JV-1010
-**7**, NanoSynth **9**), which may be voiced as any pitched polyphonic
+The one permitted variation is the continuo channel (`rigContinuo`: **7** on
+both rigs), which may be voiced as any pitched polyphonic
 plucked, keyboard, mallet or choral colour. Set it **once per movement** in
 the launcher; never hot-swap it mid-flow.
 
@@ -97,27 +104,40 @@ mapM_ id [hush, setbpm tempo
   ]
 ```
 
-A continuo voice carries a full bank address `(msb, lsb, program)`, so any card or
-internal set is reachable. Quote SR-JV80-02 Orchestral patches straight off
-Roland's 001–255 listing with `orch` (it spans two 128-patch sub-banks and the
-arithmetic is handled); reach the internal sets with `presetA` / `presetB`.
+A continuo voice carries a full bank address `(msb, lsb, program)`. In the
+stored Performance the continuo part is the only one that follows a Program
+Change, and it keeps its level and pan whichever patch it plays.
+
+The calibrated voices are **user patches** on the module (`userPatch n`, bank
+80/0): each is levelled to the harp inside the patch, shares its dynamic
+response, sounds at concert pitch and is confined to its instrument's range.
+A voice chosen stays until another is chosen or the Performance is selected
+again, so a movement that wants the harp after another voice says so.
+
+| Voice | Patch | Voices per note | Range | Typical use |
+|---|---|---|---|---|
+| `harpV` | user 7, Harp 1 | 1 | B1–F#7 | default — Orpheus's lyre |
+| `harpsichordV` | user 10, Harpsichord1 | 2 (the second is the key-release click) | F1–F6 | Baroque continuo (Bach, Vivaldi) |
+| `marimbaV` | user 17, Marimba | 1 | C2–C7 | mallet continuo |
+
+Any other patch is reachable as Roland stored it, uncalibrated: quote
+SR-JV80-02 Orchestral patches straight off the 001–255 listing with `orch`
+(bank 84/2 for 1–128, 84/3 for 129–255; the arithmetic is handled) and the
+internal sets with `presetA` / `presetB`.
 
 | Voice | Patch | Typical use |
 |---|---|---|
-| `harpV` | Orchestral 186 Harp 1 | default — Orpheus's lyre |
 | `harpPluckedV` | Orchestral 188 Plucked Harp | drier attack |
-| `harpsichordV` | Orchestral 196 Harpsichord1 | Baroque continuo (Bach, Vivaldi) |
 | `pianoV` | Orchestral 192 ClasclPiano1 | — |
 | `celestaV` | Orchestral 200 Celesta 1 | Venus, Neptune |
 | `glockenV` | Orchestral 211 Glocken 1 | bright mallet colour |
 | `tubularV` | Orchestral 216 TubulaBells1 | bell weight |
 | `choirV` | Orchestral 227 Choir 1 | Neptune's wordless chorus |
 | `guitarV` | Orchestral 185 Classical Gt | — |
-| `organV` | internal `presetA 18` | organ weight (Mars) |
+| `organV` | internal `presetA 61` Church Pipes | organ weight (Mars) |
 
-Definitions live in `Harmonic.Interface.Tidal.Devices.JV1010`. Two constants
-need confirming against the device the first time this is used: `orchLSB` (the
-expansion card's bank) and the `organV` patch number.
+Definitions live in `Harmonic.Interface.Tidal.Devices.JV1010`; the user
+patches are stored on the module.
 
 On the NanoSynth a voice is `nanoVoice program bank` (the bank in the msb
 slot; the module reads CC0 only): `nanoHarpV` (Harpitz) and `nanoHarpsichordV`
@@ -185,6 +205,7 @@ the channel it reads from the rig:
 instrument :: (Int, Int) -> Int -> Instrument
 flute, oboe, clarinet, … :: Rig -> Instrument
 flute = instrument (-12, 26) . rigFlute   -- C3–D6 (MIDI 48–86)
+piccolo = instrument (14, 48) . rigFlute  -- D5–C8 (MIDI 74–108): the flute's channel, the piccolo's sounding range
 ```
 
 Pipeline: `arrange` → `# ch` → `|+ oct` → `clip`. The boot file binds the
@@ -194,8 +215,15 @@ is the whole call.
 ### Unpitched (struct-based)
 
 ```haskell
-bassdrum, tamtam :: Rig -> Pattern Bool -> ControlPattern
--- JV-1010: MIDI 36 on ch 9 and MIDI 31 on ch 11; a rig without the voice is silent
+bassdrum, tamtam, tambourine, triangle, woodblock, crashcymbal, ridecymbal, chimes
+  :: Rig -> Pattern Bool -> ControlPattern
+-- JV-1010: bass drum MIDI 36 on ch 9, tam-tam MIDI 31 on ch 11, the rest on the rhythm part
+-- (ch 9 from C3, a key each); a rig without the voice is silent
+
+snaredrum :: Rig -> Pattern String -> ControlPattern
+-- one grid, a symbol per technique: x stroke, X loud stroke, a accent, k side stick,
+-- r a roll that lasts its step
+--   d1 $ snaredrum "x ~ x a r@2 ~ k"
 ```
 
 ## Instrument Catalogue
@@ -205,6 +233,7 @@ bassdrum, tamtam :: Rig -> Pattern Bool -> ControlPattern
 | Instrument | Ch | Tidal Range | MIDI Range | Pitch Range | Section |
 |---|---|---|---|---|---|
 | Flute | 1 | (-12, 26) | 48–86 | C3–D6 | Wind |
+| Piccolo | 1 | (14, 48) | 74–108 | D5–C8 | Wind (the flautist doubling) |
 | Oboe | 2 | (-2, 33) | 58–93 | Bb3–A6 | Wind |
 | Clarinet | 3 | (-22, 34) | 38–94 | D2–Bb6 | Wind |
 | Bassoon | 4 | (-28, 15) | 32–75 | Bb1–Eb5 | Wind |
@@ -221,37 +250,55 @@ bassdrum, tamtam :: Rig -> Pattern Bool -> ControlPattern
 
 Tidal note 0 = MIDI 60 = middle C. Ranges are enforced by `clip` inside each instrument function.
 
-### Range review (pending — a practical pass at the instrument)
+### Range review: what the JV-1010 sounds
 
-The numeric bounds above are tuned to the range limits of the **actual
-JV1010 sampler patches**, not textbook instrument ranges — the numbers are
-authoritative and must not be "corrected" to the note names. The 2026-08-25
-sweep found the two columns disagreeing in four places, where the coded MIDI
-floor sits below the named pitch:
+The numeric bounds above are the notes the library sends and are authoritative;
+they are not corrected to the note names. Both rigs sound the note they are
+sent: every tone of the JV-1010's pitched patches has coarse tune 0, measured
+against the NanoSynth voice by voice, so a line lies at the same pitch on
+either module. Where each JV-1010 patch sounds:
 
-| Instrument | Coded floor | Named floor | Gap |
-|---|---|---|---|
-| Bassoon | MIDI 32 (Ab1) | Bb1 (34) | 2 semitones |
-| Horn | MIDI 31 (G1) | B1 (35) | 4 semitones |
-| Trombone | MIDI 32 (Ab1) | Bb1 (34) | 2 semitones |
-| Harp | MIDI 31 (G1) | B1 (35) | 4 semitones |
+| Instrument | Library sends (MIDI) | Patch sounds for |
+|---|---|---|
+| Flute | 48–86 | 48–98, the flute sample |
+| Piccolo | 74–108 | flute sample to 98 (D7), piccolo sample 99–108 |
+| Oboe | 58–93 | 58–93 |
+| Clarinet | 38–94 | 38–94 |
+| Bassoon | 32–75 | 34–75 |
+| Horn | 31–77 | 35–77 |
+| Trombone | 32–77 | 21–77 |
+| Bass trombone | 21–55 | 21–77 (the trombone's patch) |
+| Harp | 31–102 | 35–102 |
+| Timpani | 38–60 | 38–60 |
+| Strings, arco | 24–105 | violins 55–105, violas 48–88, cellos 36–84, basses 24–60 |
 
-Separately, the flute (low C3, a physical flute's floor is C4) and clarinet
-(low D2, a Bb clarinet sounds to D3) lower bounds sit an octave below the
-acoustic instruments — plausible as deliberate patch headroom, unverified.
-
-The sweep briefly aligned the four numbers to the names before the JV1010
-provenance was clarified; the values were restored untouched. **Action:** a
-practical per-instrument pass on the JV1010, sounding each patch at its
-extremes, then setting number AND name precisely in all three copies of this
-table (`Orchestra.hs`, this file, `live/docs/ORCHESTRAL_CATALOGUE.tidal`).
+- **Silent floors.** A note the library sends below the patch's lowest key is
+  dropped by the module: bassoon 32–33, horn 31–34, harp 31–34.
+- **The Orchestral board's own patches** key the flute and piccolo an octave
+  low and the bassoon, trombone and timpani an octave high (coarse tune ±12).
+  A patch taken from the board for one of these voices needs its coarse tune
+  set to 0.
+- **String techniques** share the sections' ranges only in part: pizzicato
+  24–105, spiccato 36–105 (no contrabass below C2), marcato 24–84 (nothing
+  above C6), legato 48–100 (nothing below C3 or above E7).
 
 ### Unpitched Percussion
 
-| Instrument | Ch | MIDI Note | Usage |
+| Instrument | JV-1010 ch / note | NanoSynth ch / note | Usage |
 |---|---|---|---|
-| Bass Drum | 9 | 36 (C2) | `bassdrum pat` |
-| Tam-tam | 11 | 31 (G1) | `tamtam pat` |
+| Bass Drum | 9 / 36 (C2) | 9 / 12 (orchestra hit) | `bassdrum pat` |
+| Tam-tam | 11 / 31 (G1) | — | `tamtam pat` |
+| Tambourine | 9 / 54 | 10 / 54 | `tambourine pat` |
+| Woodblock | 9 / 76 | 10 / 76 | `woodblock pat` |
+| Triangle | 9 / 81 (open, rings) | 10 / 81 | `triangle pat` |
+| Crash cymbals | 9 / 57 (rings) | 10 / 49 | `crashcymbal pat` |
+| Ride cymbal | 9 / 59 | 10 / 51 | `ridecymbal pat` |
+| Wind chimes | 9 / 84 | 10 / 84 | `chimes pat` |
+| Snare drum | 9 / 60 stroke, 61 loud stroke, 62 accent, 63 roll, 64 side stick | — | `snaredrum "x X a r k"` |
+
+`snaredrum` takes a symbol grid, not a boolean one. A roll (`r`) sounds for the
+length of its step, so `r@3` rolls for three steps. The NanoSynth's kit keeps
+its snares inside the MPC's note band, so the snare drum is silent there.
 
 The studio rig's MPC instruments — `subKick` (ch 10), `hmnx` (ch 11), `slce` (ch 12) — are
 not JV-1010 voices; they are documented in [LIVE_ENVIRONMENT.md](LIVE_ENVIRONMENT.md).
@@ -264,7 +311,7 @@ other tags leave the line on its section's channel:
 
 | Articulation | Alias | JV-1010 ch | NanoSynth | Usage |
 |---|---|---|---|---|
-| Pizzicato | `pizz` | 12 | ch 7 | `# pizz` or `tutti pizz f k $ d 0.7` |
+| Pizzicato | `pizz` | 12 | ch 12 | `# pizz` or `tutti pizz f k $ d 0.7` |
 | Spiccato | `spicc` | 13 | identity | `# spicc` |
 | Marcato | `marc` | 14 | identity | `# marc` |
 | Legato | `legg` | 15 | identity | `# legg` |
@@ -281,11 +328,18 @@ other tags leave the line on its section's channel:
 | 5 | Horns | -22 |
 | 6 | Trombones | 18 |
 | 7 | Harp | -25 |
-| 8 | Timpani | -18 |
-| 9 | Bass drum | -6 |
+| 8 | Timpani | -8 |
+| 9 | Bass drum | 12 |
 | 10 | subKick/MPC | 0 |
 | 11 | Tam-tam | 22 |
 | 12–16 | Strings | 0 |
+
+Timpani and bass drum sit a little either side of centre, leaving the centre
+for a kick. The strings' part pan is 0 because the patches place the sections
+themselves: every string patch moves from right (low) to left (high) along
+one curve. The rhythm part's keys carry their own pans: snare drum 22,
+tambourine 13, woodblock 35, crash −10, ride −18, wind chimes −28,
+triangle −40.
 
 ### Target Ensemble
 
@@ -319,6 +373,52 @@ let vl = voiceLines {_vl = "~"
 ```
 
 The `_vl` field enables comma-leading syntax (same principle as `stack [silence, ...]`).
+
+## Continuo voices
+
+A continuo part plays itself from the chords in `k`. It replaces the voice at the end of any
+instrument line, and the rest of the line stays as it was:
+
+```tidal
+  let vl = voiceLines {_vl = "~"
+        , continuo = "1"    -- chords: 1 whole notes, 2 halves, 4 quarters, 8 eighths
+        , basso    = "2"    -- the bass line, the same
+        , style    = "plain"   -- plain broken brise alberti sweep
+        , suspend  = 0      -- suspensions: 0 none, 1 wherever one fits
+        , graces   = 0      -- ornaments: 0 none, 1 wherever one fits
+        }
+  ...
+        , harpsichord T (0,1) k vl grid Continuo       -- both hands
+        , cello       T (0,1) k vl grid Basso #arco    -- the bass line alone
+        , contrabass  T (0,1) k vl grid Basso8vb #arco -- the same, an octave down
+```
+
+- All the settings have defaults and can be patterned (`basso = "<2 4>/8"`). `continuo = "~"`
+  leaves the bass alone.
+- Chords and bass are struck at every change of chord, whatever the note value.
+- `style` is how the two hands play each chord. `continuo` sets the speed of its figures, and a
+  misspelt style plays `plain`. On a C major chord with `continuo = "1"`:
+
+  | style | bass | above it |
+  |---|---|---|
+  | `plain` | the bass line | the chord, spread slightly from the bass up |
+  | `alberti` | C3 G3 E3 G3 | nothing, leaving room for a melody |
+  | `broken` | one note to each figure | rest, low, high, low |
+  | `brise` | one note to each figure, held; a second joins late | low, middle, high in turn, each held |
+  | `sweep` | the bass line | the whole chord from the bass to the top and back |
+
+- A `Basso` line on another instrument is the same under every style. It doubles the harpsichord's bass
+  in `plain` and `sweep`, and in `broken` and `brise` when `basso` and `continuo` are equal.
+- The style can follow the form: `style = kinPick k ["brise", "plain", "broken"]` plays the first at
+  low kinetics and the last at high.
+- `suspend` holds one note of the old chord over the change, then steps it down.
+- The voice function chooses the bass: `grid` and `root` take the chord's written bass, `fund` its
+  root, `flow` any inversion.
+- The texture follows the form's dynamic: fewer notes when soft, more when loud.
+- Two lines double exactly when they share the layer, voice function, `basso` and `graces`.
+- In a score piece the line works inside a `bars` block. `k` needs a progression: under `inKey` the
+  part repeats the tonic chord.
+- The harpsichord shares channel 7 with the harp, so the launcher needs `setContinuo harpsichordV`.
 
 ## Voice Octave Variants
 
@@ -399,7 +499,7 @@ technique, `noArt` (identity under `#`) where it does not:
 ```haskell
 pizz, spicc, marc, legg, arco :: Rig -> ControlPattern
 -- jv1010:    ch 12, 13, 14, 15, 16
--- nanoSynth: ch 7, then noArt for the rest
+-- nanoSynth: ch 12, then noArt for the rest
 ```
 
 Override with `#`:
@@ -420,7 +520,7 @@ tutti pizz f k $ d 0.7
 | `wind` | flute, oboe, clarinet, bassoon           |
 | `brss` | horn, trombone, basstrom                 |
 | `strg` | violin1, violin2, viola, cello, contrabass |
-| `perc` | timpani, harp, bassdrum, tamtam          |
+| `perc` | timpani, harp, bassdrum, tamtam, tambourine, triangle, woodblock, crashcymbal, ridecymbal, chimes, snaredrum |
 
 ## Blends
 
@@ -445,62 +545,117 @@ progression is the same slot: a key written as a one-bar context, or anything `g
 |---|---|
 | `inKey D "major"` | a one-bar `ProgressionContext`: the tonic triad on T (the mode's degrees 1 3 5), the key's pentatonic on S (its parent major key's, rooted on the tonic where it belongs to it — A minor gives A C D E G), the mode on M. Names: `major`/`ionian`, `minor`/`aeolian`, the church modes, `melodic minor`, `harmonic minor`, `harmonic major`, any `ModeQuality` constructor, `chromatic` (all twelve, a degree is a semitone). An unknown name is an error at declaration. Round-trips through `save`. |
 | `flute' M 1 "p" k degrees` | the literal form of each instrument: a layer, an octave, a dynamic mark (or a pattern of marks, sampled at every onset) and a degree pattern read against that layer of the chord current at the onset — the selection rule of `arrange`. Degree 0 is the bar's root at the lattice's bass anchor (the root in [-12,-1]), so `flute T` and `flute' T` agree on where 0 sits; `n` indexes the bar's closed position above it and wraps by octave. The octave pattern lands before the clip: `1` the melodic register, `0` the bass, `"[1,2]"` two flutes, `"[[1] [~]]/16"` drops the notes under its rest. Same range, channel and tags as the plain form (`# pizz`); amp = mark × the form's dynamic, as in `arrange`. |
-| `bars b1 b2 $ pat` | a block on score bar numbers, 1-indexed, end inclusive, four cycles per bar; a `seqP` triple, so each block's pattern starts from its own cycle 0 at the block's first beat |
-| `score pre blocks` | `seqP` behind `pre` bars of pre-roll; `preroll pre k` delays the form the same way so `display k` counts score bars |
+| `bars b1 b2 $ pat` | a block on score bar numbers, end inclusive, four cycles per bar, bar 1 at cycle 0 and bar 0 the four cycles before it; a `seqP` triple, so each block's pattern starts from its own cycle 0 at the block's first beat |
+| `score blocks` | the blocks as one stream (`seqP`). BootTidal's `runSync tempo` opens the session on bar 0, the pre-roll, at half tempo: silent in a piece, where the launcher's `preroll 4 $ d 0.5` counts in over two bars of the pulse |
 | `dyn`, `ramp` | the mark table (`ffff` 1.0 … `p` 0.40 … `pppp` 0.25); a 64-step line across one cycle (`slow 16 $ ramp 1 1.2` is a four-bar swell on one line; the form's nodes are the arc) |
 
-**The format.** A piece is one statement: `tempo` is the only tempo number outside the list;
-the movement list opens with the tempo blocks (`bars a b $ bpm t` — the base, then every change,
-in bar order), then every stack written out under its bar range; a block that recurs is
-`let`-bound inside the piece's `do` (it sees `k`); the launcher never calls `setbpm` — the stream
-owns the clock, and `hush` clears any stale tempo pattern; `tempo` also drives `iK`, so the
-display clock agrees with the base tempo.
+**The format.** A piece is written once, top to bottom in bar order: every family's lines sit
+together in each bar block, so the file reads like the score and the editor's highlighting runs
+down the page as it plays. One equation above it unpacks a launcher function per section, each the
+same shape as a kinetic section (`f k d`) and on its own stream, so the launcher is the same as a
+kinetic piece's: one line per section with its own balance, a commented line mutes that section
+(`launch` silences every stream but the MIDI clock), and Tidal's `solo "strg"` / `mute "wind"`
+work by name. The piece sits in the equation's `where`, so the whole of it is one evaluation (no
+blank lines inside it; comment lines are fine). A block that recurs is `let`-bound at the top of
+the piece. The tempo is the `"t"` stream, as in every launcher: `setbpm tempo`, or `tempi [bars a b
+$ bpm t, …]` when it changes (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar). `tempo` also
+drives `iK`, so the display clock agrees with the base tempo.
+
+Each orchestral instrument plays in its family's section; `staff "name" $ …` labels any line, or a
+stack of lines, for a section of its own: a synth (`staff "moog" $ …`), the drum kit, the looper, a
+piano `degrees` line, or an orchestral line moved to another section. The outermost label wins. A line with neither an
+instrument family nor a label plays only under `"tutti"`, which is the whole piece. Outside a
+section request `staff` does nothing, so kinetic pieces are unaffected. Sections take the shared
+names, so a launcher reads the same in every piece and a state file can drive any of them; a
+launcher function may carry another name than its stream (`[ripieno] = section concerto <$>
+["strg"]`).
+
+| Section | Holds |
+|---|---|
+| `wind` | flutes, piccolo, oboes, clarinets, bassoons |
+| `brss` | horns, trombones, bass trombone |
+| `strg` | violins, viola, cello, contrabass |
+| `perc` | harp, timpani, percussion |
+| `ctuo` | the harpsichord, and any continuo part in a block of that name |
+| `solo` | a concertante soloist, by `staff` |
+| `tutti` | the whole piece in one stream: a sketch, a probe |
+| `"t"` | the tempo (`setbpm`, `tempi`) |
 
 ```tidal
 tempo = 88
-pre   = 3
 key   = inKey D "major"
 form  = [rh 1 1 0.5 key, rh 3 1 0.6 key, rh 9 1 0.78 key, rh 23 1 0.5 key]   -- the arc, in score bars
 
-andante f k d = p "score" $ do
-  let ostinato = stack [silence                       -- recurs at [1] and [3]
-        ,clarinet' M 1 "p" k "[[-2 1 -1 2 -2 1 -1 ~] [~ [-2 1 -1 2]] [[-2 1 -1 ~] ~]]/12"
-        ]
-  f $ score pre
-    [bars 1 23 $ bpm tempo                            -- tempo first
-    ,bars 1 9  $ ostinato
-    ,bars 1 9  $ stack [silence
-       ,viola'      M 1 "mp" k "[~ -5 ~ -7]/4" # pizz
-       ,cello'      M 0 "p"  k "[-4 . 2@3 ~ . -6 . 0@3 ~]/4" # pizz
-       ,contrabass' M 0 "p"  k "[-4 ~ -6 ~]/4" # pizz
-       ]
-    ,bars 3 9  $ stack [silence
-       ,flute'   M "[1,2]" "p"  k "[5 [2 4 . 5] [4 3 2 4 . 5] [4 5] ~!3]/28"
-       ,violin1' M 1       "mp" k "[12 [9 11 . 12] [11 10 9 11 . 12] [11 12] ~!3]/28"
-       ]
-    ,bars 17 22 $ ostinato
-    ] |* vel d
+[wind, strg] = section andante <$> ["wind", "strg"]
+  where
+  andante k = do
+    let
+      -- The clarinet ostinato, at [1] and [3].
+      ostinato = clarinet' M 1 "p" k "[[-2 1 -1 2 -2 1 -1 ~] [~ [-2 1 -1 2]] [[-2 1 -1 ~] ~]]/12"
+    score
+       -- The ostinato over the pizzicato ground.
+      [bars 1 9 $ stack [silence
+         ,ostinato
+          -- Vla
+         ,viola'      M 1 "mp" k "[~ -5 ~ -7]/4" # pizz
+          -- Cb
+         ,contrabass' M 0 "p"  k "[-4 ~ -6 ~]/4" # pizz
+         ]
+       -- [1] The tune.
+      ,bars 3 9 $ stack [silence
+          -- Fl I, II
+         ,flute'   M "[1,2]" "p"  k "[5 [2 4 . 5] [4 3 2 4 . 5] [4 5] ~!3]/28"
+          -- Vn I
+         ,violin1' M 1       "mp" k "[12 [9 11 . 12] [11 10 9 11 . 12] [11 12] ~!3]/28"
+         ]
+       -- [2] Vno Solo, in the strings.
+      ,bars 14 16 $ violin1' M 2 "p" k "[[4 3 2 4 . [1@7 ~] [-1 . 1@7 ~]] [2 2 . 4 3 2 4] [[1@7 ~] [-1 [1@7 ~]] . 2 2]]/12"
+       -- [3] The ostinato again.
+      ,bars 17 22 $ ostinato
+      ]
 
 do
   let f = id; d = (* 1)
-      k = preroll pre $ iK tempo form (rep key 1)
-  mapM_ id [hush, resetCycles, display k, andante f k $ d 0.8]
+      k = iK tempo form (rep key 1)
+  runSync tempo     -- runSyncFrom 17 tempo · runSyncBetween 3 9 tempo · runSyncLoop 3 9 tempo
+  mapM_ id [launch, setbpm tempo, display "" k
+    ,preroll 4 $ d 0.5
+    ,wind f k $ d 0.8
+    ,strg f k $ d 0.8
+    ]
 ```
+
+**Rehearsing.** `runSync tempo` starts from bar 1. `runSyncFrom a tempo` starts at bar `a`,
+`runSyncBetween a b tempo` plays bars `a`–`b` once and stops, `runSyncLoop a b tempo` repeats them;
+each keeps bar 0 (the count-in) as written. They re-time every stream at once through Tidal's
+global transform (`all`), so the sections, the tempo stream, the form's dynamics and the display
+move together, and a section re-sent while one runs stays in it. With the `runSync…` line
+commented out, re-running the launcher replaces the sections at the current bar without touching
+the clock: edit a section, evaluate it, evaluate the launcher. A note that begins before the
+start bar is not heard; a note held across the loop's end keeps its length; after
+`runSyncBetween`'s last bar the MIDI clock is silent too. A `runSync…` form replaces any `all`
+transform set by hand, and `stopSync` clears it. External hardware still counts its bar 1 from
+Start: song position is not sent.
 
 One cycle is a beat, so a three-bar ostinato is `"…/12"` and a seven-bar phrase `"…/28"`; blocks
 run on their own clock, so the ostinato begins on its first bar wherever it is placed and a
-`"<~ -2!2>"` alternation counts its passes from the entry. Ties over bar lines are durations
+`"<~ -2!2>"` alternation counts its passes from the entry. What a line reads from `k` stays on the
+piece clock: a block at bar 17 hears bar 17's chord, kinetics and form dynamics. Ties over bar lines are durations
 (`"[5@7 ~ 5@4 ~@2 5@22]/18"` holds B through a coda of eighteen beats), not sustain-pedal
 messages. A kinetics line stacks in the same block (`,violin1 T (0,1) k vl flow Soprano`); a
 literal line is gated like any other (`ki (0.5,1) k $ …`). Swap `key` for a generated or recalled
 progression and the same lines follow its bars: T reads each chord, S its pentatonic, M its key
-area.
+area. A one-state key is a key signature; with several states the selection picks one per note
+onset, on the piece's clock: a constant `warp "2"` swaps the piece's harmony, a moving `warp
+"<1 2>"` runs it on its own cycle. States on one tonic number their degrees alike, so a mode
+change acts as an accidental (degree 3 is G in D major, G♯ in D lydian) and a new tonic re-reads
+the numbers as a modulation.
 
 The 2021 concert files map onto this line for line:
 
 | 2021 | now |
 |---|---|
-| `rh a b` (3-bar pre-roll baked in), `rh 0 0` the pickup | `bars a b`, `bars 0 0`, the pre-roll in `score pre` / `preroll pre` |
+| `rh a b` (3-bar pre-roll baked in), `rh 0 0` the pickup | `bars a b`, `bars 0 0`; the pre-roll is bar 0, which `runSync` opens on (Snowflake, whose pickup carries music, numbers one above 2021) |
 | `k = mode (5-7) $ F \\ mMaj` (relative minor) | `inKey D "minor"` |
 | `instr "p" +| note (k "…")` | `instr' M 1 "p" k "…"` |
 | `|- 12`, `|+ 12`, `|- "[24,12]"`, `|+ "[[12] [~]]/4"` (semitones) | the octave argument: `0`, `2`, `"[-1,0]"`, `"[[1] [~]]/16"` |
@@ -508,34 +663,15 @@ The 2021 concert files map onto this line for line:
 | `transpose st key pat` | `… + st` on the degrees (the clarinets were sounding degrees already) |
 | `slow 4 $ stack [… "…/3" …]` | no `slow 4`; divisors ×4 (`/3` → `/12`) |
 | `lfo saw lo hi`, `cat [1.1, lfo …]` | `ramp lo hi`, or the form's nodes |
-| `meter t m s`, mid-piece tempi, `setcps` | `bars a b $ bpm t` blocks at the head of the list (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar); never `setbpm` in the launcher |
+| `meter t m s`, mid-piece tempi, `setcps` | `tempi [bars a b $ bpm t, …]` in the launcher (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar) |
 | `cc 11 … #hn` (expression per instrument) | `cc 11 … # ch (rigHorn rig)` |
 | `ped … #vc` for a tie | a duration |
-| `moog`, `cc 1 … #m32` (studio synths, ch 12) | kept on `# ch 12` under a `studio synth` comment |
+| `moog`, `cc 1 … #m32` (the Mother-32, ch 12 in 2021) | `# ch 6`, the Mother-32's studio channel, under a `studio synth` comment; the `cc 0` bank lines dropped |
 
 The worked port is the author's Stravinsky Suite No. 1 Andante (`live/local/Suites/Stravinsky/`,
 with its bar-by-bar reconciliation against the Chester score); the tracked example is
-`live/examples/04-SCORE.tidal`, the opening of a 2021 concert piece.
-
-### Harvesting from MIDI
-
-A transcription whose notation exists as a MIDI render of an edition (a LilyPond or MuseScore
-setting of a public-domain print) is harvested rather than typed: `scripts/midi2score.py
-piece.mid --blocks 1-16,17-46 --mark p` writes one `harp' M 1 "p" k (staff beats [...])` line
-per voice, one string per bar, ready to drop under `bars`. Degrees are chromatic on C at
-octave 1 (`key = inKey C "chromatic"`), so a degree is the note itself — a piano transcription
-needs every accidental. Each staff is split into monophonic voices (a note joins the first voice
-free at its onset; equal onset and length make a chord `[a,b]`), the bar's tick GCD is the unit
-(triplets fall out as `@2` against `@3`), a note held over a bar line is one step whose weight
-spans it, a note another staff already sounds at the same instant is dropped (LilyPond editions
-double a note with hidden heads to carry a slur across staves), and a 2/4 bar is two beats of its
-block. `staff beats strs` joins the strings into one weighted sequence over the block's beats, so
-the text stays bar by bar beside the score for checking. Dynamics are not in such renders: the
-marks, the hairpins (the form's arc) and the tempo words are read from the print. A block
-boundary must not cut a tie — the script reports every cross-bar tie, and a block that holds a
-2/4 bar ends half a bar early (`bars 87 93.5`), after which the score's bar N starts at N − 0.5.
-The worked harvest is Debussy's first Arabesque on the continuo channel
-(`live/local/Suites/Debussy/`), checked note for note against the render.
+`live/examples/04-SCORE.tidal`, the opening of Bach's Air (BWV 1068) for piano: tune and bass as
+degrees of D major, with D lydian for its G♯s and E harmonic minor for bar 3.
 
 ## Motifs
 

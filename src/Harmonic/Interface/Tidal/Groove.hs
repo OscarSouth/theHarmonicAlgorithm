@@ -104,12 +104,13 @@ noteoff nBeats p = splitQueries $ p { query = f, steps = Nothing, pureValue = No
             in (\pt -> ev { whole = Just w, part = pt }) <$> subArc a w
       in catMaybes (zipWith build ons nexts)
 
--- | Normalize pitch classes to C2-B2 range (MIDI 36-47) for MPC sub program.
--- Empty list returns 35 (B1, where no sample is assigned = silence).
--- Pitch classes [0-11] map to MIDI [36-47] (C2-B2).
+-- | Normalize pitch classes to the MPC sub program's octave, MIDI 12–23
+-- (C-1–B-1 in MPC notation). The lane sits below every orchestral module's
+-- kit on channel 10, so one MPC layout serves both rigs.
+-- Empty list returns 11 (B-2, where no sample is assigned = silence).
 normalizeToSubRange :: [Int] -> Int
-normalizeToSubRange [] = 35  -- B1: no sample (silence)
-normalizeToSubRange (pc:_) = 36 + (pc `mod` 12)
+normalizeToSubRange [] = 11  -- B-2: no sample (silence)
+normalizeToSubRange (pc:_) = 12 + (pc `mod` 12)
 
 -- | Hold each onset of @pat@ until the next onset in @bounds@, rewriting the
 -- event whole to @[onset, nextBoundary)@ (continuation fragments across cycles
@@ -248,8 +249,8 @@ subKickCoreP (normPitches, nChords) subOnPat killBounds kickPat chordPat dyn k
       ) chordIdx)
     subPattern = holdToNext 8 killBounds subOnsets # legato 1
 
-    -- Kick: fixed C3 (MIDI 48), one-shot.
-    kickPattern = struct kickPat $ midinote 48 # sustain 0.01 # amp 1
+    -- Kick: fixed MIDI 24 (C0 in MPC notation), one-shot.
+    kickPattern = struct kickPat $ midinote 24 # sustain 0.01 # amp 1
     kickLedOn  = (1/64) ~> (struct kickPat $ ledCC (32 :: Int) (1 :: Int))
     kickLedOff = (1/64) ~> (struct ((pure (1/8)) ~> kickPat) $ ledCC (32 :: Int) (0 :: Int))
 

@@ -10,12 +10,12 @@ import qualified Harmonic.Rules.Types.Progression as P
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as Pitch
 import Harmonic.Interface.Tidal.Orchestra
-import Harmonic.Interface.Tidal.Devices.JV1010 (jv1010)
+import Harmonic.Interface.Tidal.Devices.JV1010 (jv1010, orch, userPatch, harpV, harpsichordV, marimbaV)
 import Harmonic.Interface.Tidal.Form (Kinetics(..), lK)
-import Harmonic.Interface.Tidal.Score (inKey)
+import Harmonic.Interface.Tidal.Score (inKey, only)
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import qualified Harmonic.Interface.Tidal.Arranger as A
-import Data.List (nub)
+import Data.List (nub, sort)
 import Harmonic.Rules.Types.ProgressionContext (Layer(..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
@@ -222,7 +222,7 @@ spec = do
 
   describe "JV-1010 map (pinned)" $ do
     let pcx  = PC.fromProgression testProgA
-        kin  = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 (const True)
+        kin  = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 (const True) (pure 0) (sig id) silence
         k    = (kin, parseBP_E "1" :: Pattern Int)
         num v = case v of { VF x -> Just x; VN x -> Just (realToFrac (unNote x)); VI x -> Just (fromIntegral x); _ -> Nothing }
         chans p = nub [ c | ev <- queryArc p (Arc 0 4), Just c <- [Map.lookup "midichan" (value ev) >>= num] ]
@@ -230,6 +230,7 @@ spec = do
         play instr v = instr jv1010 T (0,1) k voiceLines A.flow v
         -- (instrument, voice that lands inside its range, channel, bounds)
         pins = [ ("flute",      play flute      Soprano,  0, (-12, 26))
+               , ("piccolo",    play piccolo    Soprano15va, 0, ( 14, 48))
                , ("oboe",       play oboe       Soprano,  1, ( -2, 33))
                , ("clarinet",   play clarinet   Alto,     2, (-22, 34))
                , ("bassoon",    play bassoon    Bass8vb,  3, (-28, 15))
@@ -259,6 +260,36 @@ spec = do
       let hit p = [ (extractNote (value ev), Map.lookup "midichan" (value ev) >>= num) | ev <- queryArc p (Arc 0 1) ]
       hit (bassdrum jv1010 "t") `shouldBe` [(Just (-24), Just 8)]
       hit (tamtam jv1010 "t")   `shouldBe` [(Just (-29), Just 10)]
+
+    it "tambourine 54, triangle 81 and woodblock 76 on the rhythm set, channel 9" $ do
+      let hit p = [ (extractNote (value ev), Map.lookup "midichan" (value ev) >>= num) | ev <- queryArc p (Arc 0 1) ]
+      hit (tambourine jv1010 "t") `shouldBe` [(Just (-6), Just 8)]
+      hit (triangle jv1010 "t")   `shouldBe` [(Just 21, Just 8)]
+      hit (woodblock jv1010 "t")  `shouldBe` [(Just 16, Just 8)]
+
+    it "crash 57, ride 59 and wind chimes 84 on the rhythm set, channel 9" $ do
+      let hit p = [ (extractNote (value ev), Map.lookup "midichan" (value ev) >>= num) | ev <- queryArc p (Arc 0 1) ]
+      hit (crashcymbal jv1010 "t") `shouldBe` [(Just (-3), Just 8)]
+      hit (ridecymbal jv1010 "t")  `shouldBe` [(Just (-1), Just 8)]
+      hit (chimes jv1010 "t")      `shouldBe` [(Just 24, Just 8)]
+
+    it "snaredrum reads one grid: x stroke 60, X loud 61, a accent 62, k side stick 64, all on channel 9" $ do
+      let hits p = [ (wholeStart ev, extractNote (value ev), Map.lookup "midichan" (value ev) >>= num)
+                   | ev <- queryArc p (Arc 0 1) ]
+          wholeStart = fmap start . whole
+      sort (hits (snaredrum jv1010 "x X a k"))
+        `shouldBe` [ (Just t, Just n, Just 8) | (t, n) <- [(0, 0), (1/4, 1), (1/2, 2), (3/4, 4)] ]
+      hits (snaredrum jv1010 "~ q") `shouldBe` []
+
+    it "a snaredrum roll is note 63 held for the length of its step" $ do
+      let rolls = [ (fmap (\w -> (start w, stop w)) (whole ev), extractNote (value ev), Map.lookup "legato" (value ev) >>= num)
+                  | ev <- queryArc (snaredrum jv1010 "x r@2 x") (Arc 0 1), extractNote (value ev) == Just 3 ]
+      rolls `shouldBe` [(Just (1/4, 3/4), Just 3, Just 1)]
+
+    it "continuo voices: the Orchestral board at bank 84/2-3, the calibrated voices as user patches at 80/0" $ do
+      map orch [1, 100, 128, 129, 196, 255] `shouldBe` [(84, 2, 0), (84, 2, 99), (84, 2, 127), (84, 3, 0), (84, 3, 67), (84, 3, 126)]
+      [harpV, harpsichordV, marimbaV] `shouldBe` [userPatch 7, userPatch 10, userPatch 17]
+      userPatch 17 `shouldBe` (80, 0, 16)
 
     it "the record holds the map the instruments read" $ do
       map ($ jv1010) [rigFlute, rigOboe, rigClarinet, rigBassoon, rigHorn, rigTrombone, rigBasstrom, rigHarp, rigTimpani]
@@ -295,13 +326,36 @@ spec = do
       evs (flute' jv1010 M (-1) "p" keyC "0") `shouldBe` []                      -- C2 is below it
       evs (contrabass' jv1010 M 1 "p" keyC "1") `shouldBe` []                     -- D4 is above the bass's ceiling
 
+    it "piccolo is the flautist doubling: the flute's channel, D5 to C8" $ do
+      evs (piccolo' jv1010 M 2 "p" keyC "0 1") `shouldBe` [(Just 14, Just 0.40, Just 0)]   -- C5 is below its floor, D5 is the floor
+      evs (piccolo' jv1010 M 5 "p" keyC "0 1") `shouldBe` [(Just 48, Just 0.40, Just 0)]   -- C8 is the ceiling, D8 is above it
+
+    it "harpsichord' plays on the rig's continuo channel, F1 to F6, in the ctuo section" $ do
+      let keyF = lK 1 1 (inKey Pitch.F "major") (pure 1)
+          chan = Just (fromIntegral (rigContinuo jv1010 - 1))
+      evs (harpsichord' jv1010 M 1 "p" keyF "0") `shouldBe` [(Just 5, Just 0.40, chan)]       -- F4
+      map (\(n, _, _) -> n) (evs (harpsichord' jv1010 M (-2) "p" keyF "-1 0")) `shouldBe` [Just (-31)]   -- E1 is below the floor, F1 sounds
+      map (\(n, _, _) -> n) (evs (harpsichord' jv1010 M 3 "p" keyF "0 1")) `shouldBe` [Just 29]          -- F6 is the ceiling, G6 is above it
+      length [ e | e <- queryArc (only "ctuo" (harpsichord' jv1010 M 1 "p" keyF "0")) (Arc 0 1), eventHasOnset e ] `shouldBe` 1
+
     it "answers to the articulation tags" $
       map (\(_, _, c) -> c) (evs (cello' jv1010 T 0 "p" keyC "0" # pizz jv1010)) `shouldBe` [Just 11]
 
     it "T and T' agree on where degree 0 sits (the bar root at the bass anchor)" $ do
       let pcx = PC.fromProgression testProgA
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 (const True)
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 (const True) (pure 0) (sig id) silence
           k   = (kin, pure 1 :: Pattern Int)
           plain  = queryNotes (cello jv1010 T (0,1) k voiceLines { bass = "0" } A.grid Bass) (Arc 0 1)
           primed = queryNotes (cello' jv1010 T 0 "p" k "0") (Arc 0 1)
       take 1 primed `shouldBe` take 1 plain
+
+  describe "section families" $ do
+    let key = lK 1 1 (inKey Pitch.D "major") (pure 1)
+        notesIn sec pat = length [ e | e <- queryArc (only sec pat) (Arc 0 1), eventHasOnset e ]
+        line instr = instr jv1010 M 1 "p" key "0" :: ControlPattern
+    it "each orchestral instrument plays in its family's section only" $ do
+      [ notesIn sec (line flute') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [1, 0, 0, 0]
+      [ notesIn sec (line horn') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [0, 1, 0, 0]
+      [ notesIn sec (line harp') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [0, 0, 1, 0]
+      [ notesIn sec (line violin1') | sec <- ["wind", "brss", "perc", "strg"] ] `shouldBe` [0, 0, 0, 1]
+      notesIn "perc" (bassdrum jv1010 "t") `shouldBe` 1

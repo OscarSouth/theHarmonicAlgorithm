@@ -39,7 +39,7 @@
 //   ~midiOut.onNoteOff = { |c, n, v| ~ledCoordinator.onNoteOff(c, n, v) }
 //   ~midiOut.onControl = { |c, ct, v| ~ledCoordinator.onControl(c, ct, v) }
 //   ~ledCoordinator.watch(7, nil)                — ch 8: lineHarmony (all notes)
-//   ~ledCoordinator.watch(9, (36..47))           — ch 10: subKick range only
+//   ~ledCoordinator.watch(9, (12..23))           — ch 10: subKick range only
 //
 // LED CONVENTION
 //   Output is on the LED-device channel (default midichan 9 = MIDI ch 10).
@@ -112,7 +112,7 @@
     },
 
     // Declare a channel to track. range = nil for all MIDI notes,
-    // else an IntegerArray (e.g. (36..47)) of allowed notes.
+    // else an IntegerArray (e.g. (12..23)) of allowed notes.
     watch: { |self, chan, range|
         self.channels[chan] = (
             notesHeld:  Set.new,

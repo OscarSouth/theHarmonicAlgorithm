@@ -71,6 +71,11 @@ SafeMIDIOut {
         ^midiOut.performList(selector, args);
     }
 
+    // Object defines stop and reset as no-ops, so they never reach
+    // doesNotUnderstand: MIDI Stop (0xFC) and Reset (0xFF) forward here.
+    stop { midiOut.stop }
+    reset { midiOut.reset }
+
     // Explicit forwarding for properties accessed directly by SuperDirt
     latency { ^midiOut.latency }
     latency_ { |val| midiOut.latency = val }

@@ -29,9 +29,13 @@ log.setLevel(logging.ERROR)
 def tidalcycles_output():
     data = request.json
     if data and 'output' in data:
-        print(data['output'])
+        # A panel (`info`) repaints the window from its own clear-screen code and
+        # ends on its last line, so a short window keeps all four.
+        print(data['output'], end='' if data.get('panel') else '\n', flush=True)
     return '', 200
 
 
 if __name__ == '__main__':
+    # The window only ever receives output: hide the terminal cursor.
+    print('\033[?25l', end='', flush=True)
     app.run(host='127.0.0.1', port=5000)
