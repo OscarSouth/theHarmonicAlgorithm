@@ -794,7 +794,7 @@ A second real run reported every step already done.
 | 6 | would symlink | moved Pulsar's stock `snippets.cson` to `.bak`, symlinked | — |
 | 7 | would install, would patch | installed 4.3.0. The listener patch's anchors still match 4.3.0 and it applied. `atom-hydra` was not installed, so the Hydra patch was skipped | step 7 installs `atom-hydra` from GitHub (`ojack/atom-hydra`, >= 0.4.3, hydra-synth 1.3.18, the old Mac's version). The registry stops at 0.3.6. It replaced a registry 0.3.6 here and the Hydra patch applied. `install-linux.sh` still lacks this |
 | 8 | no `tidalcycles:` block, which would have aborted the real run | wrote the block | `pulsar_config.py` creates the block under `"*"`. Pulsar saves only non-default settings, so a fresh `config.cson` is `{}` and opening Pulsar never adds the block |
-| 9 | would symlink | symlinked. `~/.local/bin` is already on `PATH` from `~/.zshenv` | — |
+| 9 | would symlink | symlinked. `~/.local/bin` is already on `PATH` from `~/.zshenv`. The first boot then failed: "'sclang' could not be spawned". The plugin spawns `sclang` by name with no path setting, and the cask puts nothing on `PATH` | step 9 writes a two-line `~/.local/bin/sclang` wrapper that `exec`s the bundle's binary. A symlink does not work: sclang finds its class library relative to the path it was started by, and through a symlink it compiles nothing |
 | 10 | would warm | `Ok, 55 modules added.` | the summary printed a fixed 51. It now repeats step 10's line |
 | 11 | skipped | skipped | — |
 

@@ -291,6 +291,21 @@ elif would "symlink $BIN/livecode -> live/system/bin/livecode"; then :
 else
   mkdir -p "$BIN"; ln -sfn "$REPO/live/system/bin/livecode" "$BIN/livecode"; ok "symlinked"
 fi
+# The tidalcycles plugin spawns `sclang` by name, with no setting for its path,
+# and the cask puts nothing on PATH: without this, SuperDirt never starts and
+# the console waits for it indefinitely. A wrapper, not a symlink -- sclang finds
+# its class library relative to the path it was invoked by, so through a symlink
+# it compiles nothing.
+SCW="$BIN/sclang"
+SCW_BODY="exec \"$SC_APP/Contents/MacOS/sclang\" \"\$@\""
+if [ -f "$SCW" ] && grep -qF "$SCW_BODY" "$SCW"; then
+  ok "sclang wrapper present"
+elif command -v sclang >/dev/null 2>&1; then
+  ok "sclang on PATH ($(command -v sclang))"
+elif would "write $SCW (wrapper for $SC_APP)"; then :
+else
+  mkdir -p "$BIN"; printf '#!/bin/sh\n%s\n' "$SCW_BODY" > "$SCW"; chmod +x "$SCW"; ok "sclang wrapper written"
+fi
 case ":$PATH:" in
   *":$BIN:"*) ok "$BIN is on PATH" ;;
   *) warn "$BIN is NOT on PATH -- add to ~/.zshrc:  export PATH=\"\$HOME/.local/bin:\$PATH\""
@@ -362,6 +377,6 @@ else
       live/superdirt_startup.scd   s.options.device, the sample rate (44100
                                    here; match Audio MIDI Setup), ~midiPriorities
       Audio MIDI Setup             the interfaces, and the IAC bus if you use it
-      live/local/rig.hs            the sound module; `livecode jv|nano` writes it
+      live/local/rig.hs            the sound module; "livecode jv|nano" writes it
 SUMMARY
 fi
