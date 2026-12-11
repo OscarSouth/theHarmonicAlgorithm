@@ -103,9 +103,16 @@ def main():
     hdr = next((i for i, l in enumerate(lines)
                 if l.strip() == BLOCK + ":" and l.startswith("  ")), None)
     if hdr is None:
-        print("  no `tidalcycles:` block in config.cson -- open Pulsar with the")
-        print("  package installed once so it writes its defaults, then re-run")
-        return 1
+        # Pulsar saves only settings that differ from their defaults, so a fresh
+        # install has no block to edit, and opening Pulsar never creates one.
+        # Create it under the global "*" scope.
+        star = next((i for i, l in enumerate(lines) if l.strip() == '"*":'), None)
+        if star is None:
+            body = [] if src.strip() in ("", "{}") else src.rstrip("\n").split("\n")
+            lines = body + ['"*":', ""]
+            star = len(body)
+        lines.insert(star + 1, "  %s:" % BLOCK)
+        hdr = star + 1
 
     indent = len(lines[hdr]) - len(lines[hdr].lstrip()) + 2
     keys, end = parse_block(lines, hdr)

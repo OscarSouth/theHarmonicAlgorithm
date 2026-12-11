@@ -9,6 +9,9 @@
 # --attach re-injects the bridge into a SuperCollider that is already running,
 # without starting Pulsar.
 #
+# `livecode jv` / `livecode nano` set the sound module (live/local/rig.hs) before
+# anything boots; plain `livecode` keeps the last one set.
+#
 # POSIX sh, and must stay so: zsh is not installed by default on Ubuntu, and
 # zsh-only constructs (${0:A:h:h}, echo interpreting \n) break silently there.
 # The SuperCollider support directory differs per platform and is detected below.
@@ -130,15 +133,34 @@ start_monitor() {
 
 attach=0
 monitor=1
+# start_monitor looks only for Linux terminal emulators and ss(8): on macOS it
+# finds neither and skips, so the monitor is off there unless that changes.
+[ "$(uname -s)" = Darwin ] && monitor=0
+rig=""
 for a in "$@"; do
   case "$a" in
     --attach)     attach=1 ;;
     --no-monitor) monitor=0 ;;
+    jv)           rig=jv1010 ;;
+    nano)         rig=nanoSynth ;;
+    *) echo "usage: livecode [jv|nano] [--attach] [--no-monitor]" >&2; exit 2 ;;
   esac
 done
 
+# The rig is the one line in live/local/rig.hs, read at boot by both BootTidal.hs
+# (instrument channel maps) and superdirt_startup.scd (the subKick LED range),
+# so writing it here keeps the two in step. Without an argument the file is left
+# as it is. live/local is the private clone; it is never created here, since a
+# directory in its place would block the clone.
+rig_file="$live/local/rig.hs"
+if [ -n "$rig" ]; then
+  [ -d "$live/local" ] || { echo "livecode: $live/local not found - clone the private repo there first" >&2; exit 1; }
+  printf 'rig = %s\n' "$rig" > "$rig_file"
+fi
+
 clear
 cd "$live" || exit 1
+echo "Rig: $(sed -n 's/^rig = //p' "$rig_file" 2>/dev/null | head -1 | grep . || echo 'jv1010 (default)')"
 
 # Optional machine-local session hook, called as `session-hook start|stop`. The
 # repository carries the mechanism; the content is per-machine and gitignored.

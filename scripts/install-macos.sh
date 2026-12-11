@@ -26,6 +26,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 GHC_WANT=9.10.3
 PLUGIN_MIN=4.1.3
+HYDRA_MIN=0.4.3
 CORPUS_TAG=corpus-v3
 SC_APP=/Applications/SuperCollider.app
 PULSAR_APP=/Applications/Pulsar.app
@@ -127,7 +128,9 @@ if [ -n "$PULSAR" ]; then ok "pulsar ($PULSAR)"
 else warn "Pulsar NOT FOUND -- brew install --cask pulsar"; MISSING=$((MISSING + 1)); fi
 [ "$GRAPH" -eq 1 ] && need docker "brew install --cask docker  (then start Docker Desktop once)"
 if python3 -c 'import flask' 2>/dev/null; then ok "python3 flask"
-else warn "python3 flask NOT FOUND -- python3 -m pip install --user flask   (scripts/tidal-monitor)"; MISSING=$((MISSING + 1)); fi
+else warn "python3 flask NOT FOUND -- python3 -m pip install --user --break-system-packages flask   (scripts/tidal-monitor)"
+     note "Homebrew's python3 refuses plain pip installs (PEP 668); --user keeps this out of Homebrew's tree."
+     MISSING=$((MISSING + 1)); fi
 for q in SuperDirt Dirt-Samples; do
   if [ -d "$SC_SUPPORT/downloaded-quarks/$q" ]; then ok "quark $q"
   else warn "SuperCollider quark $q missing -- in SuperCollider: Quarks.install(\"$q\")  then recompile"; MISSING=$((MISSING + 1)); fi
@@ -236,6 +239,17 @@ else
   "$PULSAR" -p install tidalcycles; ok "upgraded from $PV"
 fi
 
+# Hydra (visuals, camera input). Installed from GitHub: the package registry
+# stops at 0.3.6, behind the repository's line. Its patch below is skipped when
+# it is absent.
+HV=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HOME/.pulsar/packages/atom-hydra/package.json" 2>/dev/null | head -1 || true)
+if [ -n "$HV" ] && [ "$(printf '%s\n%s\n' "$HYDRA_MIN" "$HV" | sort -V | tail -1)" = "$HV" ]; then
+  ok "atom-hydra $HV (>= $HYDRA_MIN)"
+elif would "pulsar -p install ojack/atom-hydra (have: ${HV:-none})"; then :
+else
+  "$PULSAR" -p install ojack/atom-hydra && ok "atom-hydra installed from GitHub (was: ${HV:-none})"
+fi
+
 # ppm replaces the whole package directory, so local patches must follow it.
 # --check reports whether the patch is present rather than announcing an action,
 # so an already-correct install shows nothing pending.
@@ -329,6 +343,7 @@ if [ "$CHECK" -eq 1 ]; then
 else
   cat <<SUMMARY
   Start the rig with:   livecode          (or live/system/bin/livecode)
+                        livecode jv|nano  (set the sound module, then start)
                         livecode --attach (re-inject the Q-Link bridge)
 
   In Pulsar, open this folder, boot TidalCycles and read the console. A healthy
@@ -336,7 +351,7 @@ else
       * custom path configured        -> your ghciPath took
       * found in the current directory -> the right BootTidal.hs
       (no "Compiling" lines)          -> the -O2 object cache is warm
-      Ok, 51 modules added.
+      ${N:-Ok, <n> modules added.}  (as step 10 reported)
       Connected to SuperDirt.
       theHarmonicAlgorithm V3 boot complete.
 
@@ -347,6 +362,6 @@ else
       live/superdirt_startup.scd   s.options.device, the sample rate (44100
                                    here; match Audio MIDI Setup), ~midiPriorities
       Audio MIDI Setup             the interfaces, and the IAC bus if you use it
-      live/local/rig.hs            which sound module this machine plays
+      live/local/rig.hs            the sound module; `livecode jv|nano` writes it
 SUMMARY
 fi
