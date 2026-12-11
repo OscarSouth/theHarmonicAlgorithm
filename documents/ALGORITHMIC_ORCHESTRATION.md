@@ -374,6 +374,52 @@ let vl = voiceLines {_vl = "~"
 
 The `_vl` field enables comma-leading syntax (same principle as `stack [silence, ...]`).
 
+## Continuo voices
+
+A continuo part plays itself from the chords in `k`. It replaces the voice at the end of any
+instrument line, and the rest of the line stays as it was:
+
+```tidal
+  let vl = voiceLines {_vl = "~"
+        , continuo = "1"    -- chords: 1 whole notes, 2 halves, 4 quarters, 8 eighths
+        , basso    = "2"    -- the bass line, the same
+        , style    = "plain"   -- plain broken brise alberti sweep
+        , suspend  = 0      -- suspensions: 0 none, 1 wherever one fits
+        , graces   = 0      -- ornaments: 0 none, 1 wherever one fits
+        }
+  ...
+        , harpsichord T (0,1) k vl grid Continuo       -- both hands
+        , cello       T (0,1) k vl grid Basso #arco    -- the bass line alone
+        , contrabass  T (0,1) k vl grid Basso8vb #arco -- the same, an octave down
+```
+
+- All the settings have defaults and can be patterned (`basso = "<2 4>/8"`). `continuo = "~"`
+  leaves the bass alone.
+- Chords and bass are struck at every change of chord, whatever the note value.
+- `style` is how the two hands play each chord. `continuo` sets the speed of its figures, and a
+  misspelt style plays `plain`. On a C major chord with `continuo = "1"`:
+
+  | style | bass | above it |
+  |---|---|---|
+  | `plain` | the bass line | the chord, spread slightly from the bass up |
+  | `alberti` | C3 G3 E3 G3 | nothing, leaving room for a melody |
+  | `broken` | one note to each figure | rest, low, high, low |
+  | `brise` | one note to each figure, held; a second joins late | low, middle, high in turn, each held |
+  | `sweep` | the bass line | the whole chord from the bass to the top and back |
+
+- A `Basso` line on another instrument is the same under every style. It doubles the harpsichord's bass
+  in `plain` and `sweep`, and in `broken` and `brise` when `basso` and `continuo` are equal.
+- The style can follow the form: `style = kinPick k ["brise", "plain", "broken"]` plays the first at
+  low kinetics and the last at high.
+- `suspend` holds one note of the old chord over the change, then steps it down.
+- The voice function chooses the bass: `grid` and `root` take the chord's written bass, `fund` its
+  root, `flow` any inversion.
+- The texture follows the form's dynamic: fewer notes when soft, more when loud.
+- Two lines double exactly when they share the layer, voice function, `basso` and `graces`.
+- In a score piece the line works inside a `bars` block. `k` needs a progression: under `inKey` the
+  part repeats the tonic chord.
+- The harpsichord shares channel 7 with the harp, so the launcher needs `setContinuo harpsichordV`.
+
 ## Voice Octave Variants
 
 Standard Italian musical terminology for register shifts:
@@ -500,7 +546,7 @@ progression is the same slot: a key written as a one-bar context, or anything `g
 | `inKey D "major"` | a one-bar `ProgressionContext`: the tonic triad on T (the mode's degrees 1 3 5), the key's pentatonic on S (its parent major key's, rooted on the tonic where it belongs to it — A minor gives A C D E G), the mode on M. Names: `major`/`ionian`, `minor`/`aeolian`, the church modes, `melodic minor`, `harmonic minor`, `harmonic major`, any `ModeQuality` constructor, `chromatic` (all twelve, a degree is a semitone). An unknown name is an error at declaration. Round-trips through `save`. |
 | `flute' M 1 "p" k degrees` | the literal form of each instrument: a layer, an octave, a dynamic mark (or a pattern of marks, sampled at every onset) and a degree pattern read against that layer of the chord current at the onset — the selection rule of `arrange`. Degree 0 is the bar's root at the lattice's bass anchor (the root in [-12,-1]), so `flute T` and `flute' T` agree on where 0 sits; `n` indexes the bar's closed position above it and wraps by octave. The octave pattern lands before the clip: `1` the melodic register, `0` the bass, `"[1,2]"` two flutes, `"[[1] [~]]/16"` drops the notes under its rest. Same range, channel and tags as the plain form (`# pizz`); amp = mark × the form's dynamic, as in `arrange`. |
 | `bars b1 b2 $ pat` | a block on score bar numbers, end inclusive, four cycles per bar, bar 1 at cycle 0 and bar 0 the four cycles before it; a `seqP` triple, so each block's pattern starts from its own cycle 0 at the block's first beat |
-| `score blocks` | the blocks as one stream (`seqP`). BootTidal's `runSync tempo` opens the session on bar 0, the pre-roll: silent in a piece, where the launcher's `preroll 4 $ d 0.5` counts in |
+| `score blocks` | the blocks as one stream (`seqP`). BootTidal's `runSync tempo` opens the session on bar 0, the pre-roll, at half tempo: silent in a piece, where the launcher's `preroll 4 $ d 0.5` counts in over two bars of the pulse |
 | `dyn`, `ramp` | the mark table (`ffff` 1.0 … `p` 0.40 … `pppp` 0.25); a 64-step line across one cycle (`slow 16 $ ramp 1 1.2` is a four-bar swell on one line; the form's nodes are the arc) |
 
 **The format.** A piece is written once, top to bottom in bar order: every family's lines sit
@@ -530,7 +576,7 @@ launcher function may carry another name than its stream (`[ripieno] = section c
 | `brss` | horns, trombones, bass trombone |
 | `strg` | violins, viola, cello, contrabass |
 | `perc` | harp, timpani, percussion |
-| `continuo` | the continuo voice (ch 7), by `staff` |
+| `ctuo` | the harpsichord, and any continuo part in a block of that name |
 | `solo` | a concertante soloist, by `staff` |
 | `tutti` | the whole piece in one stream: a sketch, a probe |
 | `"t"` | the tempo (`setbpm`, `tempi`) |
@@ -572,7 +618,7 @@ do
   let f = id; d = (* 1)
       k = iK tempo form (rep key 1)
   runSync tempo     -- runSyncFrom 17 tempo · runSyncBetween 3 9 tempo · runSyncLoop 3 9 tempo
-  mapM_ id [launch, setbpm tempo, display k
+  mapM_ id [launch, setbpm tempo, display "" k
     ,preroll 4 $ d 0.5
     ,wind f k $ d 0.8
     ,strg f k $ d 0.8

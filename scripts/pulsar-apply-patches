@@ -104,7 +104,7 @@ PY
 #    requestAnimationFrame loop, the loop never reschedules, and highlighting is
 #    dead for the rest of the Pulsar session -- which is what any helper stream
 #    sounding before the session's first literal (tempo, then runSync) causes.
-# 3. The highlight outline is white.
+# 3. The highlight is a white underline, as ha-cues marks a word in play.
 E=~/.pulsar/packages/tidalcycles/lib/event-highlighter.js
 python3 - "$E" <<'PY3'
 import sys
@@ -124,10 +124,18 @@ EDITS = [
     ("marker lookup",
      "    const rowMarkers = textBufferIdMarkers.get(this.eventIds[eventId].rowStart);\n",
      "    const rowMarkers = textBufferIdMarkers?.get(entry.rowStart);   // local patch\n"),
-    ("white outline",
+    ("white underline",
      "        outline: 2px solid red;\n",
-     "        outline: 2px solid white;   /* local patch */\n"),
+     "        border-bottom: 2px solid white;   /* local patch */\n"),
 ]
+
+# Earlier forms of a patched line, stripped back to pristine before applying.
+LEGACY = [
+    ("        outline: 2px solid white;   /* local patch */\n",
+     "        outline: 2px solid red;\n"),
+]
+for old, pristine in LEGACY:
+    s = s.replace(old, pristine)
 
 for name, pristine, patched in EDITS:
     s = s.replace(patched, pristine)          # strip: converge from any prior state

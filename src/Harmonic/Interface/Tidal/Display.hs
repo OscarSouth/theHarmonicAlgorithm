@@ -19,7 +19,10 @@
 -- the signals feeding them. Both functions return a pattern, so the launcher
 -- decides which stream carries it:
 --
--- @, display k@   where   @display k = p \"displayClock\" $ displayClock k@   (bars; @display'@ = seconds)
+-- @, display order k@, where the boot file's @display@ plays
+-- @p \"displayClock\" $ displayClock (assembleK order k)@ and starts the info
+-- panel (bars; @display'@ = seconds; @order@ is @\"\"@ for a piece played as
+-- written)
 module Harmonic.Interface.Tidal.Display
   ( displayClock
   , displayClock'

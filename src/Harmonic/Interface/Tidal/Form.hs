@@ -131,6 +131,15 @@ data Kinetics = Kinetics
   , kDegrees  :: Int -> Bool                   -- ^ Launcher-wide degree filter, applied by
                                                --   @arrange@ on top of each line's own range
                                                --   ('isolate', 'isolate''); @const True@ = all.
+  , kRow      :: Pattern Int                   -- ^ The form row in play: its index in the
+                                               --   list as written (0 = the first), each
+                                               --   event's whole spanning the row's segment.
+  , kBar      :: Pattern Time                  -- ^ The score time in play: the piece time
+                                               --   itself, or the printed time under
+                                               --   'Harmonic.Interface.Tidal.Score.assembleK'.
+  , kOrder    :: Pattern [(Int, Int)]          -- ^ The words of the @assemble@ order in play,
+                                               --   as (offset, length) in its string; silence
+                                               --   outside 'Harmonic.Interface.Tidal.Score.assembleK'.
   }
 
 -- |Performance context: Kinetics bundled with chord selection pattern.
@@ -170,14 +179,16 @@ lK :: Pattern Double          -- ^ Kinetics signal (0-1, live)
    -> PC.ProgressionContext   -- ^ Active 3-layer progression
    -> Pattern Int             -- ^ Chord-selection pattern
    -> IK
-lK sigP dyn pc chordPat = onPieceClock (Kinetics sigP dyn (pure pc) [pc] 0 0 (const True), chordPat)
+lK sigP dyn pc chordPat = onPieceClock (Kinetics sigP dyn (pure pc) [pc] 0 0 (const True) (pure 0) (sig id) silence, chordPat)
 
 -- The time-varying parts of a context, on the piece clock (see 'pieceClock').
 onPieceClock :: IK -> IK
 onPieceClock (kin, chordPat) =
   ( kin { kSignal  = pieceClock (kSignal kin)
         , kDynamic = pieceClock (kDynamic kin)
-        , kProg    = pieceClock (kProg kin) }
+        , kProg    = pieceClock (kProg kin)
+        , kRow     = pieceClock (kRow kin)
+        , kBar     = pieceClock (kBar kin) }
   , pieceClock chordPat )
 
 -------------------------------------------------------------------------------
@@ -230,13 +241,16 @@ formK :: Double -> [FormNode] -> Kinetics
 formK bpm nodes0 = Kinetics
   { kSignal   = formSignal cpsV nodes fnKinetics
   , kDynamic  = formSignal cpsV nodes fnDynamic
-  , kProg     = formStep   cpsV nodes fnProg
+  , kProg     = formStep   cpsV [ (nd, fnProg nd) | nd <- nodes ]
   , kProgs    = nub (map fnProg nodes)
   , kLoopSecs = case nodes of
                   (_:_:_) -> nodeSecs cpsV (last nodes)   -- multi-node: form duration (seconds)
                   _       -> 0                           -- single-node or empty: atemporal
   , kCps      = cpsV
   , kDegrees  = const True
+  , kRow      = formStep cpsV (sortOn (nodeCycles cpsV . fst) (zip nodes0 [0 ..]))
+  , kBar      = sig id
+  , kOrder    = silence
   }
   where
     cpsV = bpm / 60
@@ -268,17 +282,18 @@ formSignal cpsV nodes  accessor =
   in slow (pure totalCycles) $ timecat segments
 
 -- |Step signal: hold each node's value until the next (progression can't ramp).
--- Independent of 'fnTrans'. Single node: constant value.
-formStep :: Double -> [FormNode] -> (FormNode -> a) -> Pattern a
-formStep _   []     _        = silence
-formStep _   [node] accessor = pure (accessor node)
-formStep cpsV nodes  accessor =
-  let totalCycles = realToFrac (nodeCycles cpsV (last nodes)) :: Time
+-- Independent of 'fnTrans'. Single node: constant value. The nodes come
+-- sorted by time, each with its value.
+formStep :: Double -> [(FormNode, a)] -> Pattern a
+formStep _   []       = silence
+formStep _   [(_, v)] = pure v
+formStep cpsV nodes   =
+  let totalCycles = realToFrac (nodeCycles cpsV (fst (last nodes))) :: Time
       pairs       = zip nodes (drop 1 nodes)
       segments    = [ ( realToFrac (nodeCycles cpsV n2 - nodeCycles cpsV n1)
-                      , pure (accessor n1)
+                      , pure v1
                       )
-                    | (n1, n2) <- pairs
+                    | ((n1, v1), (n2, _)) <- pairs
                     ]
   in slow (pure totalCycles) $ timecat segments
 

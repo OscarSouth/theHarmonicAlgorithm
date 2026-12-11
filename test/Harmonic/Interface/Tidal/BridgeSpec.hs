@@ -70,7 +70,7 @@ longerProgression =
 
 -- |Create a pass-through Kinetics for testing: kSignal=1, kDynamic=1, constant progression
 testKinetics :: P.Progression -> Kinetics
-testKinetics prog = Kinetics (pure 1.0) (pure 1.0) (pure (PC.fromProgression prog)) [(PC.fromProgression prog)] 0 0 (const True)
+testKinetics prog = Kinetics (pure 1.0) (pure 1.0) (pure (PC.fromProgression prog)) [(PC.fromProgression prog)] 0 0 (const True) (pure 0) (sig id) silence
 
 -------------------------------------------------------------------------------
 -- Helpers: extract onset events from ControlPattern
@@ -200,7 +200,7 @@ spec = do
     it "a bar with no pitch content emits nothing instead of indexing [] on the audio thread" $ do
       let chordSel = parseBP_E "[1 2 3]/4" :: Pattern Int
           pcE = A.fromChords [[0,4,7], [], [5,9,0]]
-          kinE = Kinetics (pure 1.0) (pure 1.0) (pure pcE) [pcE] 0 0 (const True)
+          kinE = Kinetics (pure 1.0) (pure 1.0) (pure pcE) [pcE] 0 0 (const True) (pure 0) (sig id) silence
           result = arrange (0,1) (kinE, chordSel) (-24,24) T A.lite id
                      [parseBP_E "[0 1 2]"]
       length (queryArc result (Arc 0 1)) `shouldSatisfy` (>= 0)
@@ -395,7 +395,7 @@ spec = do
       let chordSel = parseBP_E "[1 2 3 4]/4" :: Pattern Int
           pcS = PC.ProgressionContext strataFixture strataFixture strataFixture
                   (Just Seq.empty) PC.FStrata
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 (const True)
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 (const True) (pure 0) (sig id) silence
           aFlow = arrange (0,1) (kin, chordSel) (-24,24) S A.flow id [parseBP_E "[0 1 2 3 4]"]
           aLite = arrange (0,1) (kin, chordSel) (-24,24) S A.lite id [parseBP_E "[0 1 2 3 4]"]
       onsetNotes aFlow (Arc 0 1) `shouldBe` onsetNotes aLite (Arc 0 1)
@@ -405,7 +405,7 @@ spec = do
           tProg = testProgression  -- 3-PC triads
           pcT = PC.ProgressionContext tProg strataFixture modeFixture
                   (Just Seq.empty) PC.FStrata
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 (const True)
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 (const True) (pure 0) (sig id) silence
           aT  = arrange (0,1) (kin, chordSel) (-24,24) T A.flow id [parseBP_E "[0 1 2]"]
           aT' = arrange (0,1) (testKinetics tProg, chordSel) (-24,24) T A.flow id [parseBP_E "[0 1 2]"]
       onsetNotes aT (Arc 0 1) `shouldBe` onsetNotes aT' (Arc 0 1)
@@ -495,7 +495,7 @@ spec = do
 
     it "arrange with a combination selector plays (genP TSM through the chroma engine)" $ do
       let chordSel = parseBP_E "[1 2 3 4]/4" :: Pattern Int
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 (const True)
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 (const True) (pure 0) (sig id) silence
           aC  = arrange (0,1) (kin, chordSel) (-24,24) TSM A.flow id [parseBP_E "[0 1 2 3]"]
       length (onsetNotes aC (Arc 0 1)) `shouldSatisfy` (> 0)
 
@@ -534,10 +534,10 @@ spec = do
   -- same mapping restricted to one string's pitches.
   describe "composite / harmonics (composite overtone series)" $ do
     let eMaj  = A.fromChords [[4,8,11]]
-        kinE  = Kinetics (pure 1.0) (pure 1.0) (pure eMaj) [eMaj] 0 0 (const True)
+        kinE  = Kinetics (pure 1.0) (pure 1.0) (pure eMaj) [eMaj] 0 0 (const True) (pure 0) (sig id) silence
         kE    = (kinE, pure 1 :: Pattern Int)
         bbMaj = A.fromChords [[10,2,5]]
-        kinBb = Kinetics (pure 1.0) (pure 1.0) (pure bbMaj) [bbMaj] 0 0 (const True)
+        kinBb = Kinetics (pure 1.0) (pure 1.0) (pure bbMaj) [bbMaj] 0 0 (const True) (pure 0) (sig id) silence
         kBb   = (kinBb, pure 1 :: Pattern Int)
         num v = case v of { VF x -> Just x; VN x -> Just (realToFrac x); _ -> Nothing }
         onsets p = [ e | e <- queryArc p (Arc 0 4), eventHasOnset e ]
@@ -605,7 +605,7 @@ spec = do
           H.CadenceState (H.Cadence "" H.Unison (map (Pitch.mkPitchClass . fromIntegral) (ints :: [Int]))) rootNote H.FlatSpelling
         modeProg = P.Progression $ Seq.fromList (replicate 4 (mk7 Pitch.D [0, 2, 4, 5, 7, 9, 11]))  -- D major mode
         pcT = PC.ProgressionContext testProgression modeProg modeProg (Just Seq.empty) PC.FStrata
-        kin = (Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 (const True), chordSel)
+        kin = (Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 (const True) (pure 0) (sig id) silence, chordSel)
         num v = case v of { VF x -> Just x; VN x -> Just (realToFrac (unNote x)); VI x -> Just (fromIntegral x); _ -> Nothing }
         pcsIn lyr b = sort (nub [ round (n + 60) - 108 :: Int
                                 | e <- queryArc (harmonicState lyr kin) (Arc (b + 1/4) (b + 3/4))

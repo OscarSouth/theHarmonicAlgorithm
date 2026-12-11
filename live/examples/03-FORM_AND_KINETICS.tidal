@@ -60,8 +60,7 @@ do
     k = iK tempo form (rep s 1)
   putStrLn "LAUNCH ¬¬"
   print s
-  mapM_ id [launch, setbpm tempo, display k
-    ,info k            -- the bar, its harmony and the next bar's, the sounding sections: on the tidal-monitor
+  mapM_ id [launch, setbpm tempo, display "" k    -- the 12 Step counter; the bar, its harmony and the next bar's, the sounding sections: on the tidal-monitor
     ,grnd f k $ d 0.9
     ]
 

@@ -24,7 +24,8 @@ Pulsar ──spawns──> ghci ──> TidalCycles ──OSC──> SuperDirt �
    │                          │
    │                          └──cF──> Q-Link controller (ch 10, CC 100-111, via OSC 6010)
    │
-   └──/editor/highlights (6013)──> event highlighting in the buffer
+   ├──/editor/highlights (6013)──> event highlighting in the buffer
+   └──/ha/cues (6014, from `display`)──> ha-cues: where the piece is, in the code
 ```
 
 Tidal never touches audio hardware here. Every sound is MIDI, sent through SuperDirt's
@@ -523,7 +524,7 @@ annotated copy of the resulting block.
 > plugin upgrade and restart Pulsar:
 >
 > - `lib/console-view.js` mirrors the plugin console to the tidal-monitor (`:5000`).
-> - `lib/event-highlighter.js` keeps event highlighting alive and makes the outline white
+> - `lib/event-highlighter.js` keeps event highlighting alive and draws it as a white underline
 >   (see the next section).
 >
 > `lib/ghc.js` needs no edit: its `stackPrefix` is reachable only through `case 'stack':`,
@@ -561,6 +562,31 @@ first evaluated literal. If none exists yet, as when `runSync tempo` runs before
 pattern, it throws inside its animation loop, and highlighting stays dead until Pulsar
 restarts. The patch numbers rewritten literals from 1 and skips any id it has no entry
 for, so these events light nothing.
+
+### Cues: where the piece is (`ha-cues`)
+
+Event highlighting lights notes. The `ha-cues` package (`live/system/pulsar/ha-cues`,
+symlinked into `~/.pulsar/packages` by `scripts/install-linux.sh`) lights the structure
+around them. The info thread a launcher's `display order k` starts sends its state to UDP 6014 as one `/ha/cues`
+message whenever a cue changes. It checks every 20 ms and sends nothing more, so the cost
+is a few messages a bar. `launch` and `stopSync` clear the cues. The package lights the
+`.tidal` files visible in each pane, and finds its targets by these conventions:
+
+| cue | lights | found as |
+|---|---|---|
+| a section sounds | its head and its launcher entry | `strg f k d = p "strg"` or `[a, b] = section piece <$> ["a", "b"]`, then any line opening `[strg` or `,strg` |
+| the form row | the row, with `bar 4/16 · kin 0.62 ↗ · dyn 0.40 →` after it | the n-th `rh`/`at` node in the file, as written; a one-node form does not light |
+| the state | the selected row of the current node's progression | the list under `name =`, one row per line, where `name` is the node's last word (`rh 17 0.3 0.4 s` → `s = recall …`; `rh 1 1 1 key` → `key = fuse […]`) |
+| the bar | the block that holds it | every `bars n m` with n ≤ bar ≤ m, the printed bar under `assembleK` |
+| the selection step | the word in play | in each `warp "…"` |
+| the repeat signs | the bars in play, and the `:|` that will repeat them | in `order = "…"` |
+
+Commented lines never light. One live form, one `warp` and one `order` per file keep the
+matches unambiguous. The cues are drawn in white, like the event highlights: a bar at the
+left edge of each line in play (section, form row, state, bar), and an underline on each word
+in play. `styles/ha-cues.less` holds the styles. The bar, row and order come from
+`kBar`, `kRow` and `kOrder` on the form, read at the moment Tidal is playing. Like the event
+highlights, they show before the sound by SuperDirt's latency.
 
 ### Snippets
 
@@ -758,6 +784,7 @@ Ctrl-C stops the session and takes Pulsar with it.
 | 57121 | shell, Tidal → SC | the `/run-code` backdoor (Tidal: `sdc`) |
 | 6010 | SC → Tidal | Q-Link controller values, read with `cF` |
 | 6013 | Tidal → Pulsar | `/editor/highlights` event highlighting |
+| 6014 | Tidal → Pulsar | `/ha/cues` from the info thread (`display order k`): the `ha-cues` package |
 
 ---
 

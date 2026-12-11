@@ -30,9 +30,17 @@
 -- A value fed by live input (a controller in the stream's state) has no
 -- future: where the next bar's value changes with the controller state
 -- removed, its arrow or NEXT row reads @·@.
+--
+-- The same thread sends the editor its cues ('cuesAt', 'sendCues'): where the
+-- piece is, for the ha-cues Pulsar package to light in the code.
 module Harmonic.Interface.Tidal.Info
   ( infoLines
   , postPanel
+  , Cues(..)
+  , cuesAt
+  , soundingStreams
+  , sendCues
+  , clearCues
   ) where
 
 import Control.Exception (SomeException, try)
@@ -42,8 +50,10 @@ import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import Network.HTTP.Client
+import qualified Sound.Osc.Fd as Osc
+import qualified Sound.Osc.Transport.Fd.Udp as Osc
 import Text.Printf (printf)
-import Sound.Tidal.Context (Pattern(..), ControlPattern, ValueMap, Value(..), Time, ArcF(..), State(..), EventF(..), Context(..), pattern, queryArc)
+import Sound.Tidal.Context (Pattern(..), ControlPattern, ValueMap, Value(..), Time, ArcF(..), State(..), EventF(..), Context(..), pattern, queryArc, wholeOrPart)
 
 import Harmonic.Interface.Tidal.Form (IK, Kinetics(..))
 import Harmonic.Interface.Tidal.Score (dynTable, infoQuery, markOf)
@@ -82,12 +92,7 @@ infoLines k gf loop streams st cps c =
       | otherwise = []
     level name sigP = case here of
       Nothing -> name ++ " —"
-      Just t  -> name ++ " " ++ printf "%.2f" (fromMaybe 0 (at st sigP t)) ++ " " ++ arrow (trend sigP t)
-    trend sigP t = do
-      t' <- after
-      now  <- at st sigP t
-      next <- at st sigP t'
-      if at Map.empty sigP t' /= Just next then Nothing else Just (next - now)
+      Just t  -> name ++ " " ++ levelAt st sigP t after
 
     -- NOW / NEXT
     nowCols  = maybe ["—"] (harmony st) here
@@ -114,13 +119,10 @@ infoLines k gf loop streams st cps c =
       [] -> "|| tacet ||"
       ss -> "|| " ++ intercalate " || " ss ++ " ||"
     section (name, pat) =
-      let evs = sounding (gf pat) c
-          nxt = sounding (gf pat) (c + 4)
+      let evs = sounding st (gf pat) c
+          nxt = sounding st (gf pat) (c + 4)
       in if null evs then Nothing
          else Just (unwords (filter (not . null) [name, marks evs, arrow (loudness evs nxt)]))
-    -- every note sounding in the bar, those held into it included
-    sounding pat t = [ value e | e <- query pat (State (Arc t (t + 4)) (infoQuery st))
-                               , any (`Map.member` value e) ["note", "n", "midinote"] ]
     marks evs = case sortOn rank (nub (mapMaybe markOf evs)) of
       []       -> ""
       [m]      -> m
@@ -132,11 +134,32 @@ infoLines k gf loop streams st cps c =
     amps evs = [ a | v <- evs, Just (VF a) <- [Map.lookup "amp" v] ]
     mean xs = if null xs then 1 else sum xs / fromIntegral (length xs)
 
+-- Every note sounding in the bar from cycle @t@, those held into it included.
+sounding :: ValueMap -> ControlPattern -> Time -> [ValueMap]
+sounding st pat t = [ value e | e <- query pat (State (Arc t (t + 4)) (infoQuery st))
+                              , any (`Map.member` value e) ["note", "n", "midinote"] ]
+
+-- | The streams with a note in the bar from cycle @c@, in score order.
+soundingStreams :: (ControlPattern -> ControlPattern) -> ValueMap -> [(String, ControlPattern)] -> Time -> [String]
+soundingStreams gf st streams c =
+  [ name | (name, pat) <- sortOn (scoreOrder . fst) streams, not (null (sounding st (gf pat) c)) ]
+
+-- A level at piece time @t@ with its direction into @after@, the piece time
+-- a bar on.
+levelAt :: ValueMap -> Pattern Double -> Time -> Maybe Time -> String
+levelAt st sigP t after = printf "%.2f" (fromMaybe 0 (at st sigP t)) ++ " " ++ arrow trend
+  where
+    trend = do
+      t'   <- after
+      now  <- at st sigP t
+      next <- at st sigP t'
+      if at Map.empty sigP t' /= Just next then Nothing else Just (next - now)
+
 -- Streams in score order: the shared section names first, as a launcher
 -- lists them, then any other stream by name.
 scoreOrder :: String -> (Int, String)
 scoreOrder name = (fromMaybe (length order) (lookup name (zip order [0 ..])), name)
-  where order = ["preroll", "wind", "brss", "perc", "continuo", "solo", "moog", "strg", "tutti"]
+  where order = ["preroll", "wind", "brss", "perc", "ctuo", "continuo", "solo", "moog", "strg", "tutti"]
 
 -- The piece time Tidal queries a pattern at, at cycle @t@ under the global
 -- transform; Nothing where the transform plays nothing (after
@@ -221,6 +244,65 @@ modeName pcx i = case stateOf PC.modeLayer pcx i of
     | Just m <- Sc.classifyModeAt (unPitchClass (pitchClass (H.stateCadenceRoot cs))) (pcsOf cs) ->
         show (H.stateCadenceRoot cs) ++ " " ++ Sc.showModeQuality (Sc.modeQuality m)
     | otherwise -> "complex"
+
+-- | Where the piece is, as the editor lights it in the code.
+data Cues = Cues
+  { cueBar      :: Int          -- ^ the printed bar ('kBar'); -1 outside the piece
+  , cueRow      :: Int          -- ^ the form row in play ('kRow'), counted from 0 as written
+  , cueLabel    :: String       -- ^ the row's progress: its bar, and the kinetics and dynamic
+                                --   levels; empty for a one-row form
+  , cueState    :: Int          -- ^ the chord or key state selected, counted from 0; -1 for none
+  , cueWarp     :: [Int]        -- ^ the columns, counted from 1, of the selection literal's
+                                --   words in play
+  , cueOrder    :: [(Int, Int)] -- ^ the words of the @assemble@ order in play ('kOrder')
+  , cueSections :: [String]     -- ^ the sounding streams
+  } deriving (Eq, Show)
+
+-- | The cues at cycle @now@: the IK, the global transform and the stream's
+-- controller state, as 'infoLines' takes them, and the sounding streams.
+cuesAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> [String] -> Time -> Cues
+cuesAt (kin, chordPat) gf st sections now = case pieceTime gf now of
+  Nothing -> Cues (-1) (-1) "" (-1) [] [] sections
+  Just t  -> Cues
+    { cueBar      = maybe (-1) barOf (at st (kBar kin) t)
+    , cueRow      = maybe (-1) value rowEv
+    , cueLabel    = label t
+    , cueState    = maybe (-1) (subtract 1) (at st chordPat t)   -- selections count from 1, as in 'warp'
+    , cueWarp     = [ x | e <- evAt chordPat t, ((x, 1), _) <- contextPosition (context e) ]
+    , cueOrder    = fromMaybe [] (at st (kOrder kin) t)
+    , cueSections = sections
+    }
+    where
+      rowEv = if t < 0 then Nothing else listToMaybe (evAt (kRow kin) t)   -- bar 0 is before the form
+  where
+    evAt p t = query p (State (Arc t (t + eps)) st)
+    label t
+      | kLoopSecs kin <= 0 || t < 0 = ""
+      | Just e <- listToMaybe (evAt (kRow kin) t) =
+          let Arc a b = wholeOrPart e
+              after   = pieceTime gf (now + 4)
+          in "bar " ++ show (floor ((t - a) / 4) + 1 :: Int) ++ "/" ++ show (ceiling ((b - a) / 4) :: Int)
+             ++ " · kin " ++ levelAt st (kSignal kin) t after
+             ++ " · dyn " ++ levelAt st (kDynamic kin) t after
+      | otherwise = ""
+
+-- | Send the cues to the ha-cues package, on UDP 6014 as one @/ha/cues@
+-- message. Nothing listening is not an error.
+sendCues :: Cues -> IO ()
+sendCues c = sendCueMessage $ Osc.message "/ha/cues"
+  [ Osc.int32 (cueBar c), Osc.int32 (cueRow c), Osc.string (cueLabel c), Osc.int32 (cueState c)
+  , Osc.string (unwords (map show (cueWarp c)))
+  , Osc.string (unwords [ show o ++ ":" ++ show l | (o, l) <- cueOrder c ])
+  , Osc.string (unwords (cueSections c)) ]
+
+-- | Clear every cue the ha-cues package shows.
+clearCues :: IO ()
+clearCues = sendCueMessage (Osc.message "/ha/clear" [])
+
+sendCueMessage :: Osc.Message -> IO ()
+sendCueMessage m = do
+  r <- try (Osc.withTransport (Osc.openUdp "127.0.0.1" 6014) (\u -> Osc.sendMessage u m))
+  either (\(_ :: SomeException) -> pure ()) pure r
 
 -- | Repaint the tidal-monitor window with these lines: the listener on
 -- 127.0.0.1:5000 clears its screen and prints them in place. False when no

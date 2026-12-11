@@ -38,6 +38,7 @@ module Harmonic.Evaluation.Scoring.VoiceLeading
     -- * Voice Movement Calculation
   , voiceMovement
   , minimalMovement
+  , parallels
   
     -- * Candidate Generation
   , allVoicings
@@ -215,6 +216,15 @@ voiceLeadingCost from to
       let stepCount = length (filter (\m -> m == 1 || m == 2) movements)
       in if stepCount >= 2 then -(stepCount - 1) else 0
 
+-- | Consecutive fifths and octaves between two chords of as many voices, listed
+-- in the same order: pairs a fifth or an octave apart in both, moving the same
+-- way.
+parallels :: [Int] -> [Int] -> Int
+parallels x y = length
+  [ () | (i, (a, b)) <- zip [0 :: Int ..] pairs, (c, d) <- take i pairs
+       , let iv = (a - c) `mod` 12, iv == (b - d) `mod` 12, iv `elem` [0, 7], (b - a) * (d - c) > 0 ]
+  where pairs = zip x y
+
 -- |Optimal monotone padding for cross-cardinality voice leading.
 -- Given two SORTED voicings of different lengths, expands the smaller by
 -- duplicating tones so both have the larger's length, choosing the
@@ -362,11 +372,13 @@ type DPState = Map Int (Int, Int)
 -- Parameters:
 --   * filterCandidates: function to filter candidates (e.g., root-only for solveRoot)
 --   * rootPCs: root pitch class for each chord (extracted from bass of input)
+--   * edgeCost: added to 'voiceLeadingCost' for the change into a bar (its index,
+--     0 being the wrap from the last bar)
 --   * chords: input chords (pitch classes)
-solveCyclicDP :: (Int -> [[Int]] -> [[Int]]) -> [Int] -> [[Int]] -> [[Int]]
-solveCyclicDP _ _ [] = []
-solveCyclicDP _ _ [x] = [initialCompact (bassPC x) (dedupPCs x)]
-solveCyclicDP filterCandidates rootPCs rawChords =
+solveCyclicDP :: (Int -> [[Int]] -> [[Int]]) -> (Int -> [Int] -> [Int] -> Int) -> [Int] -> [[Int]] -> [[Int]]
+solveCyclicDP _ _ _ [] = []
+solveCyclicDP _ _ _ [x] = [initialCompact (bassPC x) (dedupPCs x)]
+solveCyclicDP filterCandidates edgeCost rootPCs rawChords =
   let -- Canonical dedup: pitch-class sets carry no duplicates. Keeps the
       -- first occurrence so the root stays at head, and keeps
       -- 'initialCompact' (which drops duplicate roots) and 'allVoicings'
@@ -411,7 +423,7 @@ solveCyclicDP filterCandidates rootPCs rawChords =
                 computeBest currIdx =
                   let currVoicing = currCands V.! currIdx
                       -- Try each predecessor
-                      costs = [(prevIdx, cost + voiceLeadingCost prevVoicing currVoicing, prevIdx)
+                      costs = [(prevIdx, cost + voiceLeadingCost prevVoicing currVoicing + edgeCost pos prevVoicing currVoicing, prevIdx)
                               | (prevIdx, (cost, _)) <- Map.toList prevState
                               , let prevVoicing = prevCands V.! prevIdx]
                   in if null costs
@@ -428,7 +440,7 @@ solveCyclicDP filterCandidates rootPCs rawChords =
       lastCands = getCandidates (n - 1)
       bestEnding :: (Int, Int)  -- (candidate index, total cyclic cost)
       bestEnding = minimumBy (compare `on` snd)
-        [(lastIdx, cost + voiceLeadingCost (lastCands V.! lastIdx) firstVoicing)
+        [(lastIdx, cost + voiceLeadingCost (lastCands V.! lastIdx) firstVoicing + edgeCost 0 (lastCands V.! lastIdx) firstVoicing)
         | (lastIdx, (cost, _)) <- Map.toList finalState]
 
       -- Backtrack to reconstruct path (accumulator-passing, O(n))
@@ -512,7 +524,7 @@ solveRootRaw chords =
       filterByRoot rootPC cands =
         let valid = filter (\v -> bassPC v == rootPC) cands
         in if null valid then cands else valid
-      solved = solveCyclicDP filterByRoot rootPCs chords
+      solved = solveCyclicDP filterByRoot (\_ _ _ -> 0) rootPCs chords
   in normalizeByFirstRoot solved
 
 -------------------------------------------------------------------------------
@@ -526,17 +538,50 @@ solveRootRaw chords =
 -- predictable and 'normalizeByFirstRoot' has a stable anchor.
 -- Voice crossings permitted in subsequent bars for optimal smoothness.
 -- Result is normalized so first chord's root is in [-12, -1].
+--
+-- The voices also avoid consecutive fifths and octaves with the bass that
+-- 'solveRoot' gives the same chords: in an orchestra 'flow' plays above 'grid'.
+-- The rule comes from continuo practice (Nivers 1689), where the hand is chosen
+-- against the bass. See @bassParallelCost@ for its strength.
 -- Memoised: see @memoSolve@.
 solveFlow :: [[Int]] -> [[Int]]
 solveFlow [] = []
 solveFlow chords = memoSolve False solveFlowRaw chords
+
+-- | The cost of one consecutive fifth or octave between a 'solveFlow' voice and
+-- the bass: the same as 'voiceLeadingCost' gives a pair of upper voices, so the
+-- bass counts as one more voice.
+--
+-- This weight trades smoothness for independence from the bass. Over 80
+-- generated 8-bar progressions:
+--
+-- > cost   changes with parallels   semitones per voice   widest chord
+-- >    0         10.0%                    1.12                 11
+-- >    3          7.5%                    1.13                 11
+-- >    6          6.4%                    1.14                 17
+-- >   10          3.9%                    1.19                 19
+-- >   27          2.3%                    1.24                 19
+--
+-- Above 3 a chord with no smooth way out is spread wide to escape. Melodies are
+-- written as degrees of these voicings, so a new weight also changes the notes
+-- of every melody on a chord it revoices.
+bassParallelCost :: Int
+bassParallelCost = 3
 
 -- | 'solveFlow' without the memo. Behaviour of record; call 'solveFlow'.
 solveFlowRaw :: [[Int]] -> [[Int]]
 solveFlowRaw chords =
   let rootPCs = map bassPC chords
       noFilter _ cands = cands  -- No filtering, all inversions allowed
-      solved = solveCyclicDP noFilter rootPCs chords
+      -- The raw solver: this runs while 'memoSolve' holds the table, and a nested
+      -- 'solveRoot' would wait on that table for ever.
+      basses = V.fromList [ if null v then 0 else minimum v | v <- solveRootRaw chords ]
+      withBass i from to =
+        let b  = basses V.! ((i - 1) `mod` V.length basses)
+            b' = basses V.! i
+        in if b == b' then 0      -- a held bass moves in parallel with nothing
+           else bassParallelCost * sum [ parallels [b, x] [b', y] | (x, y) <- uncurry zip (alignVoices from to) ]
+      solved = solveCyclicDP noFilter withBass rootPCs chords
   in normalizeByFirstRoot solved
 
 -- |LITE paradigm: Literal voicing with no optimization.

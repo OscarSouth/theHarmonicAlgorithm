@@ -73,6 +73,7 @@
 -- * "Harmonic.Framework.Builder" — the generation engine and every modifier
 -- * "Harmonic.Interface.Tidal.Orchestra" — the 15 orchestral instruments
 -- * "Harmonic.Interface.Tidal.Score" — score mode: bar blocks, key degrees, dynamic marks
+-- * "Harmonic.Interface.Tidal.Ornament" — score mode: ornament signs over a degree line (@orn@)
 -- * "Harmonic.Interface.Tidal.Arranger" — voicing strategies and rearranging
 -- * "Harmonic.Interface.Tidal.Form" — form and kinetics
 --
@@ -274,6 +275,7 @@ module Harmonic.Lib (
   module Harmonic.Interface.Tidal.Instruments,
   module Harmonic.Interface.Tidal.Orchestra,
   module Harmonic.Interface.Tidal.Score,
+  module Harmonic.Interface.Tidal.Ornament,
   module Harmonic.Interface.Tidal.Utils,
   module Harmonic.Interface.Tidal.Motif,
   module Harmonic.Interface.Tidal.Display,
@@ -375,6 +377,7 @@ import Harmonic.Interface.Tidal.Form (
 import Harmonic.Interface.Tidal.Instruments
 import Harmonic.Interface.Tidal.Orchestra
 import Harmonic.Interface.Tidal.Score
+import Harmonic.Interface.Tidal.Ornament
 import Harmonic.Interface.Tidal.Utils
 import Harmonic.Interface.Tidal.Motif
 import Harmonic.Interface.Tidal.Display

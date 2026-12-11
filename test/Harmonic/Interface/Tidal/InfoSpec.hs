@@ -9,7 +9,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import Data.List (isInfixOf)
 
-import Harmonic.Interface.Tidal.Info (infoLines)
+import Harmonic.Interface.Tidal.Info (infoLines, Cues(..), cuesAt)
 import Harmonic.Interface.Tidal.Score (inKey, loopBars, dyn, degrees)
 import Harmonic.Interface.Tidal.Form (IK, lK, iK, rh)
 import Harmonic.Interface.Tidal.Arranger (fuse)
@@ -79,3 +79,18 @@ spec = do
           ends = playFor 0 4 (violin1' jv1010 M 1 "p" k "0")
       last (panel k [("grnd", pno), ("wind", silence), ("strg", ends)] 0) `shouldBe` "|| strg p ↘ || grnd → ||"
       last (panel k [("wind", silence)] 0) `shouldBe` "|| tacet ||"
+
+  describe "the editor's cues" $ do
+    it "bar, state and the selection literal's word in play" $ do
+      let c = cuesAt air id Map.empty ["strg"] 5   -- bar 2, beat 2: D lydian
+      (cueBar c, cueRow c, cueState c, cueWarp c, cueSections c) `shouldBe` (2, 0, 1, [7], ["strg"])
+      cueLabel c `shouldBe` ""                     -- a one-row form shows no progress
+
+    it "a multi-row form shows the row's progress" $ do
+      let k = iK 60 [rh 1 0 0 key, rh 9 1 1 key, rh 17 0 0 key] (pure 1)
+          key = inKey Pitch.D "major"
+          c = cuesAt k id Map.empty [] 44   -- bar 12, the second row's fourth bar
+      (cueRow c, takeWhile (/= ' ') (drop 4 (cueLabel c))) `shouldBe` (1, "4/8")
+
+    it "before bar 1 there is no form row" $
+      cueRow (cuesAt air id Map.empty [] (-2)) `shouldBe` (-1)

@@ -23,7 +23,7 @@
 --
 -- do let f = id; d = (* 1); k = iK tempo form (rep key 1)
 --    runSync tempo                                    -- or runSyncLoop 3 9 tempo
---    mapM_ id [launch, setbpm tempo, display k, preroll 4 0.5, wind f k $ d 0.8, strg f k $ d 0.8]
+--    mapM_ id [launch, setbpm tempo, display "" k, preroll 4 0.5, wind f k $ d 0.8, strg f k $ d 0.8]
 -- @
 --
 -- Time is the session's: one cycle is one beat, four cycles a bar, bar 1 the
@@ -57,7 +57,7 @@ module Harmonic.Interface.Tidal.Score (
     dyn, dynTable, ramp,
 ) where
 
-import Data.Char (toLower)
+import Data.Char (isSpace, toLower)
 import Data.Foldable (toList)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
@@ -107,48 +107,70 @@ score = seqP
 -- same literals on every pass. An event belongs to the pass its onset falls in
 -- and keeps its full length. Bar 0 plays as written; after the last bar,
 -- silence. Bar numbers outside the score ('fromBar', @runSyncFrom@, the info
--- panel) count the bars as played. A token it cannot read is an error that
--- names it.
+-- panel) count the bars as played. An order with no bars (@""@) plays the
+-- score as written. A token it cannot read is an error that names it.
 assemble :: String -> Pattern a -> Pattern a
-assemble order pat = stack (filterWhen (< 0) pat : zipWith pass starts runs)
+assemble order pat = assembleWith order (const pat)
+
+-- Each run of an order plays @play@'s pattern for it, moved to where the run falls.
+assembleWith :: String -> ((Time, Time, [(Int, Int)]) -> Pattern a) -> Pattern a
+assembleWith order play
+  | null runs = play (0, 0, [])
+  | otherwise = stack (filterWhen (< 0) (play (0, 0, [])) : zipWith pass starts runs)
   where
-    runs       = runsOf order
-    len (a, b) = (b - a + 1) * 4
-    starts     = scanl (+) 0 (map len runs)
-    pass c (a, b) = filterWhen (\t -> t >= c && t < c + len (a, b)) (rotR (c - (a - 1) * 4) pat)
+    runs = runsOf order
+    len (a, b, _) = (b - a + 1) * 4
+    starts = scanl (+) 0 (map len runs)
+    pass c r@(a, _, _) = filterWhen (\t -> t >= c && t < c + len r) (rotR (c - (a - 1) * 4) (play r))
 
 -- | The same order for a context read outside the score: the launcher's
--- @info@ and @display@ read @k@ bar by bar as played, so they take
--- @assembleK order k@ to show the printed bar's key on every pass. The lines
--- inside 'assemble' read the plain @k@.
+-- @display order k@ reads @k@ bar by bar as played, through @assembleK order
+-- k@, to show the printed bar's key on every pass. The lines inside 'assemble'
+-- read the plain @k@. With @""@ the context is as written.
+--
+-- It also carries where the order is, for the editor's cues: 'kBar' reads
+-- the printed time, and 'kOrder' the words of the order in play.
 assembleK :: String -> IK -> IK
 assembleK order (kin, sel) =
   ( kin { kSignal  = assemble order (kSignal kin)
         , kDynamic = assemble order (kDynamic kin)
-        , kProg    = assemble order (kProg kin) }
+        , kProg    = assemble order (kProg kin)
+        , kRow     = assemble order (kRow kin)
+        , kBar     = assemble order (kBar kin)
+        , kOrder   = assembleWith order (\(_, _, sps) -> pure sps) }
   , assemble order sel )
 
--- The printed bar ranges of an 'assemble' order, in the order they play.
--- Reading left to right: @done@ has been played; @both@ holds the bars since
--- the last repeat sign, which both passes play; @v1@ the first ending.
-runsOf :: String -> [(Time, Time)]
-runsOf order = go (words (concatMap pad order)) [] [] [] False
+-- The printed bar ranges of an 'assemble' order, in the order they play, each
+-- with the words of the order it lights while it plays, as (offset, length):
+-- its own bar word, and on a pass that will be repeated the @:|@ that repeats
+-- it. Reading left to right: @done@ has been played; @both@ holds the bars
+-- since the last repeat sign, which both passes play; @v1@ the first ending.
+runsOf :: String -> [(Time, Time, [(Int, Int)])]
+runsOf order = go (tokens 0 order) [] [] [] False
   where
-    pad c = if c == '[' || c == ']' then [' ', c, ' '] else [c]
     go [] done both v1 _ = done ++ both ++ v1
-    go (t : ts) done both v1 first = case t of
+    go ((t, sp) : ts) done both v1 first = case t of
       "|:"  -> go ts (done ++ both ++ v1) [] [] False
-      ":|"  -> go ts (done ++ both ++ v1 ++ both) [] [] False
-      ":|:" -> go (":|" : "|:" : ts) done both v1 first
+      ":|"  -> go ts (done ++ map (lit sp) (both ++ v1) ++ both) [] [] False
+      ":|:" -> go ((":|", sp) : ("|:", sp) : ts) done both v1 first
       "["   -> case ts of
-                 "1." : rest -> go rest done both v1 True
-                 "2." : rest -> go rest done both v1 False
-                 _           -> bad t
+                 ("1.", _) : rest -> go rest done both v1 True
+                 ("2.", _) : rest -> go rest done both v1 False
+                 _                -> bad t
       "]"   -> go ts done both v1 False
       _     -> case barRange t of
-                 Just r | first     -> go ts done both (v1 ++ [r]) first
-                        | otherwise -> go ts done (both ++ [r]) v1 first
-                 Nothing            -> bad t
+                 Just (a, b) | first     -> go ts done both (v1 ++ [(a, b, [sp])]) first
+                             | otherwise -> go ts done (both ++ [(a, b, [sp])]) v1 first
+                 Nothing                 -> bad t
+    lit sp (a, b, sps) = (a, b, sps ++ [sp])
+    -- the words, brackets standing alone, each with its (offset, length)
+    tokens _ [] = []
+    tokens i cs@(c : rest)
+      | isSpace c            = tokens (i + 1) rest
+      | c == '[' || c == ']' = ([c], (i, 1)) : tokens (i + 1) rest
+      | otherwise            = let w = takeWhile (\x -> not (isSpace x || x == '[' || x == ']')) cs
+                                   len = length w
+                               in (w, (i, len)) : tokens (i + len) (drop len cs)
     barRange t = case break (== '-') t of
       (a, "")      -> (\x -> (x, x)) <$> bar a
       (a, '-' : b) -> do { x <- bar a; y <- bar b; if x <= y then Just (x, y) else Nothing }

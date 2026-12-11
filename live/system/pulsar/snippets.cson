@@ -50,7 +50,7 @@
         putStrLn "LAUNCH ¬¬"
         print s
         mapM_ id [hush, setbpm tempo
-          -- ,display k
+          -- ,display "" k
           -- ,kmap f k T                 -- X3 mapper state: T | S | M | TS | TM | SM | TSM | PT
           -- ,rc10 f k $d 1               -- RC-10R looper structure
           -- ,dkit f k $d 0.99            -- RC-10R drum kit, through the MPC
@@ -149,8 +149,8 @@
           -- k = isolate (-4,2) $ iK tempo form r   -- degrees -4..2 only; isolate' keeps all but
         putStrLn "LAUNCH ¬¬"; print s
         mapM_ id [hush, setbpm tempo
-          ,display k
-          -- ,display' k           -- seconds instead of bars
+          ,display "" k
+          -- ,display' "" k           -- seconds instead of bars
           -- ,metronome 4 $d 0.3
           -- ,count  k $d 0.6
           -- ,grnd f k $d 0.9
@@ -176,6 +176,24 @@
 
 
   # ── Sections & Instruments ────────────────────────────────
+
+  'continuo section':
+    'prefix': 'ctuo'
+    'body': '''
+      ctuo f k d = p "ctuo" $ do
+        let vl = voiceLines {_vl = "~"
+              , continuo = "${1:1}"    -- chords: 1 whole notes, 2 halves, 4 quarters, 8 eighths
+              , basso    = "${2:2}"    -- the bass line, the same
+              , style    = "${3:plain}"   -- plain broken brise alberti sweep
+              , suspend  = ${4:0}      -- suspensions: 0 none, 1 wherever one fits
+              , graces   = ${5:0}      -- ornaments: 0 none, 1 wherever one fits
+              }
+        f
+          $ stack [silence
+              , harpsichord T (0,1) k vl grid Continuo
+          ] |* vel d
+    '''
+
 
   'orchestral section':
     'prefix': 'orchsec'
@@ -261,7 +279,7 @@
             d = (* 1)
             k = iK tempo form (rep key 1)
         runSync tempo     -- runSyncFrom 3 tempo · runSyncBetween 3 4 tempo · runSyncLoop 3 4 tempo · comment out to re-send in place
-        mapM_ id [launch, setbpm tempo, display k
+        mapM_ id [launch, setbpm tempo, display "" k
           ,preroll 4 $ d 0.5
           ,wind f k $ d 0.8
           ,strg f k $ d 0.8

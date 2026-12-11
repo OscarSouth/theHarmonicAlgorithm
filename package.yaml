@@ -144,6 +144,8 @@ library:
     - Harmonic.Interface.Tidal.Instruments
     - Harmonic.Interface.Tidal.Orchestra
     - Harmonic.Interface.Tidal.Score
+    - Harmonic.Interface.Tidal.Ornament
+    - Harmonic.Interface.Tidal.Continuo
     - Harmonic.Interface.Tidal.Utils
     - Harmonic.Interface.Tidal.Motif
     - Harmonic.Interface.Tidal.Display

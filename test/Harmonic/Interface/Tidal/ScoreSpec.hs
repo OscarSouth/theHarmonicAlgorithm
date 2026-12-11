@@ -186,6 +186,20 @@ spec = do
     it "keeps bar 0 as written" $
       onsets (assemble "3-4 1" piece) (Arc (-4) 0) `shouldBe` onsets piece (Arc (-4) 0)
 
+    it "assembleK reads the printed bar, and the order's words in play" $ do
+      let k = assembleK "|: 1-2 [1. 3] :| [2. 4]" (iK 60 [rh 1 1 1 (inKey Pitch.D "major")] (pure 1))
+          at' p c = map value (queryArc (p (fst k)) (Arc c (c + 1/1000)))
+      map (at' kBar . (* 4)) [0 .. 5] `shouldBe` map (pure . (* 4)) [0, 1, 2, 0, 1, 3]
+      -- "|: 1-2 [1. 3] :| [2. 4]": 1-2 at 3, 3 at 11, :| at 14, 4 at 21
+      map (at' kOrder . (* 4)) [0, 2, 3, 5] `shouldBe` [[[(3, 3), (14, 2)]], [[(11, 1), (14, 2)]], [[(3, 3)]], [[(21, 1)]]]
+
+    it "an empty order plays the score, and the context, as written" $ do
+      onsets (assemble "" piece) (Arc (-4) 16) `shouldBe` onsets piece (Arc (-4) 16)
+      let k = assembleK "" (iK 60 [rh 1 1 1 (inKey Pitch.D "major")] (pure 1))
+          at' p c = map value (queryArc (p (fst k)) (Arc c (c + 1/1000)))
+      map (at' kBar . (* 4)) [0 .. 3] `shouldBe` map (pure . (* 4)) [0 .. 3]
+      at' kOrder 4 `shouldBe` [[]]
+
     it "names a token it cannot read" $ do
       evaluate (length (onsets (assemble "|: 1-2 :| 3\x2013\&4" piece) (Arc 0 4))) `shouldThrow` anyErrorCall
       evaluate (length (onsets (assemble "4-2" piece) (Arc 0 4))) `shouldThrow` anyErrorCall

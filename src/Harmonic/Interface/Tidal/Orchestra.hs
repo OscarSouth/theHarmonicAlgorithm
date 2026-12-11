@@ -46,10 +46,13 @@ module Harmonic.Interface.Tidal.Orchestra (
     -- | cello      | C2-C6           |
     -- | contrabass | C1-C4           |
     -- +------------+-----------------+
+    -- | harpsichord| F1-F6           |
+    -- +------------+-----------------+
     flute, piccolo, oboe, clarinet, bassoon,
     horn, trombone, basstrom,
     harp, timpani,
     violin1, violin2, viola, cello, contrabass,
+    harpsichord,
 
     -- * Score mode
     -- | The same instruments reading written degrees against a layer of the
@@ -59,7 +62,7 @@ module Harmonic.Interface.Tidal.Orchestra (
     horn', trombone', basstrom',
     harp', timpani',
     violin1', violin2', viola', cello', contrabass',
-    continuo',
+    harpsichord',
 
     -- * Unpitched percussion
     bassdrum, tamtam, tambourine, triangle, woodblock,
@@ -78,6 +81,7 @@ module Harmonic.Interface.Tidal.Orchestra (
 import Sound.Tidal.Context hiding (voice, clip)
 import qualified Data.Map.Strict as Map
 import Harmonic.Interface.Tidal.Bridge (VoiceFunction, arrange, overlapF)
+import Harmonic.Interface.Tidal.Continuo (Hands(..), continuoLine)
 import Harmonic.Interface.Tidal.Form (IK)
 import Harmonic.Interface.Tidal.Instruments (ch, vel)
 import Harmonic.Interface.Tidal.Score (dyn, degrees, staff, marked)
@@ -90,7 +94,11 @@ import Harmonic.Rules.Types.ProgressionContext (Layer(..))
 -------------------------------------------------------------------------------
 
 -- | An SATB voice, at one of five octave transpositions and one of three
--- divisi tiers.
+-- divisi tiers, or a continuo voice.
+--
+-- The continuo voices play a part realised from the chords in the 'IK' ("Harmonic.Interface.Tidal.Continuo"):
+-- @Continuo@ both hands of a keyboard, @Basso@ its bass line alone, @Basso8vb@
+-- that line an octave down. Any instrument takes one in place of an SATB voice.
 --
 -- Divisi tiers: the base 20 voices (tier 0), then the same 20 primed (tier 1,
 -- read the @'@ fields), then double-primed (tier 2, the @''@ fields). Declared
@@ -116,6 +124,8 @@ data Voice
   | Soprano15va'' | Alto15va'' | Tenor15va'' | Bass15va''
   | Soprano8vb''  | Alto8vb''  | Tenor8vb''  | Bass8vb''
   | Soprano15vb'' | Alto15vb'' | Tenor15vb'' | Bass15vb''
+  -- continuo, after the three blocks of 20 that 'voiceBase' and 'voiceTier' divide
+  | Continuo | Basso | Basso8vb
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 -------------------------------------------------------------------------------
@@ -143,6 +153,11 @@ data VoiceLines = VoiceLines
   , alto''   :: Pattern Int     -- ^ Alto, divisi desk 3
   , tenor''  :: Pattern Int     -- ^ Tenor, divisi desk 3
   , bass''   :: Pattern Int     -- ^ Bass, divisi desk 3
+  , continuo :: Pattern Int     -- ^ Continuo chords: notes to the bar (1 whole notes, 2 halves, 4 quarters, 8 eighths), @~@ for none
+  , basso    :: Pattern Int     -- ^ Continuo bass line: notes to the bar
+  , style    :: Pattern String  -- ^ How the continuo's two hands play each chord: @plain@ @broken@ @brise@ @alberti@ @sweep@
+  , suspend  :: Pattern Double  -- ^ Continuo suspensions: 0 none, 1 wherever one fits (@sweep@ takes none)
+  , graces   :: Pattern Double  -- ^ Continuo ornaments: 0 none, 1 wherever one fits
   }
 
 -- | Default voice lines: root in the bass, root 8va in the soprano, inner
@@ -164,6 +179,11 @@ voiceLines = VoiceLines
   , alto''   = "3"
   , tenor''  = "4"
   , bass''   = "2"
+  , continuo = pure 1
+  , basso    = pure 2
+  , style    = pure "plain"
+  , suspend  = pure 0
+  , graces   = pure 0
   }
 
 -------------------------------------------------------------------------------
@@ -173,11 +193,17 @@ voiceLines = VoiceLines
 -- | Strip the divisi prime, giving the tier-0 (base) voice. Relies on the
 -- three identical-order 'Voice' blocks of 20.
 voiceBase :: Voice -> Voice
-voiceBase = toEnum . (`mod` 20) . fromEnum
+voiceBase v | isContinuo v = v
+            | otherwise    = toEnum (fromEnum v `mod` 20)
+
+-- | A voice that plays a realised continuo part.
+isContinuo :: Voice -> Bool
+isContinuo = (>= Continuo)
 
 -- | Divisi tier of a voice: 0 (base), 1 (@'@), 2 (@''@).
 voiceTier :: Voice -> Int
-voiceTier = (`div` 20) . fromEnum
+voiceTier v | isContinuo v = 0
+            | otherwise    = fromEnum v `div` 20
 
 -- | SATB letter of a voice, ignoring octave and divisi tier.
 data VLetter = LtrS | LtrA | LtrT | LtrB
@@ -203,6 +229,7 @@ vlGet v = case (voiceLetter v, voiceTier v) of
 voiceOct :: Voice -> Int
 voiceOct v = case voiceBase v of
   Soprano -> 0; Alto -> 0; Tenor -> 0; Bass -> 0
+  Continuo -> 0; Basso -> 0; Basso8vb -> (-1)
   Soprano8va  -> 1;  Alto8va  -> 1;  Tenor8va  -> 1;  Bass8va  -> 1
   Soprano15va -> 2;  Alto15va -> 2;  Tenor15va -> 2;  Bass15va -> 2
   Soprano8vb  -> (-1); Alto8vb  -> (-1); Tenor8vb  -> (-1); Bass8vb  -> (-1)
@@ -265,7 +292,10 @@ noArt = pure Map.empty
 -- Pipeline: arrange -> # ch -> |+ oct -> clip (outermost, filters AFTER octave shift)
 instrument :: String -> (Int, Int) -> Int -> Instrument
 instrument fam bounds chan lyr ki k vl vf v =
-    staff fam $ clip bounds $ arrange ki k (-9,9) lyr vf (overlapF 0) [vlGet v vl] # ch chan |+ oct (fromIntegral (voiceOct v))
+    staff fam $ clip bounds $ line # ch chan |+ oct (fromIntegral (voiceOct v))
+  where
+    line | isContinuo v = continuoLine (if v == Continuo then BothHands else BassOnly) ki k lyr vf (continuo vl) (basso vl) (style vl) (suspend vl) (graces vl)
+         | otherwise    = arrange ki k (-9,9) lyr vf (overlapF 0) [vlGet v vl]
 
 -- | The literal entry to the same instrument: a layer, an octave, a dynamic
 -- mark and a degree pattern read against the progression in the 'IK' (see
@@ -316,6 +346,14 @@ viola      = instrument "strg"  violaRange . rigViola
 cello      = instrument "strg"  celloRange . rigCello
 contrabass = instrument "strg"  contrabassRange . rigContrabass
 
+-- | The harpsichord on the rig's continuo channel, in the continuo section
+-- @"ctuo"@. It shares that channel with the harp, so the launcher chooses the
+-- voice: @setContinuo harpsichordV@.
+--
+-- @, harpsichord T (0,1) k vl grid Continuo@
+harpsichord :: Rig -> Instrument
+harpsichord = instrument "ctuo" harpsichordRange . rigContinuo
+
 -- | The score-mode form of each instrument: a layer, an octave (a pattern:
 -- @1@ the melodic register, @"[1,2]"@ two octaves), a dynamic mark, the 'IK'
 -- and a degree pattern, sharing the plain form's range and channel; the
@@ -341,15 +379,15 @@ viola'     = instrument' "strg" violaRange . rigViola
 cello'     = instrument' "strg" celloRange . rigCello
 contrabass' = instrument' "strg" contrabassRange . rigContrabass
 
--- | The continuo: whichever keyboard or plucked voice 'rigContinuo' carries
--- (harpsichord, organ, harp — chosen by @setContinuo@ in the boot file), in
--- score mode, in its own section @"continuo"@. Its range is the keyboard
--- continuo's compass, F1–F6, which the calibrated harpsichord voice spans.
-continuo' :: Rig -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
-continuo' = instrument' "continuo" continuoRange . rigContinuo
+-- | The harpsichord, in score mode, on the rig's continuo channel
+-- ('rigContinuo', whose voice @setContinuo harpsichordV@ selects in the boot
+-- file), in the continuo section @"ctuo"@. Its range is the harpsichord's
+-- compass, F1–F6, which the calibrated harpsichord voice spans.
+harpsichord' :: Rig -> Layer -> Pattern Int -> Pattern String -> IK -> Pattern Int -> ControlPattern
+harpsichord' = instrument' "ctuo" harpsichordRange . rigContinuo
 
-continuoRange :: (Int, Int)
-continuoRange = (-31, 29)   -- F1–F6 (MIDI 29–89)
+harpsichordRange :: (Int, Int)
+harpsichordRange = (-31, 29)   -- F1–F6 (MIDI 29–89)
 
 -- Range limits of the orchestral sampler patches, shared by both forms.
 fluteRange, piccoloRange, oboeRange, clarinetRange, bassoonRange, hornRange, tromboneRange, basstromRange, harpRange, timpaniRange, violin1Range, violin2Range, violaRange, celloRange, contrabassRange :: (Int, Int)
@@ -460,6 +498,7 @@ divisi nDesks instr lyr rng k vl vf v
     -- @toEnum (+ i * 20)@ crashed the scheduler for @divisi 4@ or an
     -- already-primed voice. Clamp the TIER, keeping the base voice —
     -- desks beyond the top tier double it.
+    primeN _ v' | isContinuo v' = v'
     primeN i v' =
       let idx  = fromEnum v'
           base = idx `mod` 20

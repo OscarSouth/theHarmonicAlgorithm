@@ -58,8 +58,7 @@ do
   putStrLn "LAUNCH ¬¬"
   print key
   runSync tempo     -- runSyncFrom 3 tempo · runSyncBetween 3 4 tempo · runSyncLoop 1 6 tempo · comment out to re-send in place
-  mapM_ id [launch, setbpm tempo, display k
-    ,info k            -- the bar, its harmony and the next bar's, the sounding sections: on the tidal-monitor
+  mapM_ id [launch, setbpm tempo, display "" k    -- the 12 Step counter; the bar, its harmony and the next bar's, the sounding sections: on the tidal-monitor
     ,preroll 4 $ d 0.5
     ,grnd f k $ d 1
     ]

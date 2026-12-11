@@ -1,0 +1,21 @@
+// ha-cues: white, like the event highlights' white underline. A white bar at
+// the line's left edge marks a line in play; an underline marks a word in play.
+
+// a sounding section (its head and its launcher entry); the form row, the
+// bar's block and the selected state
+atom-text-editor .line.ha-cues-live,
+atom-text-editor .line.ha-cues-here { box-shadow: inset 3px 0 0 white; }
+
+atom-text-editor .line-number.ha-cues-live,
+atom-text-editor .line-number.ha-cues-here { color: white; font-weight: bold; }
+
+// the selection step and the repeat signs in play
+atom-text-editor .ha-cues-word { border-bottom: 2px solid white; }
+
+// the form row's progress, after its text; main.js supplies the content
+atom-text-editor .line.ha-cues-form::after {
+  margin-left: 2em;
+  color: rgba(255, 255, 255, 0.6);
+  font-style: italic;
+  white-space: pre;
+}

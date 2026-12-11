@@ -208,6 +208,16 @@ else
   "$REPO/scripts/pulsar-apply-patches"
 fi
 
+# ha-cues lights where the piece is in the code (live/system/pulsar/ha-cues).
+# A symlink, so ppm never replaces it and an edit in the repo is the package.
+CUES="$HOME/.pulsar/packages/ha-cues"
+if [ "$(readlink "$CUES" 2>/dev/null || true)" = "$REPO/live/system/pulsar/ha-cues" ]; then
+  ok "ha-cues: linked"
+elif would "symlink $CUES -> live/system/pulsar/ha-cues"; then :
+else
+  ln -sfn "$REPO/live/system/pulsar/ha-cues" "$CUES"; ok "ha-cues: linked"
+fi
+
 # ---------------------------------------------- 8. Pulsar settings ---------
 step "8. Pulsar settings"
 if [ "$CHECK" -eq 1 ]; then

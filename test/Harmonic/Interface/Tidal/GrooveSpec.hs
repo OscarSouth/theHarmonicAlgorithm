@@ -5,7 +5,7 @@ import Harmonic.Lib
 import Harmonic.Interface.Tidal.Arranger (literal, fromChords)
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import Sound.Tidal.Context
-  (Pattern, Time, ArcF(..), Arc, queryArc, wholeOrPart, eventHasOnset, value, silence,
+  (Pattern, Time, ArcF(..), Arc, queryArc, wholeOrPart, eventHasOnset, value, silence, sig,
    ValueMap, Value(VF, VN))
 import qualified Data.Map.Strict as Map
 
@@ -66,7 +66,7 @@ spec = describe "Groove Interface" $ do
   -- discovery on stage.
   describe "subKick note-duration characterisation" $ do
     let prog  = fromChords [[0,4,7]]
-        kin   = Kinetics (pure 1.0) (pure 1.0) (pure prog) [prog] 0 0 (const True)
+        kin   = Kinetics (pure 1.0) (pure 1.0) (pure prog) [prog] 0 0 (const True) (pure 0) (sig id) silence
         k     = (kin, pure 1 :: Pattern Int)
         -- maxDur 1/4 -> autoOff at onset+1 cycle; subOn "1*4" (slow 4) -> onsets
         -- at 0,1,2,3; no manual off; kick every cycle. Each sub note spans [n, n+1).
@@ -103,7 +103,7 @@ spec = describe "Groove Interface" $ do
 
   describe "subKick' kinetics lists" $ do
     let prog    = fromChords [[0,4,7]]
-        kAt x   = (Kinetics (pure x) (pure 1.0) (pure prog) [prog] 0 0 (const True), pure 1 :: Pattern Int)
+        kAt x   = (Kinetics (pure x) (pure 1.0) (pure prog) [prog] 0 0 (const True) (pure 0) (sig id) silence, pure 1 :: Pattern Int)
         num v   = case v of { VF x -> Just x; VN x -> Just (realToFrac x); _ -> Nothing }
         field f vm = Map.lookup f vm >>= num
         isSub e = case field "note" (value e) of
