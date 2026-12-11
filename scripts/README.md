@@ -72,6 +72,15 @@ Pure Python, no dependencies. The conversion rules are in the script's docstring
 
 ---
 
+## install-macos.sh, install-linux.sh
+
+Machine setup: one idempotent script per platform, the same twelve steps in each
+(dependencies, GHC, build, the SuperCollider class, editor snippets, package and
+patches, settings, launcher, object cache, optional graph). `--check` reports
+without writing; `--no-build` and `--with-graph` as named. They install no system
+packages and never edit shell files. `documents/PORTING_NOTES.md` records what each
+port found.
+
 ## ci/
 
 Checks used by `.github/workflows/ci.yml`. Every one runs locally too — the point is that
