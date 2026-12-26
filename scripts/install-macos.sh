@@ -378,7 +378,7 @@ if [ "$CHECK" -eq 1 ]; then
 else
   cat <<SUMMARY
   Start the rig with:   livecode          (or live/system/bin/livecode)
-                        livecode jv|nano  (set the sound module, then start)
+                        livecode jv|nano|symphonic  (set the sound module, then start)
                         livecode --attach (re-inject the Q-Link bridge)
 
   In Pulsar, open this folder, boot TidalCycles and read the console. A healthy
@@ -394,9 +394,9 @@ else
   open: the session will boot cleanly with NONE of this project's definitions.
 
   Still machine-specific, by design:
-      live/superdirt_startup.scd   s.options.device, the sample rate (44100
-                                   here; match Audio MIDI Setup), ~midiPriorities
+      live/superdirt_startup.scd   s.options.device, ~midiPriorities (the sample
+                                   rate follows Audio MIDI Setup)
       Audio MIDI Setup             the interfaces, and the IAC bus if you use it
-      live/local/rig.hs            the sound module; "livecode jv|nano" writes it
+      live/local/rig.hs            the sound module; "livecode jv|nano|symphonic" writes it
 SUMMARY
 fi

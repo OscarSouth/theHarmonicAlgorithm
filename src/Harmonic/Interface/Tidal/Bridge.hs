@@ -49,6 +49,7 @@ module Harmonic.Interface.Tidal.Bridge
 
     -- * Chord Lookup
   , lookupChordAt
+  , lookupChordWith
   , degreeLookup
   , closedPosition
   , lookupChord
@@ -70,12 +71,13 @@ import Harmonic.Rules.Types.ProgressionContext (Layer(..))
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as Pitch
 import qualified Harmonic.Interface.Tidal.Arranger as A
-import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, inBand, blockOffset)
+import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, inBand, blockOffset, pieceControls)
 import Harmonic.Interface.Tidal.Utils (mono')
 
 import Data.Foldable (toList)
 import Data.List (sort, nub, nubBy, intercalate)
 import Data.Maybe (isJust)
+import qualified Data.Map.Strict as Map
 import Sound.Tidal.Context hiding (voice)
 
 -------------------------------------------------------------------------------
@@ -252,7 +254,7 @@ degreeLookup (scales, nChords) chordPat degs
               Nothing -> []
               Just wArc ->
                 let onsetT  = start wArc
-                    ci      = lookupChordAt (onsetT + blockOffset st) chordIdx
+                    ci      = lookupChordWith (pieceControls st) (onsetT + blockOffset st) chordIdx
                     sc      = scales !! (ci `mod` nChords)
                     noteVal = value nEv
                     scLen   = length sc
@@ -391,7 +393,7 @@ seriesLookup (viable, nChords) keep chordPat contour
            concatMap (\ev -> case whole ev of
              Nothing -> []
              Just w  ->
-               let ci = lookupChordAt (start w + blockOffset st) chordIdx
+               let ci = lookupChordWith (pieceControls st) (start w + blockOffset st) chordIdx
                    vs = viable !! (ci `mod` nChords)
                in [ ev { value = m } | not (null vs)
                                      , let m = vs !! (value ev `mod` length vs)
@@ -567,8 +569,13 @@ stateLead = 7/64
 -- Returns the chord index (0-indexed) active at time @t@.
 -- Falls back to chord 0 if no events found.
 lookupChordAt :: Time -> Pattern Int -> Int
-lookupChordAt t cpat =
-  case queryArc cpat (Arc t (t + 1/10000000)) of
+lookupChordAt = lookupChordWith Map.empty
+
+-- |'lookupChordAt' under a query's controller state, so a selection that a
+-- control drives (@over qlink4 [1 .. 8]@) is read where the control stands.
+lookupChordWith :: ValueMap -> Time -> Pattern Int -> Int
+lookupChordWith cs t cpat =
+  case query cpat (State (Arc t (t + 1/10000000)) cs) of
     []    -> 0
     (e:_) -> value e
 

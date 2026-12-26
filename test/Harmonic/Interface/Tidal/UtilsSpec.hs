@@ -1,12 +1,13 @@
 -- |
 -- Module      : Harmonic.Interface.Tidal.UtilsSpec
--- Description : Tests for the Tidal helper utilities (mono')
+-- Description : Tests for the Tidal helper utilities (mono', over)
 module Harmonic.Interface.Tidal.UtilsSpec (spec) where
 
 import Test.Hspec
-import Harmonic.Interface.Tidal.Utils (mono', retrig)
+import Harmonic.Interface.Tidal.Utils (mono', retrig, over)
 import Harmonic.Interface.Tidal.Instruments (pad, padbank)
 import qualified Data.Map.Strict as Map
+import GHC.Float (float2Double)
 import Sound.Tidal.Context
   (Pattern, Time, ArcF(..), Arc, queryArc, wholeOrPart, eventHasOnset, value, stack, slow, Value(VF, VN))
 
@@ -49,3 +50,15 @@ spec = describe "mono' (latest-note priority monophony)" $ do
       noteOf (padbank 1 3) `shouldBe` [Just 8]
       noteOf (padbank 16 1) `shouldBe` noteOf (pad 16)
 
+  describe "over (a list under a 0-1 control)" $ do
+    -- a control's value as it arrives: single precision, widened
+    let sent :: Int -> Int -> Double
+        sent i n = float2Double (fromIntegral i / fromIntegral n)
+        at x xs = [ value e | e <- queryArc (over (pure x) xs) (Arc 0 1) ]
+    it "a button sending n tenths or n eighths picks element n" $ do
+      [ at (sent i 10) [0 .. 9 :: Int] | i <- [0 .. 9] ] `shouldBe` map pure [0 .. 9]
+      [ at (sent i 8)  [0 .. 7 :: Int] | i <- [0 .. 7] ] `shouldBe` map pure [0 .. 7]
+    it "1 picks the last element" $
+      at 1 [0 .. 9 :: Int] `shouldBe` [9]
+    it "a knob still divides its sweep evenly" $
+      map (\x -> at x ['a', 'b', 'c']) [0, 0.33, 0.34, 0.66, 0.67, 0.99] `shouldBe` map pure ['a', 'a', 'b', 'b', 'c', 'c']

@@ -151,6 +151,7 @@
         mapM_ id [hush, setbpm tempo
           ,display "" k
           -- ,display' "" k           -- seconds instead of bars
+          -- ,follow                  -- the panes keep to the line in play
           -- ,metronome 4 $d 0.3
           -- ,count  k $d 0.6
           -- ,grnd f k $d 0.9
@@ -280,6 +281,7 @@
             k = iK tempo form (rep key 1)
         runSync tempo     -- runSyncFrom 3 tempo · runSyncBetween 3 4 tempo · runSyncLoop 3 4 tempo · comment out to re-send in place
         mapM_ id [launch, setbpm tempo, display "" k
+          -- ,follow                  -- the panes keep to the line in play
           ,preroll 4 $ d 0.5
           ,wind f k $ d 0.8
           ,strg f k $ d 0.8

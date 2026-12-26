@@ -9,7 +9,7 @@
 # --attach re-injects the bridge into a SuperCollider that is already running,
 # without starting Pulsar.
 #
-# `livecode jv` / `livecode nano` set the sound module (live/local/rig.hs) before
+# `livecode jv`, `livecode nano` and `livecode symphonic` set the sound module (live/local/rig.hs) before
 # anything boots; plain `livecode` keeps the last one set.
 #
 # POSIX sh, and must stay so: zsh is not installed by default on Ubuntu, and
@@ -172,7 +172,8 @@ for a in "$@"; do
     --no-monitor) monitor=0 ;;
     jv)           rig=jv1010 ;;
     nano)         rig=nanoSynth ;;
-    *) echo "usage: livecode [jv|nano] [--attach] [--no-monitor]" >&2; exit 2 ;;
+    symphonic)    rig=symphonic ;;
+    *) echo "usage: livecode [jv|nano|symphonic] [--attach] [--no-monitor]" >&2; exit 2 ;;
   esac
 done
 

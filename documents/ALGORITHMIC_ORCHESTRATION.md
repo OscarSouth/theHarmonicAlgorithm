@@ -629,9 +629,9 @@ do
 `runSyncBetween a b tempo` plays bars `a`–`b` once and stops, `runSyncLoop a b tempo` repeats them;
 each keeps bar 0 (the count-in) as written. They re-time every stream at once through Tidal's
 global transform (`all`), so the sections, the tempo stream, the form's dynamics and the display
-move together, and a section re-sent while one runs stays in it. With the `runSync…` line
-commented out, re-running the launcher replaces the sections at the current bar without touching
-the clock: edit a section, evaluate it, evaluate the launcher. A note that begins before the
+move together, and a section re-sent while one runs stays in it. With `runWith tempo` in the
+`runSync…` line's place (or the line commented out), re-running the launcher replaces the sections
+at the current bar without touching the clock: edit a section, evaluate it, evaluate the launcher. A note that begins before the
 start bar is not heard; a note held across the loop's end keeps its length; after
 `runSyncBetween`'s last bar the MIDI clock is silent too. A `runSync…` form replaces any `all`
 transform set by hand, and `stopSync` clears it. External hardware still counts its bar 1 from

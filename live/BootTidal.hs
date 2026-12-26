@@ -157,7 +157,11 @@ stopInfo = do
 --
 -- The same thread sends the editor its cues (the ha-cues Pulsar package, UDP
 -- 6014): the bar, the form row, the selected state, the order's words and the
--- sounding sections, checked every 20 ms and sent when they change.
+-- sounding sections, checked every 20 ms and sent when they change. The MPC
+-- Studio is sent the harmony in play for its pads the same way (see `pads`),
+-- with the tempo and each layer's notes for a blend's steps, the kinetics
+-- level for its lines' bands, and where the kinetics stand for its touch
+-- strip's lights.
 --
 -- The panel and the cues clear when the piece is over: a silent bar with
 -- nothing to come for a whole form loop, and for 32 bars at least, so a
@@ -167,15 +171,15 @@ stopInfo = do
 info :: IK -> IO ()
 info k = do
   stopInfo
-  t <- forkIO (threadDelay 100000 >> go True Nothing [] Nothing False)
+  t <- forkIO (threadDelay 100000 >> go True Nothing [] Nothing Nothing Nothing Nothing False)
   _ <- swapMVar infoThread (Just t)
   pure ()
   where
     ahead = max 32 (ceiling (kLoopSecs (fst k) * kCps (fst k) / 4)) :: Int
-    go panel shown sections sent over = do
+    go panel shown sections sent lit lev bar9 over = do
       now <- streamGetNow tidal
       let bar = 4 * fromIntegral (floor (now / 4) :: Int)
-      if now < -4 then threadDelay 20000 >> go panel shown sections sent over else do
+      if now < -4 then threadDelay 20000 >> go panel shown sections sent lit lev bar9 over else do
         gf <- readMVar (sGlobalFMV tidal)
         st <- readMVar (sStateMV tidal)
         (panel', sections', over') <- if Just bar == shown then pure (panel, sections, over) else do
@@ -204,14 +208,43 @@ info k = do
           _ | over'                      -> pure Nothing
           Right cues | Just cues /= sent -> sendCues cues >> pure (Just cues)
           _                              -> pure sent
+        tempo' <- streamGetCPS tidal
+        let cpsNow = fromIntegral (round (realToFrac tempo' * 1000 :: Double) :: Int) / 1000 :: Double
+        h <- try (evaluate (let x = (\l (pcx, i) -> (padHarmony l, cpsNow, padLayers pcx i)) <$> layersAt k gf st now <*> barAt k gf st now in length (show x) `seq` x))
+        lit' <- case h :: Either SomeException (Maybe (PadHarmony, Double, [[Int]])) of
+          Right (Just x@(ph, c', ls')) | Just x /= lit -> sendHarmonyWith ph c' ls' >> pure (Just x)
+          _                                            -> pure lit
+        v <- try (evaluate (let x = (\y -> round (y * 200) :: Int) <$> signalAt k gf st now in length (show x) `seq` x))
+        lev' <- case v :: Either SomeException (Maybe Int) of
+          Right (Just x) | Just x /= lev -> sendKinetics (fromIntegral x / 200) >> pure (Just x)
+          _                              -> pure lev
+        q <- try (evaluate (let x = stripSegment <$> kineticsAt k gf st now in length (show x) `seq` x))
+        bar9' <- case q :: Either SomeException (Maybe (Int, Int)) of
+          Right (Just x) | Just x /= bar9 -> sendStrip x >> pure (Just x)
+          _                               -> pure bar9
         threadDelay 20000
-        go panel' (Just bar) sections' sent' over'
+        go panel' (Just bar) sections' sent' lit' lev' bar9' over'
+:}
+
+-- `follow`, a launcher entry after `display`: the editor's score and surface
+-- panes keep to the line in play (the ha-cues package, UDP 6014). `launch`
+-- switches it off, so a launcher without the entry leaves the panes alone.
+:{
+followCues :: Bool -> IO ()
+followCues on = do
+  r <- try $ Osc.withTransport (Osc.openUdp "127.0.0.1" 6014) $ \u ->
+    Osc.sendMessage u (Osc.message "/ha/follow" [Osc.int32 (if on then 1 else 0 :: Int)])
+  either (const (pure ())) pure (r :: Either SomeException ())
+
+follow :: IO ()
+follow = followCues True
 :}
 
 :{
 launch :: IO ()
 launch = do
   stopInfo
+  followCues False
   playing <- Map.keys <$> readMVar (sPMapMV tidal)
   mapM_ (\k -> p (ID k) silence) (filter (/= "transport") playing)
 :}
@@ -304,6 +337,23 @@ arco       = O.arco rig
 :{
 setupRig :: IO ()
 setupRig = mapM_ (\pat -> once pat >> threadDelay 100000) (rigSetup rig)
+:}
+
+-- The MPC Studio's pads as a pitch matrix on the rig's instruments:
+-- `pads "harp"` for one, `pads unisono` for a blend of several (`blend`,
+-- `line`), or `padsCh 6` for a channel by number, `padsCh 0` for off. The
+-- pads start in the register of the instrument named, or of a blend's first
+-- line, with the bank buttons on four octaves across its range (D lowest); a
+-- numbered channel's start on C3. The pads play the mode in force and are lit
+-- by the harmony while a launcher's `display` runs; without one they play C
+-- major, and a blend's lines all sound whatever their bands.
+:{
+pads :: PadBlend -> IO ()
+pads (PadBlend ls) = case [ plName l | l <- ls, O.rigChannel rig (plName l) == Nothing || O.instrumentRange (plName l) == Nothing ] of
+  (name : _) -> putStrLn ("pads: no \"" ++ name ++ "\" on this rig. One of: " ++ unwords (map fst (O.rigChannels rig)))
+  [] -> case [ (c, r, l) | l <- ls, Just c <- [O.rigChannel rig (plName l)], Just r <- [O.instrumentRange (plName l)] ] of
+    []                      -> padsCh 0
+    rs@((_, r, l) : _)      -> sendBlend (padPlace r (plOctave l)) rs
 :}
 
 -------------------------------------------------------------------------------
@@ -403,6 +453,10 @@ tempi blocks = p "t" $ score blocks
 -- Sections re-sent while one runs stay in it. Each runSync form replaces any
 -- `all` transform set by hand, and stopSync clears it. The hardware still
 -- counts Start as its bar 1: song position is not sent.
+--
+-- `runWith tempo` in a launcher's runSync line changes nothing: the clock, the
+-- position and any rehearsal form stay as they are, and the launcher's
+-- sections are re-sent in place.
 :{
 runSyncWith :: (ControlPattern -> ControlPattern) -> Double -> IO ()
 runSyncWith warp tempo = do
@@ -433,6 +487,9 @@ runSyncLoop a b tempo = do
   runSyncWith (loopBars a b) tempo
   _ <- swapMVar rehearsalLoop (Just (a, b))
   pure ()
+
+runWith :: Double -> IO ()
+runWith _ = putStrLn "SYNC · running on, sections re-sent in place"
 
 stopSync :: IO ()
 stopSync = do
@@ -611,6 +668,9 @@ xyX = cF 0 "109"
 xyY = cF 0 "110"
 
 exP = cF 0 "111"
+-- The MPC Studio's touch strip, 0 at the bottom to 1 at the top; it holds
+-- where the finger left it.  k = lK strip strip s r
+strip = cF 0 "strip"
 exp = exP
 
 -- Blanks the SuperDirt console panel: runs ~consoleClear through the
@@ -630,6 +690,10 @@ let setI = streamSetI tidal
 
 (o1,o2,o3) = (o,o,o) where o = slow 16 $ lfo tri 0 1
 (q1,q2,q3,p4) = (qlink1, qlink2, qlink3, qlink4)
+-- The MPC Studio's button rows as whole numbers: ten is 0-9, eight is 0-7
+-- (ten + 1 counts 1-10). Doubled to 1, a row stays on its last number.
+ten   = over qlink3 [0 .. 9]
+eight = over qlink4 [0 .. 7]
 (t1,t2,t3,t4,t5) = (tgl1, tgl2, tgl3, tgl4, tgl5)
 
 -------------------------------------------------------------------------------

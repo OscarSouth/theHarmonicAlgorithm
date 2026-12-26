@@ -11,12 +11,15 @@
 
 s.reboot {
   // --- CONFIGURATION CHANGES ---
-  // 1. Explicitly set your desired sample rate.
+  // 1. Sample rate.
   // Per platform: on Linux the JACK server dictates the rate and a mismatch
   // fails the boot (PipeWire there is force-clocked to 48000 via
-  // clock.force-rate / clock.allowed-rates); the macOS rig runs CoreAudio at
-  // 44100. thisProcess.platform.name, not Platform.name — see the MIDI list.
-  s.options.sampleRate = if (thisProcess.platform.name == \linux) { 48000 } { 44100 };
+  // clock.force-rate / clock.allowed-rates). On macOS it is left unset, so the
+  // server takes the rate the device already runs at: forcing one would
+  // re-clock a device another program has open (Mixbus on the Symphonic rig),
+  // and nothing here synthesises. thisProcess.platform.name, not
+  // Platform.name — see the MIDI list.
+  s.options.sampleRate = if (thisProcess.platform.name == \linux) { 48000 } { nil };
 
   // 2. Audio device, macOS: one device for both sides, chosen by priority from
   //    what CoreAudio offers — the studio's iConnectAUDIO4+ (16 outputs, the
@@ -209,6 +212,11 @@ s.reboot {
       ~ledCoordinator.watch(7, nil);          // ch 8  = lineHarmony, all notes
       ~ledCoordinator.watch(9, (12..23));     // ch 10 = subKick range only
       "====> LED coordinator wired to SafeMIDIOut on ch 8 + ch 10 (subKick range).".postln;
+    };
+
+    // The MPC Studio's pads as a pitch matrix; see system/mpc-studio.scd.
+    if(~midiFound and: { MIDIClient.sources.any { |e| e.device == "MPC Studio" } }) {
+      this.executeFile(~thaLiveDir +/+ "system" +/+ "mpc-studio.scd");
     };
 
     "SuperDirt is ready.".postln;

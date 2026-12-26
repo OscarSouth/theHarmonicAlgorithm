@@ -41,6 +41,15 @@ X3 firmware the home rig runs now lives in `firmware/x3/`, and the display
 protocol (CC 113–118 on channel 10) stays inside SuperCollider: it drives the
 LEDs and never reaches the wire.
 
+A pad controller plays the harmony: `pads "harp"` points an MPC Studio's sixteen
+pads at one of the rig's instruments, a third up each row and a fourth across
+each column on a fixed letter anchor, re-pitched and lit by the chord,
+pentatonic and mode in play. `pads` also takes a `blend` of several instrument
+lines, each stepping from the pad's note through its own layer inside its own
+kinetics band. Pad pressure shapes a held note's dynamics, and
+`strip` reads its touch strip as a control for live kinetics, the strip's
+lights showing a form's progress or the level in force.
+
 __________________________________________________________________________________
 
 ## Version 3.2.0 (2026)

@@ -4,6 +4,7 @@
 //
 //   /ha/cues  i bar  i row  s label  i state  s warp  s order  s sections
 //   /ha/clear
+//   /ha/follow  i on
 //
 //   bar       the printed bar (-1: none)
 //   row       the form row in play, counted from 0 as written (-1: none)
@@ -26,11 +27,20 @@
 //   bar        every `bars n m` with n <= bar <= m
 //   warp       the words at those columns in each `warp "…"`
 //   order      the words at those offsets in `order = "…"`
+//
+// Following (`,follow` in a launcher; `launch` ends it) keeps each visible file
+// on the newest line to light: a `bars` block, or in a file with none a
+// section's head. The view moves and the cursor stays, so a key pressed in a
+// file brings its view back to the cursor, and any touch (key, click, wheel,
+// cursor) leaves that file alone until FOLLOW_AFTER has passed.
 
 const dgram = require('dgram');
-const { CompositeDisposable, Range } = require('atom');
+const { CompositeDisposable, Disposable, Range } = require('atom');
+const { pick } = require('./follow');
 
 const PORT = 6014;
+const FOLLOW_AFTER = 2000;   // ms
+const BARS = /\bbars\s+(\d+)\s+(\d+)\b/g;
 
 // ---- OSC ------------------------------------------------------------------
 
@@ -139,6 +149,9 @@ module.exports = {
     this.cues = null;
     this.markers = [];
     this.pending = false;
+    this.following = false;
+    this.views = new Map();   // editor -> what follow knows of it
+    this.clock = 0;
     this.subs = new CompositeDisposable();
     this.subs.add(atom.workspace.observeTextEditors((ed) =>
       this.subs.add(ed.onDidStopChanging(() => this.schedule()))));
@@ -153,6 +166,8 @@ module.exports = {
   deactivate() {
     this.socket.close();
     this.subs.dispose();
+    for (const v of this.views.values()) v.subs.dispose();
+    this.views.clear();
     this.clear();
     this.setLabel('');
   },
@@ -162,6 +177,7 @@ module.exports = {
     if (!msg) return;
     if (msg.address === '/ha/clear') this.cues = null;
     else if (msg.address === '/ha/cues' && msg.args.length === 7) this.cues = cuesOf(msg.args);
+    else if (msg.address === '/ha/follow' && msg.args.length === 1) return this.follow(msg.args[0] === 1);
     else return;
     this.schedule();
   },
@@ -202,7 +218,7 @@ module.exports = {
     this.clear();
     const cues = this.cues;
     this.setLabel(cues ? cues.label : '');
-    if (!cues) return;
+    if (!cues) { for (const v of this.views.values()) { v.record = null; v.row = null; } return; }
     const editors = this.visibleEditors().map((ed) => ({ ed, ...scan(ed) }));
 
     // the function names each sounding stream plays under, from every head on screen
@@ -218,6 +234,8 @@ module.exports = {
 
     for (const e of editors) {
       const { ed, lines, code, nodes, heads } = e;
+      const scored = code.some((c) => c.search(BARS) >= 0);   // a score is followed by its bars
+      const targets = [];
       const line = (r, ...classes) => this.decorate(ed, new Range([r, 0], [r, 0]),
         ...classes.flatMap((cls) => [{ type: 'line', class: cls }, { type: 'line-number', class: cls }]));
       const word = (r, c) => {
@@ -227,7 +245,9 @@ module.exports = {
 
       // sections: heads and launcher entries
       for (const h of heads) {
-        if (h.streams.some((s) => cues.sections.includes(s))) line(h.row, 'ha-cues-live');
+        if (!h.streams.some((s) => cues.sections.includes(s))) continue;
+        line(h.row, 'ha-cues-live');
+        if (!scored) targets.push({ row: h.row, text: lines[h.row] });
       }
       code.forEach((c, r) => {
         const m = c.match(/^\s*[\[,]\s*([a-z]\w*)(?![\w'])/);
@@ -247,8 +267,12 @@ module.exports = {
       // the bar
       if (cues.bar >= 0) {
         code.forEach((c, r) => {
-          for (const m of c.matchAll(/\bbars\s+(\d+)\s+(\d+)\b/g)) {
-            if (+m[1] <= cues.bar && cues.bar <= +m[2]) { line(r, 'ha-cues-here'); break; }
+          for (const m of c.matchAll(BARS)) {
+            if (+m[1] <= cues.bar && cues.bar <= +m[2]) {
+              line(r, 'ha-cues-here');
+              targets.push({ row: r, text: lines[r] });
+              break;
+            }
           }
         });
       }
@@ -268,7 +292,84 @@ module.exports = {
           }
         }
       });
+
+      this.aim(ed, targets);
     }
+  },
+
+  // ---- following ------------------------------------------------------------
+
+  follow(on) {
+    this.following = on;
+    for (const [ed, v] of this.views) {
+      clearTimeout(v.timer);
+      if (on) this.settle(ed);
+    }
+  },
+
+  // What follow knows of an editor: the lines in play there (record), the row
+  // to show, when it was last touched, and whether its view has left its cursor.
+  view(editor) {
+    let v = this.views.get(editor);
+    if (v) return v;
+    v = { record: null, key: null, row: null, touched: 0, timer: null, away: false, subs: new CompositeDisposable() };
+    this.views.set(editor, v);
+    const el = editor.getElement();
+    const touch = (e) => this.touch(editor, e.type === 'keydown');
+    const key = (e) => { if (!['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) touch(e); };
+    el.addEventListener('keydown', key, true);
+    el.addEventListener('mousedown', touch, true);
+    el.addEventListener('wheel', touch, { passive: true });
+    v.subs.add(
+      new Disposable(() => {
+        el.removeEventListener('keydown', key, true);
+        el.removeEventListener('mousedown', touch, true);
+        el.removeEventListener('wheel', touch);
+        clearTimeout(v.timer);
+      }),
+      editor.onDidChangeCursorPosition(() => this.touch(editor, false)),
+      editor.onDidDestroy(() => { v.subs.dispose(); this.views.delete(editor); }));
+    return v;
+  },
+
+  touch(editor, key) {
+    const v = this.views.get(editor);
+    if (!v) return;
+    v.touched = Date.now();
+    if (key && v.away && !this.cursorShows(editor)) editor.scrollToCursorPosition({ center: true });
+    v.away = false;
+    if (this.following) this.settle(editor);
+  },
+
+  cursorShows(editor) {
+    const row = editor.getCursorScreenPosition().row;
+    return editor.getFirstVisibleScreenRow() <= row && row <= editor.getLastVisibleScreenRow();
+  },
+
+  // The newest line in play in this editor, and the view on it when it changes.
+  aim(editor, targets) {
+    const v = this.view(editor);
+    const { newest, record } = pick(v.record, targets, ++this.clock);
+    v.record = record;
+    v.row = newest ? newest.row : null;
+    const changed = newest && newest.key !== v.key;
+    v.key = newest ? newest.key : null;
+    if (changed && this.following) this.settle(editor);
+  },
+
+  // Show the row now, or once the editor has been left alone long enough.
+  settle(editor) {
+    const v = this.views.get(editor);
+    if (!v) return;
+    clearTimeout(v.timer);
+    if (!this.following || v.row === null) return;
+    const wait = v.touched + FOLLOW_AFTER - Date.now();
+    if (wait > 0) { v.timer = setTimeout(() => this.settle(editor), wait); return; }
+    if (!this.visibleEditors().includes(editor)) return;
+    const el = editor.getElement();
+    const top = el.pixelPositionForBufferPosition([v.row, 0]).top;
+    el.setScrollTop(Math.max(0, top - el.getHeight() / 4));
+    v.away = true;
   },
 
   decorate(editor, range, ...decorations) {

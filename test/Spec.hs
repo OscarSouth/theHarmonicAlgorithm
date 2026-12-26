@@ -61,6 +61,8 @@ import qualified Harmonic.Interface.Tidal.UtilsSpec as UtilsSpec
 import qualified Harmonic.Interface.Tidal.DisplaySpec as DisplaySpec
 import qualified Harmonic.Interface.Tidal.Devices.RC10RSpec as RC10RSpec
 import qualified Harmonic.Interface.Tidal.Devices.NanoSynthSpec as NanoSynthSpec
+import qualified Harmonic.Interface.Tidal.Devices.SymphonicSpec as SymphonicSpec
+import qualified Harmonic.Interface.Tidal.Devices.MPCStudioSpec as MPCStudioSpec
 
 main :: IO ()
 main = hspec $ do
@@ -101,4 +103,6 @@ main = hspec $ do
   describe "Harmonic.Interface.Tidal.Display" DisplaySpec.spec
   describe "Harmonic.Interface.Tidal.Devices.RC10R" RC10RSpec.spec
   describe "Harmonic.Interface.Tidal.Devices.NanoSynth" NanoSynthSpec.spec
+  describe "Harmonic.Interface.Tidal.Devices.Symphonic" SymphonicSpec.spec
+  describe "Harmonic.Interface.Tidal.Devices.MPCStudio" MPCStudioSpec.spec
   describe "Harmonic.Interface.Tidal.LineHarmony" LineHarmonySpec.spec

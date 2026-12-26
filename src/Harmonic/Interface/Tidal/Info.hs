@@ -32,7 +32,9 @@
 -- removed, its arrow or NEXT row reads @·@.
 --
 -- The same thread sends the editor its cues ('cuesAt', 'sendCues'): where the
--- piece is, for the ha-cues Pulsar package to light in the code.
+-- piece is, for the ha-cues Pulsar package to light in the code. 'layersAt'
+-- and 'kineticsAt' give it the harmony in play and where the kinetics stand,
+-- for a controller that follows them.
 module Harmonic.Interface.Tidal.Info
   ( infoLines
   , postPanel
@@ -41,9 +43,14 @@ module Harmonic.Interface.Tidal.Info
   , soundingStreams
   , sendCues
   , clearCues
+  , layersAt
+  , barAt
+  , signalAt
+  , kineticsAt
   ) where
 
 import Control.Exception (SomeException, try)
+import Data.Fixed (mod')
 import Data.Aeson (encode, object, (.=))
 import Data.List (dropWhileEnd, intercalate, nub, sortOn, transpose)
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
@@ -285,6 +292,40 @@ cuesAt (kin, chordPat) gf st sections now = case pieceTime gf now of
              ++ " · kin " ++ levelAt st (kSignal kin) t after
              ++ " · dyn " ++ levelAt st (kDynamic kin) t after
       | otherwise = ""
+
+-- | The chord, pentatonic (or tristrata) and mode states selected at cycle
+-- @now@, each Nothing where its layer is empty; Nothing outside the piece.
+layersAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time
+         -> Maybe (Maybe H.CadenceState, Maybe H.CadenceState, Maybe H.CadenceState)
+layersAt k gf st now = do
+  (pcx, i) <- barAt k gf st now
+  pure (stateOf PC.triadLayer pcx i, stateOf PC.strataLayer pcx i, stateOf PC.modeLayer pcx i)
+
+-- | The context in force at cycle @now@ and the bar of it selected, counted
+-- from 0; Nothing outside the piece.
+barAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time -> Maybe (PC.ProgressionContext, Int)
+barAt (kin, chordPat) gf st now = do
+  t   <- pieceTime gf now
+  pcx <- at st (kProg kin) t
+  w   <- at st chordPat t
+  pure (pcx, w - 1)   -- selections count from 1, as in 'warp'
+
+-- | The kinetics level at cycle @now@, read with the stream's controller
+-- state: what a line's band is held against.
+signalAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time -> Maybe Double
+signalAt (kin, _) gf st now = pieceTime gf now >>= at st (kSignal kin)
+
+-- | Where the kinetics stand at cycle @now@. A form with a length is read as
+-- its position, 0 at the start and 1 at the end ('Left'); a form with none (a
+-- single node, or live kinetics) as the kinetics level itself ('Right'), read
+-- with the stream's controller state so it follows a control that feeds it.
+kineticsAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time -> Maybe (Either Double Double)
+kineticsAt (kin, _) gf st now = do
+  t <- pieceTime gf now
+  let loopC = toRational (kLoopSecs kin * kCps kin)
+  if loopC > 0
+    then pure (Left (if t < 0 then 0 else fromRational ((t `mod'` loopC) / loopC)))
+    else Right <$> at st (kSignal kin) t
 
 -- | Send the cues to the ha-cues package, on UDP 6014 as one @/ha/cues@
 -- message. Nothing listening is not an error.

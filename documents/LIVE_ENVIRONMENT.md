@@ -165,6 +165,256 @@ The rules the U6 preset (`nano studio`) encodes, and why:
   so nothing changes. A U2MIDI Pro plugged in at the studio would outrank the iCA4+ in that
   list; leave it at home.
 
+## The Symphonic rig (no hardware)
+
+The orchestra on the laptop alone: BBC Symphony Orchestra Discover hosted in Mixbus,
+reached over the IAC bus, with the room as a true-stereo convolution on a bus. `livecode
+symphonic` declares it (`rig = symphonic`,
+[`Devices/Symphonic.hs`](../src/Harmonic/Interface/Tidal/Devices/Symphonic.hs)).
+
+```
+Tidal ─► SuperDirt ─► IAC Driver Bus 1 ─► Mixbus: 21 MIDI tracks, each
+                                            Channel Pass ─► BBC SO ─► Master
+                                                              └─send─► Hall (convolution, wet) ─► Master
+```
+
+The sampler holds one instrument per instance and all sixteen channels arrive on one
+port, so each track starts with a filter that passes one channel and one note range
+([`channel-pass.lua`](../live/system/mixbus/channel-pass.lua)). A channel can then feed
+several tracks, split by register:
+
+| ch | Voice | Tracks (preset → technique) | Notes passed | Keys that sound |
+|---|---|---|---|---|
+| 1 | flute | Flutes a3 → Long | 12 up | 60–96 |
+| 2 | oboe | Oboes a3 → Long | 12 up | 58–90 |
+| 3 | clarinet | Clarinets a3 → Long | 12 up | 50–88 |
+| 4 | bassoon | Bassoons a3 → Long | 12 up | 34–74 |
+| 5 | horn | Horns a4 → Long | 12 up | 33–77 |
+| 6 | trombone, basstrom | Tenor Trombones a3 / Bass Trombones a2 → Long | 48 up / 12–47 | 31–74 / 28–67 |
+| 7 | continuo | Piano | 12 up | 21–108 |
+| 8 | timpani | Percussion → Timpani | 36–62, moved up 12 | 48–74 |
+| 9 | contrabass | Basses → Long | 12 up | 24–54 |
+| 10 | percussion | Percussion → Untuned Percussion | 48–74 | fifteen keys, below |
+| 10 | chimes | Tuned Percussion → Tubular bells | 75–91, moved down 12 | 61–79 |
+| 11 | harp | Harp and Celeste → Harp | 12 up | 24–104 |
+| 12 | `# pizz` | Basses / Celli / Violas / Violins 1 → Pizzicato | 12–44 / 45–56 / 57–71 / 72 up | 24–54 / 36–82 / 48–90 / 55–97 |
+| 13, 14 | violin1, violin2 | Violins 1, Violins 2 → Long | 12 up | 55–97 |
+| 15 | cello | Celli → Long | 12 up | 36–82 |
+| 16 | viola | Violas → Long | 12 up | 48–90 |
+
+What the filter settings answer to, each measured on a copy of the session:
+
+- **Keyswitches.** The sampler reads keys 0–3 as technique switches (long, spiccato,
+  pizzicato, tremolo). No track passes a note below 12, so a stray low note cannot change
+  a track's technique.
+- **The timpani** sound an octave below their keys: 48–74 play C2–D4. The track takes the
+  notes as written and the filter moves them up twelve.
+- **The bells** sound on keys 61–79, inside the kit's keys on the same channel. They are
+  written an octave up, clear of the kit, and the filter moves them down: `chimes` is
+  note 86, the D5 bell.
+- **Pizzicato** arrives on one channel with nothing to say whose it is, so register
+  decides. The split points sit where each section's own notes mostly lie across the
+  Andante, the Arabesque and the orchestra surface, but the celli keep the notes up to
+  G♯3: the violas' plucked notes below A3 are some ten dB weaker than the rest of their
+  register.
+- **The kit** is *Untuned Percussion – Hits*, one hit a key. Spitfire publishes no key
+  map; the keys were identified from the spectrum and decay of each against the
+  instruments the library lists:
+
+  | Key | Voice | Rig name | Key | Voice | Rig name |
+  |---|---|---|---|---|---|
+  | 48 | bass drum | `bassdrum` | 62 | tenor drum | |
+  | 50 | bass drum 2 | | 64 | triangle | `triangle` |
+  | 52 | military drum | | 65 | castanets | `snaredrum` `k` |
+  | 53 | cymbal | `ridecymbal` | 67 | snare 2 | |
+  | 57 | tambourine | `tambourine` | 69 | anvil | |
+  | 59 | tam-tam | `tamtam` | 71 | piatti | `crashcymbal` |
+  | 60 | snare | `snaredrum` `x X a r` | 72 | rattle | |
+  | | | | 74 | woodblock | `woodblock` |
+
+  The kit has no roll and no side stick: `r` is one stroke and `k` is the castanets'
+  click.
+
+Channel 10 below 48 is the MPC's lane and above 107 is `kmap`; no track's range includes
+either. The continuo is the piano: `harpsichord`'s program changes are ignored. Scores
+written for one channel per string section (the `nano/` twins) are the ones to play. A
+note outside an instrument's sounding keys is silent: the clarinet's low C♯3 is the one
+such note in the Andante and the Arabesque.
+
+**Building the session.** Enable the IAC Driver (Audio MIDI Setup → MIDI Studio → IAC
+Driver → *Device is online*). Link the scripts into Mixbus's folder and restart it:
+
+```sh
+mkdir -p ~/Library/Preferences/Mixbus12/scripts
+ln -sfn "$PWD"/live/system/mixbus/{channel-pass,symphonic}.lua ~/Library/Preferences/Mixbus12/scripts/
+```
+
+In a new session, Window → Scripting → Script Manager: assign **Symphonic rig** to an
+action slot and call it. It makes the 21 tracks with their filters and samplers,
+connects each to the IAC port, renames Mixbus 1 to `Hall` and switches every track's
+send to it on. It is safe to call again. The sampler exposes no presets to the host, so
+each instrument and technique is then chosen by hand in its window, from the table.
+
+A session keeps its own copy of every plugin script, and Mixbus reads the scripts folder
+when it starts. So after `channel-pass.lua` or `symphonic.lua` changes: quit Mixbus,
+reopen the session, remove the action from its slot, add it again and call it. It
+replaces any filter older than the script and reports how many.
+
+Two things the action sets come from measuring the sampler:
+
+- **Level.** The faders are the balance, one level a track in the action's table. The
+  sampler's own balance is a full orchestra's, the string sections well above single
+  winds; the table puts each voice where the NanoSynth's mix has it, so a piece's marks
+  and its launcher's `d` mean here what they mean on the other rigs. It was measured on
+  copies of the session against the nano's levels, each track at the notes the pieces
+  play on it, because a sampled section is uneven by several dB from note to note. The
+  timpani set the ceiling: one stroke at full velocity peaks 3 dB under full scale on the
+  master. A new track takes its level. Faders that all stand at one level take the
+  balance when the action is called; once any has been moved by hand, the action asks
+  before putting them back.
+- **Dynamics.** The sustained techniques ignore velocity and take their loudness from
+  CC 1. On those tracks the filter sends each note's velocity as CC 1 ahead of it
+  (*Velocity to CC1*), which gives about 11 dB between velocity 20 and 127. Struck and
+  plucked sounds follow velocity themselves.
+
+The engine must play to the speakers or headphones, not to a loopback device. If the
+meters move and nothing sounds, look at Window → Audio/MIDI Setup first.
+
+If a sampler window shows *Error #4*, its samples are not on disk. In the Spitfire Audio
+app: the library's cog → Reset → Entire Library → **Install**. Repair does not fetch them.
+
+**The room.** [`make-halls`](../live/system/mixbus/make-halls) writes one Mixbus plugin
+per impulse-response pair, each a true-stereo convolver (the left source and the right
+source each into both microphones, summed), and an action, **Halls onto the Hall bus**,
+that places them all on the bus with only the first switched on:
+
+```sh
+live/system/mixbus/make-halls --predelay 60 --gain -13 "/path/to/Concert Hall L.wav"
+```
+
+The halls sit in series, so one is on at a time: switch between them to compare. A
+track's send level to `Hall` is that voice's share of the room. The sampler's own reverb
+(CC 19) is turned off on every channel by `setupRig`; `symphonicReverb` holds the
+per-channel amounts for a voice that wants some back.
+
+`setupRig` also puts the sampler's own expression (CC 11) and gain (CC 7) at rest on
+every channel. The balance assumes both are there, and a controller that moves one
+leaves it moved: Mixbus saves it with the session, and a horn left at no expression is
+nearly silent the next day.
+
+**Sample rate.** On macOS SuperCollider takes the rate the device already runs at, so a
+Mixbus session at 48 kHz, where the impulse responses are native, is not re-clocked.
+
+### The pad matrix (`pads`)
+
+With an MPC Studio mk2 connected (no driver, none of the MPC software running), its
+sixteen pads play the mode in force on any of the rig's instruments:
+
+```haskell
+pads "harp"      -- or "continuo", "violin1", "cello", "horn" …
+padsCh 6         -- a channel by number
+padsCh 0         -- off
+```
+
+The layout is a third up each row and a fourth across each column, two octaves from the
+bottom-left pad, with the two corners eased so the scale runs unbroken:
+
+```
+ A  D' G' B'
+ F  B  E' A'
+ D  G  C' F'
+ C  E  A  D'        (C major)
+```
+
+A named instrument's pads start on the C that puts their two octaves best inside its
+range (`pads "contrabass"` on C2, `pads "flute"` on C4, `pads "violin1"` on C5); a
+numbered channel's start on C3. The anchor is the letter, not the tonic. The bottom-left pad is always some C and the
+mode supplies each letter's accidental, so the hand keeps one shape in every key and a
+pad only ever moves by its accidental. The pads are lit by the harmony: the chord's root
+white, chord tones bright turquoise, the pentatonic as faint as the pad goes, the rest of
+the mode unlit.
+
+**A blend on the pads.** `pads` also takes several instruments at once, each a line
+with its own steps, written as a block's lines are:
+
+```haskell
+unisono = do
+  let vl = voiceLines {_vl = "~"
+        , soprano = "0"            -- the pad's own note
+        , alto    = "1"            -- one step of its layer above it
+        , tenor   = "[0 1]*4"      -- trills while the pad is held
+        }
+  blend
+    [ line "violin1"  M (0,1)   vl Soprano8va
+    , line "horn"     M (0.4,1) vl Soprano
+    , line "clarinet" T (0,0.4) vl Alto
+    ]
+
+  ,pads unisono          -- in a launcher
+```
+
+- **A step is counted from the note under the finger**, through the line's layer: `0` is
+  the pad's note, `1` the next chord tone above it on `T` or the next note of the mode on
+  `M`, `-1` the one below. This is not a block's degree, which indexes a voiced chord.
+- **The voice** picks the line and its octave (`Soprano8va`, `Bass8vb`), as in a block.
+- **The band** is a block line's: the line sounds while the kinetics are inside it, so
+  the blend under the hand changes as they move, through a form or under the touch
+  strip. A pad keeps the lines it was struck with until it lifts.
+- **Steps that are a pattern** play in tempo from the strike until the lift, each note
+  reading the harmony then in force. One note as long as its pattern (`"0"`, `"1"`) is
+  held, not struck again.
+- **The first line leads**: the pads and the bank octaves sit in its range. A note
+  outside another instrument's range is left to the rest.
+- A line takes no `k` and no voicing function: the pads follow the piece's own
+  kinetics, and a pad's note is not voiced.
+
+`pads "oboe"` is a blend of one line on `0`. An instrument on the pads is best left
+alone by the surface: on the Symphonic rig a sustained voice's dynamics are one
+controller a channel, and a scored line there resets the hand's swell at each note.
+
+Three more of its controls are in use:
+
+- **Pressure.** A pad's strike sets its loudness. Pressed harder than it was struck, the
+  pad sends its pressure as CC 1 and the loudness follows the finger, up and back down,
+  until it lifts. On the Symphonic rig that is the sustained instruments' dynamics, so a
+  held oboe or string note can swell and fade. With several pads held the hardest pressed
+  leads, since the controller belongs to the channel. It goes to every instrument of a
+  blend, and a pattern's later notes are struck at it.
+- **Pad Bank D, C, B, A** are four octaves, D the lowest, placed across the instrument's
+  range with its starting octave among them. While the pads are on all four glow white
+  and the one in force is red. Pressing the jog wheel returns to the starting octave.
+- **The touch strip** is a control Tidal reads, `strip`, 0 at the bottom to 1 at the top,
+  held where the finger leaves it: `k = lK strip strip s r` plays kinetics and dynamics
+  from it. Its nine lights show where the kinetics stand. Through a form with a length
+  (`iK tempo form r`) they fill from the top down, the start at the top, and the strip is
+  not an input. Where kinetics are a level, one light sits at the level with a short
+  trail as it moves.
+
+The studio's four Q-Link values are on the MPC Studio too, each on a control that suits
+a different move. They are the same four controls in Tidal (`qlink1`–`qlink4`, or `q1`
+`q2` `q3` `p4`), work whether or not the pads are on, and show in the launcher
+terminal's status line:
+
+| Value | Control | Behaviour | Lamps |
+|---|---|---|---|
+| 1 | jog wheel | a rotary: a slow turn moves a quarter of the range, a flick most of it | none |
+| 2 | `−` `+` | ramps while held, the whole range in 16 s. Tune held with `+` (Shift with `−`) doubles the ramp, the opposite one halves it, and letting go of the ramp first snaps to that button's end. Alone, Shift is 0 and Tune is 1; `−` and `+` together are 0.5 | `−` `+` dark at the end they cannot pass, both bright at 0.5; Shift bright at 0, Tune at 1 |
+| 3 | the ten transport buttons | tenths: Rec 0 … Play Start 0.4 along the bottom, `<` 0.5 … `>>` 0.9 above; a double tap on `>>` is 1 | a bar: dim below the value, bright at it, all bright at 1 |
+| 4 | the eight buttons above them | eighths: Main 0 … Tap Tempo 0.375, Mode 0.5 … Undo 0.875; a double tap on Undo is 1 | the same |
+
+`ten` and `eight` read the two rows as whole numbers, 0–9 and 0–7 (`ten + 1` counts
+1–10), and `over q3 [a, b, c]` steps any list under a row. A row can be the harmony too:
+`k = lK strip strip s (eight + 1)` holds the progression on the bar the eight buttons
+name.
+
+The pads follow the piece while a launcher's `display` runs: its thread sends the layout
+([`Devices/MPCStudio.hs`](../src/Harmonic/Interface/Tidal/Devices/MPCStudio.hs)) to the
+bridge, [`live/system/mpc-studio.scd`](../live/system/mpc-studio.scd), which SuperCollider
+loads at startup when the device is present. Without a `display` they play C major. A
+pad held across a change of harmony ends on the pitch it began on. The bridge sends the
+device one system-exclusive message only, the pad colour; the button and strip lights
+are plain control changes.
+
 ## The MPC programs
 
 Three programs on one MPC, one channel each, as the map above shows. They are the
@@ -588,6 +838,13 @@ in play. `styles/ha-cues.less` holds the styles. The bar, row and order come fro
 `kBar`, `kRow` and `kOrder` on the form, read at the moment Tidal is playing. Like the event
 highlights, they show before the sound by SuperDirt's latency.
 
+A launcher's `,follow` line makes the panes keep up. Each visible file scrolls to the newest
+line to light: the `bars` block in a score, a section's head in a file with no `bars`. A
+file with neither, such as a perform file, stays where it is. The view moves and the cursor
+does not, so a key pressed in a file brings its view back to the cursor, and any touch (a
+key, a click, the wheel) leaves that file alone for two seconds. `launch` ends following,
+so a launcher with the line commented out does not follow.
+
 ### Snippets
 
 `live/system/pulsar/snippets.cson` is the snippet library — type a prefix, press Tab, fill the
@@ -702,7 +959,7 @@ objects are private to the wrapper, so nothing else has ever seen them.
 
 Pulsar starts SuperCollider itself. [`live/superdirt_startup.scd`](../live/superdirt_startup.scd)
 is what it runs, and it is worth reading — it is the only place several rig facts are
-recorded. It boots the server (44100 Hz, no input channels, enlarged buffers), starts
+recorded. It boots the server (48000 Hz on Linux, the device's own rate on macOS; no input channels, enlarged buffers), starts
 `SuperDirt(2, s)` on **port 57120**, loads Dirt-Samples, then:
 
 - **Picks the audio device by priority** on macOS — `iConnectAUDIO4+`, then the built-in
@@ -781,10 +1038,11 @@ Ctrl-C stops the session and takes Pulsar with it.
 | Port | Direction | Carries |
 |---|---|---|
 | 57120 | Tidal → SC | SuperDirt; every note and control |
+| 57120 | Tidal → SC | `/mpc/pads`, `/mpc/harmony`, `/mpc/strip` for the MPC Studio (`pads`) |
 | 57121 | shell, Tidal → SC | the `/run-code` backdoor (Tidal: `sdc`) |
-| 6010 | SC → Tidal | Q-Link controller values, read with `cF` |
+| 6010 | SC → Tidal | Q-Link values (from the Q-Links or the MPC Studio's wheel and buttons) and the MPC Studio's touch strip (`strip`), read with `cF` |
 | 6013 | Tidal → Pulsar | `/editor/highlights` event highlighting |
-| 6014 | Tidal → Pulsar | `/ha/cues` from the info thread (`display order k`): the `ha-cues` package |
+| 6014 | Tidal → Pulsar | `/ha/cues` from the info thread (`display order k`) and `/ha/follow` from `follow` and `launch`: the `ha-cues` package |
 
 ---
 

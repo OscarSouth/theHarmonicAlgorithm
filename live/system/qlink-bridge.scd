@@ -9,8 +9,10 @@
 	~qlinkChan = 9;  // MIDI channel 10, zero-based
 
 	// --- INITIALIZATION: 4 encoders, 7 new absolute CCs ---
+	// The four encoders start at the midpoint, or where the MPC Studio's
+	// controls stand when its bridge (mpc-studio.scd) holds the same four values.
 	~qlinkValues =
-		(~maxVal / 2).asInteger.dup(4) ++ // 4 Encoders starting at midpoint
+		(~mpcQ !? { |q| q * ~maxVal } ?? { (~maxVal / 2).asInteger.dup(4) }) ++
 		Array.fill(7, 64);                // 7 Absolute CCs starting at midpoint (64)
 
 	// This function remains UNCHANGED. It only monitors the first 4 values.

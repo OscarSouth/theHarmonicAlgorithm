@@ -310,7 +310,7 @@ if [ "$CHECK" -eq 1 ]; then
 else
   cat <<SUMMARY
   Start the rig with:   livecode          (or live/system/bin/livecode)
-                        livecode jv|nano  (set the sound module, then start)
+                        livecode jv|nano|symphonic  (set the sound module, then start)
                         livecode --attach (re-inject the Q-Link bridge)
 
   In Pulsar, boot TidalCycles and read the console. A healthy boot says:
@@ -328,6 +328,6 @@ else
       s.options.device       leave UNSET on Linux -- it names a JACK server
       s.options.sampleRate   must match your JACK graph
       ~midiPriorities        add your own interfaces
-  and live/local/rig.hs, the sound module: "livecode jv|nano" writes it.
+  and live/local/rig.hs, the sound module: "livecode jv|nano|symphonic" writes it.
 SUMMARY
 fi

@@ -9,7 +9,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import Data.List (isInfixOf)
 
-import Harmonic.Interface.Tidal.Info (infoLines, Cues(..), cuesAt)
+import Harmonic.Interface.Tidal.Info (infoLines, Cues(..), cuesAt, kineticsAt)
 import Harmonic.Interface.Tidal.Score (inKey, loopBars, dyn, degrees)
 import Harmonic.Interface.Tidal.Form (IK, lK, iK, rh)
 import Harmonic.Interface.Tidal.Arranger (fuse)
@@ -92,5 +92,15 @@ spec = do
           c = cuesAt k id Map.empty [] 44   -- bar 12, the second row's fourth bar
       (cueRow c, takeWhile (/= ' ') (drop 4 (cueLabel c))) `shouldBe` (1, "4/8")
 
+  describe "where the kinetics stand" $ do
+    it "a timed form is read as its position, wrapping with the form" $ do
+      let k = iK 60 [rh 1 0 0 key, rh 9 1 1 key] (pure 1)   -- eight bars, 32 cycles
+          key = inKey Pitch.D "major"
+      map (kineticsAt k id Map.empty) [0, 16, 32, -2] `shouldBe` map (Just . Left) [0, 0.5, 0, 0]
+
+    it "a form with no length is read as its level" $
+      kineticsAt (iK 60 [rh 1 0.3 0.8 (inKey Pitch.D "major")] (pure 1)) id Map.empty 5 `shouldBe` Just (Right 0.3)
+
+  describe "the editor's cues, before the piece" $ do
     it "before bar 1 there is no form row" $
       cueRow (cuesAt air id Map.empty [] (-2)) `shouldBe` (-1)

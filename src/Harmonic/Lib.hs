@@ -285,6 +285,8 @@ module Harmonic.Lib (
   module Harmonic.Interface.Tidal.Devices.RC10R,
   module Harmonic.Interface.Tidal.Devices.JV1010,
   module Harmonic.Interface.Tidal.Devices.NanoSynth,
+  module Harmonic.Interface.Tidal.Devices.Symphonic,
+  module Harmonic.Interface.Tidal.Devices.MPCStudio,
   module Harmonic.Config,
 
   -- * Internal (advanced use only)
@@ -387,6 +389,8 @@ import Harmonic.Interface.Tidal.Devices.P6
 import Harmonic.Interface.Tidal.Devices.RC10R
 import Harmonic.Interface.Tidal.Devices.JV1010
 import Harmonic.Interface.Tidal.Devices.NanoSynth
+import Harmonic.Interface.Tidal.Devices.Symphonic
+import Harmonic.Interface.Tidal.Devices.MPCStudio
 import Harmonic.Interface.Tidal.OctatripentatonicT (renderTristrataReport, genPReport)
 import Harmonic.Interface.Tidal.PolytonalT (polyLayerViews, genEReport)
 import Harmonic.Evaluation.Analysis.KeyArea (chordscale)

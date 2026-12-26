@@ -20,7 +20,7 @@ module Harmonic.Interface.Tidal.Orchestra (
     Voice(..), VoiceLines(..), voiceLines, vlGet, voiceOct,
 
     -- * Rig
-    Rig(..), noArt,
+    Rig(..), noArt, rigChannel, rigChannels, instrumentRange,
 
     -- * Pitched instruments
     -- | Every pitched instrument shares the 'Instrument' shape and carries its
@@ -279,6 +279,28 @@ data Rig = Rig
     -- ^ one-shots that configure the module from cold, in receive order;
     --   empty when the patches live on the device
   }
+
+-- | The channel a rig plays a named instrument on, and the names it answers
+-- to: the instrument functions' own, with @continuo@ for the keyboard.
+rigChannel :: Rig -> String -> Maybe Int
+rigChannel r name = lookup name (rigChannels r)
+
+-- | Every pitched instrument of a rig with its channel, in score order.
+rigChannels :: Rig -> [(String, Int)]
+rigChannels r =
+  [ ("flute", rigFlute r), ("piccolo", rigFlute r), ("oboe", rigOboe r), ("clarinet", rigClarinet r), ("bassoon", rigBassoon r)
+  , ("horn", rigHorn r), ("trombone", rigTrombone r), ("basstrom", rigBasstrom r)
+  , ("harp", rigHarp r), ("timpani", rigTimpani r), ("continuo", rigContinuo r)
+  , ("violin1", rigViolin1 r), ("violin2", rigViolin2 r), ("viola", rigViola r), ("cello", rigCello r), ("contrabass", rigContrabass r) ]
+
+-- | A named instrument's range as MIDI notes, lowest and highest: the names
+-- of 'rigChannels'.
+instrumentRange :: String -> Maybe (Int, Int)
+instrumentRange name = (\(lo, hi) -> (lo + 60, hi + 60)) <$> lookup name
+  [ ("flute", fluteRange), ("piccolo", piccoloRange), ("oboe", oboeRange), ("clarinet", clarinetRange), ("bassoon", bassoonRange)
+  , ("horn", hornRange), ("trombone", tromboneRange), ("basstrom", basstromRange)
+  , ("harp", harpRange), ("timpani", timpaniRange), ("continuo", harpsichordRange)
+  , ("violin1", violin1Range), ("violin2", violin2Range), ("viola", violaRange), ("cello", celloRange), ("contrabass", contrabassRange) ]
 
 -- | Identity under '#': contributes no fields, so the pattern keeps its own
 -- channel. The articulation tag for a technique the rig does not route.

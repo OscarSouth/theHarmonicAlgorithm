@@ -115,13 +115,17 @@ swing16 x = swingBy (x - 0.5) 2
 -- divided evenly among the elements, so a knob sweeps through them in order.
 -- An empty list is silence.
 --
+-- A control that sits exactly on a step (a button sending 0.7 of ten) arrives
+-- a hair under it, single precision being what controllers send, so a step is
+-- reached a millionth of itself early.
+--
 -- @, over qlink1 [flow, grid, lite]@
 over :: Pattern Double -> [a] -> Pattern a
 over _ [] = silence
 over ctrl xs =
   let count = length xs
       step  = 1 / fromIntegral count
-  in fmap (\x -> xs !! max 0 (floor (min (fromIntegral (count - 1)) (x / step)))) ctrl
+  in fmap (\x -> xs !! max 0 (floor (min (fromIntegral (count - 1)) (x / step + 1e-6)))) ctrl
 
 -- | Operator form of 'over'.
 (-->) :: Pattern Double -> [a] -> Pattern a

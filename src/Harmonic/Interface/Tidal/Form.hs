@@ -72,6 +72,7 @@ module Harmonic.Interface.Tidal.Form
   , inBlock
   , pieceClock
   , blockOffset
+  , pieceControls
 
   ) where
 
@@ -431,6 +432,12 @@ blockOffset :: State -> Time
 blockOffset st = case Map.lookup blockKey (controls st) of
   Just (VR o) -> o
   _           -> 0
+
+-- |A query's controller state as the piece sees it, without the block's
+-- offset: what a lookup made at a piece time ('blockOffset' already added)
+-- is given, so a selection on the piece clock is not moved twice.
+pieceControls :: State -> ValueMap
+pieceControls = Map.delete blockKey . controls
 
 -- |A pattern whose clock starts at piece cycle @o@: its queries carry @o@,
 -- added to any enclosing block's, for the IK patterns inside to read.

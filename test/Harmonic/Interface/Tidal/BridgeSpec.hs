@@ -511,6 +511,19 @@ spec = do
     it "returns 0 as default for empty pattern" $ do
       lookupChordAt 0 silence `shouldBe` 0
 
+    it "reads a selection that a control drives where the control stands" $ do
+      let chordPat = cI 0 "bar"
+          st v = Map.fromList [("bar", VI v)]
+      lookupChordAt 0 chordPat `shouldBe` 0
+      lookupChordWith (st 3) 0 chordPat `shouldBe` 3
+
+    it "a line's notes follow a control-driven selection" $ do
+      let chordPat = cI 1 "bar"
+          scales   = ([[0, 4, 7], [2, 5, 9]], 2) :: ([[Note]], Int)
+          notesAt v = [ value e | e <- query (degreeLookup scales chordPat (parseBP_E "0 1")) (State (Arc 0 1) (Map.fromList [("bar", VI v)])) ]
+      notesAt 1 `shouldBe` [0, 4]
+      notesAt 2 `shouldBe` [2, 5]
+
   describe "warp" $ do
 
     it "parses a mininotation string into a Pattern Int" $ do
