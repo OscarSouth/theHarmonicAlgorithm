@@ -1,7 +1,7 @@
 putStrLn ""
 
 tempo = 90
-pianoChannel = 7       -- the MIDI channel the piano plays on: 7 reaches the MPC's grnd track (and the JV's continuo voice)
+pianoChannel = 7       -- the MIDI channel of your piano sound
 
  -- | QUICK START
 
@@ -41,6 +41,7 @@ do
   putStrLn "LAUNCH ¬¬"
   print s
   mapM_ id [launch, setbpm tempo
+    ,display "" k
     ,grnd f k $ d 0.9
     ]
 
@@ -68,6 +69,7 @@ do
   putStrLn "LAUNCH ¬¬"
   print s
   mapM_ id [launch, setbpm tempo
+    ,display "" k
     ,grnd f k $ d 0.9
     ]
 
@@ -88,6 +90,7 @@ do
   putStrLn "LAUNCH ¬¬"
   print s
   mapM_ id [launch, setbpm tempo
+    ,display "" k
     ,grnd f k $ d 0.9
     ]
 

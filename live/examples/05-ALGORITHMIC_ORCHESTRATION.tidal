@@ -1,0 +1,131 @@
+putStrLn ""
+
+tempo = 76             -- Andante: one cycle a beat, four a bar
+
+ -- | ALGORITHMIC ORCHESTRATION
+ --
+ -- Schubert, Symphony in C major D.944 (the Great), the opening: one tune,
+ -- on two horns alone, then on the winds over plucked strings (the inner
+ -- parts left out). First as a score, then the same lines handed to a form,
+ -- each family in its own band of kinetics, and last over a generated
+ -- progression.
+ --
+ -- Listening on: oboe 2, clarinet 3, bassoon 4, horn 5, trombone 6, and the strings on 16,
+ -- with pizzicato on 12 and legato bowing on 15.
+
+key = inKey C "major"
+
+ -- THE MATERIAL: degrees of the key, 0 is C
+tune, under, ground :: Pattern Int
+tune   = "[[0@2 1 2] [-2@3 -1 0@4] [3@3 1 2@4] [4@2 1 2] [-2@3 -1 0@4] [1@3 2 0@4] [1@3 2] 0]/32"         -- eight bars
+under  = "[[2@2 3 4] [0@2 3@2 2@3 1] [3@3 1 2@4] [4@2 1 2] [0@2 3@2 2@3 0] [3 4 2@2] [1@3 2] 0]/32"       -- the first bassoon
+ground = "[[0 ~ ~ 0] [3 1 -2 ~] [1 4 0 ~] [2 3 4 [~ 2]] [3 1 -2 ~] [-1 -3 0 5] [3 ~ 4 ~] [0 ~ ~ 2]]/32"   -- the plucked bass
+
+ -- THE SCORE: bars 1-16
+great k = score
+   -- The two horns alone.
+  [bars 1 8 $ horn' M 1 "p" k tune
+   -- The winds have it, the strings plucked under them.
+  ,bars 9 16 $ stack [silence
+     ,oboe'       M 2    "p" k tune
+     ,clarinet'   M 2    "p" k tune
+     ,bassoon'    M 1    "p" k under
+     ,cello'      M 0    "p" k ground # pizz
+     ,contrabass' M (-1) "p" k ground # pizz
+     ]
+  ]
+
+ -- A SECTION TO EACH FAMILY: its instruments' lines of the score
+wind = section great "wind"
+brss = section great "brss"
+strg = section great "strg"
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 key] (rep key 1)
+  putStrLn "LAUNCH ¬¬"
+  runSync tempo     -- runSyncLoop 9 16 tempo
+  mapM_ id [launch, setbpm tempo
+    ,display "" k               -- the bar and its key, in the monitor window
+    ,follow                     -- the editor keeps to the block in play
+    ,preroll 4 $ d 0.5
+    ,wind f k $ d 0.9
+    ,brss f k $ d 0.9
+    ,strg f k $ d 0.9
+    ]
+
+ -- THE SAME LINES, PLAYED: each family in its band of the kinetics.
+ -- These three take the place of the sections above; run those again to have the score back.
+brss f k d = p "brss" $ f $ stack [silence
+  ,slate (0, 0.35) k [silence
+    ,horn'       M 1    "p"  k tune                -- the horns alone, at the bottom
+    ]
+  ,slate (0.7, 1) k [silence
+    ,trombone'   M 1    "ff" k tune                -- the trombones, at the top
+    ,basstrom'   M 0    "ff" k tune
+    ]
+  ] |* vel d
+wind f k d = p "wind" $ f $ stack [silence
+  ,slate (0.35, 1) k [silence
+    ,oboe'       M 2    "p"  k tune                -- the winds, from the middle up
+    ,clarinet'   M 2    "p"  k tune
+    ,bassoon'    M 1    "p"  k under
+    ]
+  ] |* vel d
+strg f k d = p "strg" $ f $ stack [silence
+  ,slate (0.35, 0.7) k [silence
+    ,cello'      M 0    "p"  k ground # pizz       -- plucked under the winds
+    ,contrabass' M (-1) "p"  k ground # pizz
+    ]
+  ,slate (0.7, 1) k [silence
+    ,violin1'    M 1    "ff" k tune                -- bowed, with the trombones
+    ,viola'      M 1    "ff" k tune # legg
+    ,cello'      M 0    "ff" k tune # legg
+    ]
+  ] |* vel d
+
+ -- A PROGRESSION TO PUT UNDER THEM
+ctx = invSkip 1 -- no consecutive inversions
+  $ hcKey "0#"  -- C major / A minor
+  $ hContext
+
+s <- lead "C maj" >>= -- start on C major
+  \start
+  -> seek "*"   -- use combined graph of all composers
+  $ cue start
+  $ tonal ctx
+  $ len 8       -- a bar of harmony to each bar of the tune
+  $ entropy 0.3
+  $ gen
+
+ -- FORM / KINETICS: eight bars to a band; a primed node holds its level until the next
+form h = --   ki    dyn
+  [ rh'  1   0.2   0.6   h   -- the horns
+  , rh'  9   0.5   0.7   h   -- the winds over the plucked bass
+  , rh' 17   0.9   1.0   h   -- the winds, with the trombones and the bowed strings
+  , rh  25   0.2   0.6   h   -- and round again
+  ]
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo (form key) (rep key 1)       -- Schubert's harmony: the one key
+    -- k = iK tempo (form s) (rep s 1)        -- the generated eight: each bar's degrees are read from that bar's scale,
+                                              -- so the tune bends with the harmony
+  putStrLn "LAUNCH ¬¬"
+  print s                                     -- the generated eight, for the second k
+  runSync tempo
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5
+    ,wind f k $ d 0.9
+    ,brss f k $ d 0.9
+    ,strg f k $ d 0.9
+    ]
+
+stopSync >> hush

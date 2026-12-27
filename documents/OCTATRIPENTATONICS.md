@@ -20,8 +20,8 @@ union     = [1, 2, 4, 6, 7, 9, 10, 11]
 omission  = [0, 3, 5, 8]
 ```
 
-E-minor-base chroma applies throughout — the numbers above are PC indices
-relative to E as 0.
+E-minor-base chroma applies throughout — the numbers above are absolute
+pitch classes with C as 0 (stratum II, [1, 2, 4, 6, 9], is C# D E F# A).
 
 ### Pentatonic families
 
@@ -127,16 +127,17 @@ parseTristrataList, parseRelStrata, parseAbsStrata  -- string surface
 
 ### `ProgressionContext` (`Harmonic.Rules.Types.ProgressionContext`)
 
-Three bar-aligned layers plus per-bar provenance:
+Three bar-aligned layers, per-bar provenance and a family stamp:
 
 ```haskell
-data Layer = T | S | M        -- Triad, Strata, Mode (M, not D — avoids NoteName.D clash)
+data Layer = T | S | M | TS | TM | SM | TSM | PT   -- Triad, Strata, Mode (M, not D — avoids NoteName.D clash); pair/triple unions; PT = tones all three share
 
 data ProgressionContext = ProgressionContext
   { triadLayer   :: Progression
   , strataLayer  :: Progression
   , modeLayer    :: Progression
   , pcProvenance :: Maybe (Seq (Tristrata, StrataLabel))
+  , pcFamily     :: Family
   }
 ```
 
@@ -147,11 +148,11 @@ from given the previous bar's assignment and the `hcTristrata` allow-list:
 
 | Helper | Role |
 |--------|------|
-| `adjacentInTristrata` | In-tristrata circular neighbourhood `{p-1, p, p+1}` |
+| `adjacentInTristrata` | In-tristrata circular neighbourhood `{p-1, p, p+1}`: in a three-strata cycle, every member |
 | `allowedNext`         | Candidate pool for the next bar |
 | `initialPlacement`    | Bar-0 seed: starting strata + lowest-dissonance tristrata |
-| `modeFor`             | Bar's diatonic mode (pair-union classification) |
-| `selectNext`          | Tie-break: strata-continuity → tristrata-continuity → dissonance |
+| `modeForTriad`        | Bar's mode: pair-union classification pinned to the triad's root |
+| `selectNextSeeded`    | Seeded pick: a different stratum first (same tristrata preferred), the current one only when nothing else is allowed |
 
 ### `genP` paradigm (`Harmonic.Framework.Builder`) — filter over R→E→T
 
@@ -162,7 +163,7 @@ each bar's R (see `ARCHITECTURE.md` §2 on pipeline-order deviations). Each
 bar:
 
 1. The strata walk picks `(s_i, t_i)` via `Strata.initialPlacement` +
-   `Strata.allowedNext`/`Strata.selectNext`, optionally narrowed by
+   `Strata.allowedNext`/`Strata.selectNextSeeded`, optionally narrowed by
    `relStrata` / `absStrata`.
 2. The `HarmonicContext`'s `_hcOvertones` is narrowed to the 5-PC
    `strataChroma s_i` (prime-notation string). `parseContextOnce` rebuilds
@@ -181,6 +182,13 @@ bar:
 `genP` is seeded by a `StrataLabel`, not a `Tristrata` — the active
 tristrata is free to move between any of the twelve corpus tristratas
 that contain the current strata.
+
+Uncued, `genP` draws a root-position starting triad from inside the seeding
+stratum, so `genI` to `genXI` need no `cue`. A given cue is never swapped
+for another: one that escapes the stratum (or holds other than three tones)
+prints `⚠ invalid starting state` with the pitch classes outside the
+stratum and the triads the stratum admits, and returns an empty
+progression.
 
 ```haskell
 genP     :: StrataLabel -> GenConfig
@@ -216,36 +224,39 @@ Live-coding recipes (offline examples — use `"none"` to skip Neo4j):
 
 ```haskell
 -- Single-strata entrypoint: 6 bars seeded from VI.
-pc <- seek "none" $ cue start $ len 6 $ genVI
+pc <- seek "none" $ len 6 $ genVI
 
 -- Lock to a tristrata.
 let ctx = hcTristrata "5" hContext
-pc <- seek "none" $ cue start $ tonal ctx $ len 6 $ genVI
+pc <- seek "none" $ tonal ctx $ len 6 $ genVI
 
 -- Per-bar relative strata (auto-sets length to 6).
-pc <- seek "none" $ cue start $ relStrata "1 1 2 2 3 3" $ genVI
+pc <- seek "none" $ relStrata "1 1 2 2 3 3" $ genVI
 
 -- Per-bar absolute strata (auto-sets length to 3).
-pc <- seek "none" $ cue start $ absStrata "I V X" $ genI
+pc <- seek "none" $ absStrata "I V X" $ genI
 ```
 
 ### Live-coding helpers (`Harmonic.Interface.Tidal.OctatripentatonicT`)
 
 ```haskell
 renderTristrataReport :: ProgressionContext -> Maybe String
-genPReport            :: IO ProgressionContext -> IO ()
+genPReport            :: ProgressionContext -> IO ()
 ```
 
-`genPReport` executes a `genP`-style action and prints both the per-bar
+`genPReport` takes a bound `genP` result and prints both the per-bar
 `(tristrata, strata)` provenance and the triad-layer `Show` output.
 
 ### Progression-transformation rules
 
 | Class | Combinators | Behaviour |
 |-------|-------------|-----------|
-| 1 (pointwise)   | `rotate`, `excerpt`, `insert`, `clone`, `extract`, `switch`, `transposeP`, `expandP`, `fromChords`, `fuse`/`fuse2`, `interleave` | Apply to all layers via `liftPC`; provenance dropped (see `ProgressionContext.hs` for Class-1-specific permutation upgrades) |
+| 1 (pointwise)   | `rotate`, `excerpt`, `insert`, `clone`, `extract`, `switch`, `transposeP`, `expandP`, `reverse`, `fromChords`, `fuse`/`fuse2`, `interleave` | Apply to all layers via `liftPC`; provenance dropped (see `ProgressionContext.hs` for Class-1-specific permutation upgrades) |
 | 2 (layer-tagged) | `grid`, `flow`, `lite`, `literal`, `root`, `fund`, `subKick` | Take a `Layer` argument; voicing extracts from `layer l pc` |
 | 3 (anchored)     | `progOverlap*`, `spliceProgression`, `fixMovementAt`, `lineHarmony` | Triad-anchored; reclassify strata/mode from `pcProvenance`, fall back to pointwise lift when the invariant breaks |
+
+In a session `reverse` is written `Harmonic.Interface.Tidal.Arranger.reverse`,
+because the Prelude's `reverse` is also in scope.
 
 ## Cross-references
 
@@ -325,8 +336,9 @@ are musically valid under their respective contexts.
 
 1. Pick the partner strata for bar `i`: the most recent strata in the
    bar history with `s ≠ s_curr`; if none (run started here, or every
-   prior bar shared the strata), use the bar-0 positional partner
-   inside the active tristrata.
+   prior bar shared the strata), the first later bar whose strata
+   differs; failing that (a single-strata run), the positional partner
+   inside the bar's tristrata.
 2. Union the current strata's chroma with the partner's chroma → 7-PC
    diatonic set (guaranteed by the framework when both strata sit in
    the same tristrata, which the walk ensures).
@@ -350,7 +362,7 @@ absolute PC of the candidate triad — including the bass. An inverted
 chord can no longer escape the strata via its bass note. Legacy `gen`
 behaviour (where the bass is exempted from the overtone check to
 allow `hcRoots "fall<…>"` chromatic passing tones) is unchanged; the
-flag only fires inside `runStrataGen`.
+flag only fires inside `runStrataGen` and `runStrataGenFrom`.
 
 Deferred follow-ups:
 

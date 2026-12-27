@@ -4,8 +4,8 @@
 --
 -- A top-to-bottom exploration of the new jazz corpus layer:
 -- chord-symbol parser → curated tone sets → the jazz namer →
--- beatwise cadence extraction → the :Change graph on the
--- scratch container. Execute each line as you scroll.
+-- beatwise cadence extraction → the :Change graph in the
+-- core database. Execute each line as you scroll.
 --
 -- STATUS (2026-08-25): FULL FEATURE. The :Change graph lives in
 -- the core database alongside :Cadence (one DB, two labels), and
@@ -20,7 +20,8 @@
 -- To re-ingest the jazz graph from the corpus (label-scoped,
 -- classical data untouched):    stack run -- jazz
 --
--- The corpus itself: ~/musicdata/Jazz-Chord-Progressions-Corpus
+-- The corpus itself: ~/musicdata/Jazz-Chord-Progressions-Corpus,
+-- or the path in HA_JAZZ_CORPUS
 -- (Bunks/Weyde/Dixon/Di Giorgi, ISMIR 2023, CC BY 4.0).
 
 -- ── 0. IMPORTS ──
@@ -196,7 +197,7 @@ runDb conn (runQuery "MATCH (:Change)-[r:NEXT]->(:Change) RETURN count(r) AS edg
 runDb conn (runQuery "MATCH (a:Change)-[r:NEXT]->(b:Change) WHERE a.show <> b.show RETURN a.show, b.show, r.confidence ORDER BY r.confidence DESC LIMIT 8")
 
 -- Out of any node, the walk's future candidates (this is what
--- gen-side genJ will rank and sample):
+-- genJ ranks and samples):
 runDb conn (runQuery "MATCH (c:Change {show: '( pedal -> m7 )'})-[r:NEXT]->(n:Change) RETURN n.show, r.confidence ORDER BY r.confidence DESC LIMIT 12")
 
 -- Per-composer weights ride every edge (sparse JSON, summed

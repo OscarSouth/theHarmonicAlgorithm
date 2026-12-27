@@ -44,11 +44,12 @@ DEFAULT_TARGETS = [
     "live/examples/02-COMPOSER_BLENDING.tidal",
     "live/examples/03-FORM_AND_KINETICS.tidal",
     "live/examples/04-SCORE.tidal",
+    "live/examples/05-ALGORITHMIC_ORCHESTRATION.tidal",
 ]
 
 # A binding at column 0 followed by `=` is a declaration group; anything else
 # that is not a bind or a GHCi command is an expression we can name and drop.
-DECL = re.compile(r"^[a-z_][\w'.]*[^=\n]*=(?!=)", re.M)
+DECL = re.compile(r"^(?:\[[\w', ]+\]|\([\w', ]+\)|[a-z_][\w'.]*)[^=\n]*=(?!=)", re.M)   # a name, or a list or tuple of names (`[wind, strg] = …`, `(kickseq, hhseq) = …`)
 # `s <- seek "*" $ gen` becomes a lazy `let`, so the name carries its real type
 # into later blocks without the generation ever running.
 BIND = re.compile(r"^([a-z_][\w']*)\s*<-\s*(.*)$")

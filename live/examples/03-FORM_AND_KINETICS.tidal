@@ -1,7 +1,7 @@
 putStrLn ""
 
 tempo = 90
-pianoChannel = 7       -- the MIDI channel the piano plays on: 7 reaches the MPC's grnd track (and the JV's continuo voice)
+pianoChannel = 7       -- the MIDI channel of your piano sound
 
  -- | FORM AND KINETICS
 
@@ -39,15 +39,15 @@ s <- lead "C maj" >>= -- start on C major
   -> seek "*"   -- use combined graph of all composers
   $ cue start
   $ tonal ctx
-  $ len 4       -- generate an 8 bar progression
+  $ len 4       -- generate a 4 bar progression
   $ entropy 0.4 -- entropy set to moderate
   $ gen
 
  -- FORM / KINETICS
 form = --    ki    dyn
   [ rh   1   0.2   0.3   s   -- arpeggio alone, quiet
-  , rh   5   0.5   0.6   s   -- ramps towards the bass entering
-  , rh'  9   1.0   1.0   s   -- snap to full, the melody enters
+  , rh   5   0.5   0.6   s   -- the bass is in; ramps towards the melody
+  , rh'  9   1.0   1.0   s   -- held at full: the melody is in
   , rh  17   0.3   0.4   s   -- ramp back down
   , rh  21   0.0   0.0   s   -- out
   ]
@@ -60,7 +60,8 @@ do
     k = iK tempo form (rep s 1)
   putStrLn "LAUNCH ¬¬"
   print s
-  mapM_ id [launch, setbpm tempo, display "" k    -- the 12 Step counter; the bar, its harmony and the next bar's, the sounding sections: on the tidal-monitor
+  mapM_ id [launch, setbpm tempo
+    ,display "" k                -- the bar, the form's levels and the harmony, as it plays
     ,grnd f k $ d 0.9
     ]
 

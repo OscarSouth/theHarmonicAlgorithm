@@ -1,7 +1,10 @@
 # app
 
 `Main.hs` is the run-once ingestion executable (`stack run`): it rebuilds the
-`(:Cadence)-[:NEXT]->(:Cadence)` graph from the YCACL artefact.
+`(:Cadence)-[:NEXT]->(:Cadence)` graph from the YCACL artefact. `stack run -- jazz`
+instead rebuilds the `(:Change)-[:NEXT]->(:Change)` graph from the Bunks jazz corpus
+(`HA_JAZZ_CORPUS`, default `~/musicdata/Jazz-Chord-Progressions-Corpus`), truncating and
+writing only `Change` nodes and reporting every refused song.
 
 1. Loads `data/artefacts/ycacl_sequences.csv` via `Harmonic.Rules.Import.CSV`,
    producing composers → pieces → `ChordSlice`s (pitch classes 0-11, exporter

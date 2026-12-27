@@ -367,15 +367,15 @@ Three of them had already drifted before we started, and one of those blocked th
 
 | File | What it does | How it failed / would fail | Status |
 |---|---|---|---|
-| `Platform.userExtensionDir/SafeMIDIOut.sc` | note-off refcounting + the LED coordinator's `onNoteOn`/`onNoteOff`/`onControl` hooks | **Boot-blocking.** Exists in the repo only as a commented block inside `superdirt_startup.scd`. The Mac's real file had moved ahead of it; installing from the comment aborted the boot before `sc_ready`, so `livecode` waited forever | ⚠ **still unversioned** — see recommendation below |
+| `Platform.userExtensionDir/SafeMIDIOut.sc` | note-off refcounting + the LED coordinator's `onNoteOn`/`onNoteOff`/`onControl` hooks | **Boot-blocking.** Exists in the repo only as a commented block inside `superdirt_startup.scd`. The Mac's real file had moved ahead of it; installing from the comment aborted the boot before `sc_ready`, so `livecode` waited forever | ✅ tracked at `live/system/SafeMIDIOut.sc`; both installers symlink it (step 5) |
 | tidalcycles `lib/console-view.js` patch | POSTs each console line to the tidal-monitor | **Silently wiped by every `ppm install`.** The bridge just stops receiving; no error, because the fetch swallows its own failures by design | ✅ `scripts/pulsar-apply-patches` (idempotent, ESM-aware syntax check) |
-| tidalcycles `lib/event-highlighter.js` patch | numbers rewritten literals from 1, skips highlight ids it has no entry for, white outline | **Silently wiped by every `ppm install`.** Without it, an event from a literal Tidal parsed itself (row 1: runSync's clock, `preroll`) arriving before the session's first evaluated literal throws inside the animation loop, and nothing highlights until Pulsar restarts | ✅ `scripts/pulsar-apply-patches` (anchor-checked, fails loudly if the package changes shape) |
+| tidalcycles `lib/event-highlighter.js` patch | numbers rewritten literals from 1, skips highlight ids it has no entry for, white underline | **Silently wiped by every `ppm install`.** Without it, an event from a literal Tidal parsed itself (row 1: runSync's clock, `preroll`) arriving before the session's first evaluated literal throws inside the animation loop, and nothing highlights until Pulsar restarts | ✅ `scripts/pulsar-apply-patches` (anchor-checked, fails loudly if the package changes shape) |
 | atom-hydra `lib/main.js` patch | constructs Hydra with audio analysis off and a 60 fps default cap; declares `range` in `evalCode` | **Silently wiped by every `ppm install`.** Without it Hydra opens an audio capture and runs an FFT every frame, renders at the display refresh (120 Hz on the external), and whole-file eval (ctrl-alt-enter) throws `range is not defined` | ✅ `scripts/pulsar-apply-patches` (anchor-checked, fails loudly if the package changes shape) |
 | the console listener | receives that console stream | was `scripts/tidal-monitor/listener.py`: untracked, machine-local, bound to `0.0.0.0` (console output readable by anything on a venue network), and duplicated in three places that had already diverged | ✅ `scripts/tidal-monitor/`, bound to `127.0.0.1`; the `$HOME` copy is deleted and the launcher has **no fallback** — one source of truth |
 | `~/qlink-bridge.scd` | Q-Link encoder bridge | `$HOME` copy was 2025-08-04, repo copy 2026-08-31, **and they differed**. The Linux `start_qlinks` pushed the stale one | ✅ `start_qlinks` now delegates to `live/bin/livecode --attach`, which uses the repo file |
 | `~/.pulsar/snippets.cson` | snippet library | the doc already records a two-week silent drift here | ✅ symlinked to `live/snippets.cson` |
-| `~/.pulsar/config.cson` | editor settings | repo's `live/pulsar/config.cson` is a reference copy and is **already stale** — it names `/Users/oscarsouth/.stack/global-project` | ⚠ reference only, by design; keep it current |
-| `~/.pulsar/keymap.cson` | eval bindings | repo's copy binds `cmd-*`, which does not bind on Linux at all | ⚠ needs a Linux column (see §6) |
+| `~/.pulsar/config.cson` | editor settings | repo's `live/system/pulsar/config.cson` is a reference copy; it names `<repo>/live/system/bin/ghci` | ⚠ reference only, by design; keep it current |
+| `~/.pulsar/keymap.cson` | eval bindings | repo's copy binds `cmd-*`, which does not bind on Linux at all | ✅ has a `.platform-linux` block (see §6) |
 | `~/.pulsar/styles.less`, `init.js` | editor appearance/behaviour | not in the repo; a machine rebuild loses them | ⚠ unversioned |
 | shell functions (`liveCode`, `start_qlinks`) in `.bashrc` / `.zshrc` | launchers | duplicated per machine and already divergent between them | ✅ both now delegate to `live/bin/livecode` |
 | root `CLAUDE.md` | imports `.github/CLAUDE.md` | **gitignored, so a fresh clone does not have it** and none of the repo's agent guidance loads. The clone looks complete | ✅ documented in setup below |
@@ -407,7 +407,7 @@ A symlink cannot drift. A copy already did.
 
 ## 19. Fresh-machine setup process
 
-> **Now automated on Linux** by `scripts/install-linux.sh` — idempotent, `--check` reports
+> **Now automated** by `scripts/install-linux.sh` and `scripts/install-macos.sh` — idempotent, `--check` reports
 > what is outstanding without writing anything. The ordered steps below are what it does
 > and why; they are the specification for an equivalent script on another platform.
 
@@ -426,7 +426,7 @@ echo '@.github/CLAUDE.md' > CLAUDE.md
 ghcup upgrade                      # an old ghcup cannot install 9.10.3 cleanly
 ghcup install ghc 9.10.3 && ghcup set ghc 9.10.3
 ghcup install stack && ghcup install hls
-stack build && stack test          # expect 1130 examples, 0 failures
+stack build && stack test          # expect 0 failures
 
 # 4. Graph (optional; `seek "none"` works without it)
 docker compose up -d neo4j
@@ -439,9 +439,10 @@ docker compose up -d neo4j
 #    Without SafeMIDIOut the startup file aborts before writing sc_ready
 #    and the launcher hangs with no error.
 
-# 6. ⚠ Fix the two machine-specific values in live/superdirt_startup.scd
-#      s.options.sampleRate   -> must match the JACK/CoreAudio graph
-#      the MIDI priority list -> add this machine's interfaces
+# 6. ⚠ Check the machine-specific lists in live/superdirt_startup.scd
+#      the sample rate is set per platform (48000 on Linux, the device's own on macOS)
+#      macOS: the audio-device list (wanted) and the MIDI list (~midiPriorities)
+#      Linux: MIDI binds Midi Through, routed onward with aconnect (§27)
 #    (the led-coordinator path is now self-locating; no longer needed)
 
 # 7. Pulsar + the tidalcycles package (4.1.3+ for event highlighting)
@@ -449,7 +450,7 @@ pulsar -p install tidalcycles
 ln -sf "$PWD/live/system/pulsar/snippets.cson" ~/.pulsar/snippets.cson  # ⚠ symlink, never copy
 #    Settings: interpreter=default, ghciPath=<repo>/live/system/bin/ghci,
 #    bootTidalPath empty, showErrorNotifications off, superDirt autostart on
-#    Keymap: macOS cmd-* do NOT bind on Linux — use alt-enter / alt-shift-enter
+#    Keymap: live/system/pulsar/keymap.cson has a .platform-linux block (cmd-* does not bind on Linux)
 
 # 8. ⚠ Re-apply local plugin patches (ppm wipes them on every upgrade)
 ./scripts/pulsar-apply-patches
@@ -467,7 +468,7 @@ live/system/bin/livecode
 **Verify the boot, don't assume it.** A wrong-folder boot looks healthy: SuperCollider
 starts, Tidal answers, `d1 $ s "bd"` works, and none of this project's definitions exist.
 The console must say `* custom path configured`, `* found in the current directory`,
-**no `Compiling` lines**, and `Ok, 51 modules added` (the doc still says 47 — stale).
+**no `Compiling` lines**, and the `Ok, N modules added` line that installer step 10 printed.
 
 ---
 
@@ -803,7 +804,7 @@ A second real run reported every step already done.
 Not reached by this run:
 - The fallback to the tools inside the `.app` bundles. The `pulsar` cask links `pulsar.sh` onto `PATH`, so it was never needed.
 
-`live/system/bin/livecode` now defaults `--no-monitor` on Darwin. `start_monitor` finds no terminal and no `ss(8)` there, and the old Mac had a zsh wrapper passing the flag. The command on both Macs is plain `livecode`, through the step 9 symlink, with no shell wrapper. `livecode jv` / `livecode nano` write `live/local/rig.hs` before anything boots, which
+`live/system/bin/livecode` now defaults `--no-monitor` on Darwin. `start_monitor` finds no terminal and no `ss(8)` there, and the old Mac had a zsh wrapper passing the flag. The command on both Macs is plain `livecode`, through the step 9 symlink, with no shell wrapper. `livecode jv` / `livecode nano` / `livecode symphonic` write `live/local/rig.hs` before anything boots, which
 `BootTidal.hs` reads for the instrument channel maps. That is for a machine that moves between the
 home JV-1010 and the studio NanoSynth. Plain `livecode` keeps the last one set.
 

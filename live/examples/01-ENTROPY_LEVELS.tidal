@@ -1,7 +1,7 @@
 putStrLn ""
 
 tempo = 90
-pianoChannel = 7       -- the MIDI channel the piano plays on: 7 reaches the MPC's grnd track (and the JV's continuo voice)
+pianoChannel = 7       -- the MIDI channel of your piano sound
 
  -- | ENTROPY LEVELS
 
@@ -20,7 +20,7 @@ grnd f k d = p "piano" $ do
         ,"[0]/4"                                          -- bass tone
       ]# o |* vel 0.6 |- oct 1
        -- --
-      ,ped "[0]/4" # o                                -- no sustain
+      ,ped "[0]/4" # o                                    -- no sustain
        -- --
     ]# legato 0.99 |* vel d
 
@@ -47,6 +47,7 @@ do
   putStrLn "LAUNCH ¬¬"
   print s
   mapM_ id [launch, setbpm tempo
+    ,display "" k
     ,grnd f k $ d 0.9
     ]
 

@@ -8,11 +8,12 @@
 >
 > None of it runs any more — V3 is a complete rebuild, and the CLI is
 > gone. The ideas underneath it are all still here though, which is the
-> interesting part: the filters became [`HarmonicContext`](../USER_GUIDE.md#4-shape-the-generation-harmoniccontext),
+> interesting part: the filters became [`HarmonicContext`](../USER_GUIDE.md#4-narrowing-the-harmonic-space),
 > the ranked choice list became the candidate pool you can still see in
 > `gen'` diagnostics, and the Markov model trained on Bach chorales grew
-> into the 80-composer graph. Where the old app asked you to pick from a
-> list, V3 samples that same ranked space with an entropy dial.
+> into a graph of 488 classical composers, with a jazz corpus beside it.
+> Where the old app asked you to pick from a list, V3 samples that same
+> ranked space with an entropy dial.
 
 ___
 

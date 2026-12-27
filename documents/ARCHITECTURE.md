@@ -114,6 +114,16 @@ arrow is an invariant:
    then scored by a second, differently-weighted evaluation
    (`Evaluation/Scoring/Progression.hs` — the only place voice-leading
    cost enters evaluation) and the best is kept: (R→E→T)ⁿ → E.
+   For the single-progression families that evaluation weights cadence
+   favourability at 0.5 and root motion and voice leading at 0.25 each;
+   mode validity carries no weight and acts only as a gate. Offline
+   (`seek "none"`) the cadence term drops out and the other two take 0.5
+   each, and `genJ` reads cadence favourability from the `:Change` graph.
+   An attempt is viable when it passes the gate and its total clears
+   `viability` (0.5 unless set); the loop stops at N viable attempts or
+   after K, and keeps the best total, viable or not. A K of 1 bypasses
+   the loop, and the scoreboard prints only at `''` verbosity with K
+   above 1.
 
 None of these breaks the framework — they are what "T consults R and E"
 looks like in a real system. What the separation guarantees is not a
@@ -142,8 +152,8 @@ the overtone check (`Core.hs`, `matchesContextWithTarget`) to allow
 chromatic passing bass notes — a designed crack in R, kept small on
 purpose.
 
-The channel stays open but is no longer silent: when a Fresh or grid
-generation's starting state escapes the active context, a one-line
+The channel stays open but is no longer silent: when a Fresh, grid,
+genE, genJ or genP generation's starting state escapes the active context, a one-line
 non-fatal notice is printed at emission time
 (`printCueEscapeNotice`, `Builder.hs`) — `⚠ cue escapes R: contains F#
 A# C# outside the key/overtone set` — once per invocation, including
@@ -152,6 +162,15 @@ aberration visible at the moment it happens. Relatedly, the diagnostic
 trace's *Candidates* line lists only chords present in the final
 sampled pool — a chord excluded by R or by an advisory filter at that
 step is never displayed as if it had been available.
+
+The `gen'` and `gen''` traces open with a `Mode:` line:
+`Mode: online (composers: all)` under `"*"`, the parsed composer names
+under a blend, and `Mode: offline (fallback only …)` under `"none"`. The
+verbose trace then prints, for each step, the graph and fallback pool
+sizes, the six best candidates of the pool the choice came from (with
+their graph confidence, or their fallback score and its chord, motion and
+gamma components), the chosen index over the pool size, and the root
+arithmetic of the advance.
 
 | Layer | Modules | Responsibility |
 |---|---|---|
@@ -204,8 +223,9 @@ the corpus and defines the valid space. The ingestion path is
 `stack run`.
 
 **Layer B — Brain** (`Rules/Types/`). Foundational algebra. Types
-enforce invariants: `PitchClass` is a newtype over ℤ₁₂ that cannot hold
-a value ≥ 12, constructed through `mkPitchClass`.
+enforce invariants: `PitchClass` is a newtype over ℤ₁₂ whose `mkPitchClass`,
+literals and arithmetic all reduce mod 12 (the raw `P` constructor is exported
+for pattern matching and does not).
 
 **Layer C — Hands** (`Evaluation/`, `Traversal/`, `Framework/`). Scores
 and chooses. Entropy controls exploration: low values exploit the
@@ -213,8 +233,8 @@ top-weighted transitions, high values reach further down the ranking.
 
 **Layer D — Voice** (`Interface/Tidal/`). Turns progressions into
 patterns. Key mechanism: **modulo wrap** — progressions are finite,
-TidalCycles patterns are infinite, so `lookupChord` wraps indices
-(`chords !! (idx mod length)`), letting any pattern run over any
+TidalCycles patterns are infinite, so `degreeLookup` wraps the 1-indexed
+chord selection (`(i - 1) mod n`), letting any pattern run over any
 progression indefinitely.
 
 ---
@@ -287,6 +307,10 @@ src/Harmonic/
     ├── Groove.hs               [subKick, subKick', fund]
     ├── LineHarmony.hs          [walking bass as a Tidal interface]
     ├── Orchestra.hs            [instruments, voices, divisi, sections]
+    ├── Score.hs                [score mode: bar blocks, degree lines, dynamic marks]
+    ├── Ornament.hs             [baroque ornament signs over a degree line]
+    ├── Continuo.hs             [continuo realisation from the selected chords]
+    ├── Info.hs                 [performer's panel and editor cues]
     ├── OctatripentatonicT.hs   [strata provenance reporting helpers]
     ├── PolytonalT.hs           [polytonal layer-view reporting (genEReport)]
     ├── ChordscaleT.hs          [chordscale key/mode/pentatonic report]
@@ -297,8 +321,21 @@ src/Harmonic/
     ├── Devices/S1.hs           [Roland AIRA S-1 CC map]
     ├── Devices/P6.hs           [Roland AIRA P-6 CC and pad map]
     ├── Devices/JV1010.hs       [JV-1010 drum map, continuo bank addressing]
+    ├── Devices/NanoSynth.hs    [NanoSynth rig, GM kit, continuo addressing]
+    ├── Devices/Symphonic.hs    [sampled-orchestra rig, one voice per track]
+    ├── Devices/MPCStudio.hs    [MPC Studio pads as a harmony-following pitch matrix]
+    ├── Devices/RC10R.hs        [Boss RC-10R looper structural controls]
     └── Utils.hs                [pattern/time utilities]
 ```
+
+`Utils` holds the pattern helpers a launcher reaches for: `swing8` and
+`swing16` (swing by proportion, 0.5 straight), `humanise` (velocity
+jitter, added with `|+`), `oct`, `pullBy` and `pushBy`, `binaryrange lo hi`
+(a boolean gate whose density wanders between two step counts), `over` or
+`-->` (a list stepped through by a 0 to 1 control), and the note-length
+constants `hemidemisemiquaver` to `minim` (1/64 to 1/2 of a cycle).
+`voiceRange (lo, hi)` in `Bridge` drops the degrees of a pattern that fall
+outside the range; it does not fold them in.
 
 One subsystem has its own document and is only sketched here:
 
@@ -319,13 +356,15 @@ passes:
    bias, a half-weight loop-closure pull on the final bar, and a
    root–fifth alternation option inside runs of repeated chords. Bar 0
    anchors at the register centre.
-2. **Beat 3s** — the chord tone minimising smoothness plus a consonance
+2. **Beat 3s** — the chord tone (or, at a surcharge, a key-area palette
+   tone) minimising smoothness plus a consonance
    table (P5 ≺ root ≺ 3rds ≺ 7ths ≺ colour tones), so strong beats stay
    grounded anchors.
-3. **Beats 2/4** — weighted connectors from the key-area palette
-   ('Analysis.KeyArea.barPalettes' — per-bar mode sets from the same
-   whole-progression analysis that derives the chordscale S/M layers; plus
-   chromatic neighbours of the target): sandwich motion preferred,
+3. **Beats 2/4** — weighted connectors from the local scale (the chord
+   tones of the previous, current and next bars, plus chromatic neighbours
+   of the target; the key-area palette, 'Analysis.KeyArea.barPalettes',
+   per-bar mode sets from the same whole-progression analysis that derives
+   the chordscale S/M layers, enters only as the minor-thirds bonus set): sandwich motion preferred,
    leading tones and root/P5 approaches rewarded on beat 4, copy and
    repeat gates. Progression-level consonance (`progConsonance`) scales
    strictness; derived entropy (`progressionEntropy`) drives the repeat
@@ -371,6 +410,17 @@ stored order). The register is a 21-semitone window (MIDI 28–48); its
 absolute octave at the speaker depends on the synth patch via
 `tidalNoteOffset`.
 
+The pattern list is a kinetics ladder: N patterns divide the kinetics
+range into N equal windows and only the pattern whose window holds the
+current value plays (`kinPick`), so a leading `"~"` silences the low half
+of a two-pattern list. The dynamics argument is applied once inside
+`lineHarmony`, and a launcher must not multiply by it again. The dynamics
+also shape the line: per-bar levels, centred on the walked period's mean,
+bias beat 1 upward on quieter bars and downward on louder ones, and a bar
+that falls 0.25 or more below the one before resets beat 1 to its lowest
+register. Only dynamics known at evaluation time count (the argument and
+the form's node dynamics); live control signals leave the walk neutral.
+
 ---
 
 ## 5. Core Concepts
@@ -415,6 +465,34 @@ The relative cadence carries the learned structure; the absolute root
 and spelling carry what the listener actually hears and what the
 diagnostics print.
 
+When no `cue` is given, the first state is drawn to fit the request.
+`gen` and `genE` draw a root-position triad inside the tonal context that
+holds any required pedal tone, so an uncued walk under `hcKey "3b"` opens
+in three flats; with every filter wild the random default cue stands.
+`genP` draws from inside its seeding stratum, and `genJ` from the jazz
+graph's departure nodes, weighted by their outgoing confidence, preferring
+nodes inside the context and never a slash structure. Under `attempt` the
+cue is drawn once, so every attempt starts from the same chord.
+
+A progression can also be built by hand: `fromCadenceStates
+[initCadenceState 0 "C" [0,4,7], initCadenceState 5 "F" [0,4,7]]` gives
+each state its approach movement in semitones, its root and its
+intervals. `initCadenceState` reduces anything larger than a triad to a
+triad; `mkCadenceStatePCs` keeps every tone. `lead` reads
+`"<root> <quality> (<movement>)"`, every part optional and a missing part
+drawn at random. `lead'` takes note names: the first is the root and
+bass, the rest become intervals of any number, an accidental typed on the
+root sets the spelling, and an optional `(N)` fixes the movement as in
+`lead`.
+
+`genFrom s a b` regenerates bars a to b of `s` (counted from 1, wrapping
+past the end) from a cue inferred from the bar before a, which a `cue` in
+the chain overrides. The family of `s` chooses the path (strata, jazz,
+polytonal or triad), the new bars are spliced back, the approach
+movement of the next kept bar is recomputed across the seam, and the
+printed grid is the whole spliced progression. Its standard and verbose forms, `genFrom'` and `genFrom''`,
+add a `regenerated bars` note and number the trace rows by source bar.
+
 ### 5.3 Progressions and the three layers
 
 A `Progression` is a `Seq CadenceState` with a `Monoid` instance. The
@@ -447,12 +525,21 @@ root ([CHORDSCALE.md](CHORDSCALE.md)). Only raw hand-built contexts
 (`fromChords`/`fromProgression` without `chordscale`) still duplicate
 the triad across all three layers.
 
+`save` (`Interface/Tidal/Recall.hs`) prints a context as a
+`name = recall …` chart to paste back: one bar per line, the three
+layers side by side and, for strata contexts, the provenance as a fourth
+column. The format is lossless: each state carries its notes root first,
+its stored chord name (the graph key), its approach movement and, where
+the notes cannot pin it, its spelling. `recall` is pure and lenient, so a
+hand-written bar such as `"C E G"` names itself through the corpus namer,
+and a bar with no movement reads as a pedal.
+
 ### 5.3a The genE family (polytonal generation)
 
 A distinct generator family (`genE`/`genE'`/`genE''`, family-aware
 `genFrom`, `Harmonic.Framework.Builder.PolyGen`, family tag `FPoly`).
 Full theory and the viability study behind the design:
-`documents/POLYTONAL.md` and `archive/analysis/poly_viability.md`.
+`documents/POLYTONAL.md` (the viability study it summarises is in the author's unpublished archive).
 
 The **foundation walk** (T layer) is byte-identical to `gen` — the same
 chain builder, and the only place R constraints (key, roots, rise/fall
@@ -497,8 +584,8 @@ step.
 
 Attempt scoring reads the triad layer for the three single-progression
 families, and `cadenceFavFromMap` projects any >3-note bar through the same
-shadow before keying the corpus map; voice-leading scoring evaluates the
-triad skeleton (uniform 3-note comparisons, by design).
+shadow before keying the corpus map; voice-leading scoring reads each
+triad-layer bar at full cardinality (sorted absolute pitch classes, §7).
 
 genE ranks differently, because it *is* three progressions: each layer is
 scored in its own right and blended (0.5 foundation, 0.25 each partner),
@@ -530,7 +617,7 @@ data HarmonicContext = HarmonicContext
 ctx = invSkip 2 $ consonant $ hcPedal "C?" $ hcKey "0#" $ hcOvertones "E A D G" $ hContext
 ```
 
-Each filter string supports the wildcard `*`, subtraction (`-Bb'`),
+The overtone, key and roots strings support the wildcard `*`, subtraction (`-Bb'`),
 prime notation for exact pitches (`E'`), and — for roots — forced
 stepwise motion (`rise`/`fall`, with `<…>` step lists; whitespace before
 the bracket is tolerated). All three contexts share one parser core, so
@@ -540,6 +627,13 @@ key-filtered overtone set). A token no branch recognises is ignored for
 generation but named in a `⚠` warning printed once per generation — a
 typo never silently reshapes the rule set. Overtone strings expand each
 named fundamental to its playable set (root, fifth, third).
+
+When the overtone string names its strings (`"E A D G"`), the `gen'`
+trace annotates each chord tone with the strings that sound it:
+`B: E2/G3` reads as overtone 2 of the E string or overtone 3 of the G
+string (1 the fundamental, 2 the fifth, 3 the third). `/` separates
+alternative strings, and `+` joins overtone numbers listed under one
+string name.
 
 ---
 
@@ -556,7 +650,7 @@ named fundamental to its playable set (root, fifth, third).
   show:       String,   -- canonical rendering; UNIQUE constraint
   movement:   String,   -- root movement class
   chord:      String,   -- chord rendering
-  dissonance: Float     -- precomputed Hindemith score
+  dissonance: Integer   -- precomputed Hindemith score
 })
 ```
 
@@ -564,12 +658,12 @@ named fundamental to its playable set (root, fifth, third).
 weight map:
 
 ```cypher
-(:Cadence)-[:NEXT { confidence: Float, weights: <composer→weight map> }]->(:Cadence)
+(:Cadence)-[:NEXT { confidence: Float, weights: String }]->(:Cadence)  -- weights: JSON object, composer → weight (sparse); confidence: their sum
 ```
 
 Queries match `(c:Cadence {show: $show})-[r:NEXT]->(n:Cadence)` and
-resolve `r.weights` against the caller's composer blend — `"*"` sums
-across the corpus, a name selects one, `"bach:30 debussy:70"` mixes with
+resolve `r.weights` against the caller's composer blend — `"*"` reads the
+pre-summed `r.confidence` instead, a name selects one, `"bach:30 debussy:70"` mixes with
 those coefficients.
 
 **Corpus**: Yale Classical Archives Corpus, 488 composers. Ingestion
@@ -582,6 +676,26 @@ moment are never mistaken for movement. `Analysis/Markov.hs` normalises
 the counts into per-source transition probabilities before the graph
 write.
 
+### The jazz graph (`:Change`)
+
+The jazz corpus is a second graph in the same database,
+`(:Change)-[:NEXT]->(:Change)`, its edges weighted per credit as
+`:Cadence`'s are per composer. A `:Change` node is an anchor-relative
+tone set at the size the chord symbol gives it, not reduced to a triad,
+named by the jazz namer (`Rules/Import/Jazz.hs`) in a quality namespace
+of its own, which `leadJ` reads and `lead` and `lead'` never see. `genJ`
+has no consonance fallback: the graph alone is the pool, measured at
+about 219 candidates a step with no dead ends.
+
+One seek spec drives both graphs. Jazz names blend the `:Change` weights
+and match keys by substring. A classical name steers a walk over the
+whole jazz graph instead: at each step the current chord's most consonant
+embedded triad asks the classical graph what that composer does next,
+and jazz candidates containing one of the top recommended triads,
+arriving by the same movement, are boosted by `steer` (3.0 unless set).
+`genFrom` on a jazz context regenerates as jazz, and `attempt` takes
+cadence favourability from the `:Change` graph.
+
 ---
 
 ## 7. TidalCycles Integration
@@ -593,14 +707,28 @@ most of it.
 [patterns]` maps patterns of *voicing degrees* across the progression.
 Degrees are indices into whatever chord is sounding, so a pattern
 re-realises itself against changing harmony — which is what makes a
-motif survive reharmonisation. `arrange'` compresses the whole pattern
-into each chord slot instead of letting it flow across them.
+motif survive reharmonisation. Each note takes its pitch from the chord
+selected at its onset and keeps it for its whole length, so a note that
+crosses a change sustains rather than re-pitching. `arrange'` compresses the whole pattern
+into each chord slot instead of letting it flow across them. The modifier
+is any `Progression -> Progression`, applied before voicing:
+`overlapF n` (`progOverlapF`) unites each bar's pitch classes with those
+of the next n bars, `progOverlapB n` with the previous n, and
+`progOverlap n` with both, for legato across changes. They take a
+`Progression`, so they belong in that slot rather than on a generated
+`ProgressionContext`.
 
-**Voicings.** Five strategies (`Arranger.hs`): `flow` (any inversion,
+**Voicings.** Five strategies (`Arranger.hs`; `fund` is in `Groove.hs`): `flow` (any inversion,
 smoothest motion, solved by cyclic dynamic programming over the
 progression *including* the wrap back to the first chord), `grid` (root
 locked in the bass, smooth above), `lite` (raw intervals), `root`, and
 `fund` (harmonic fundamental, for sub and kick).
+
+`flow` also avoids consecutive fifths and octaves against the bass that
+`grid` gives the same chords, each priced like a parallel between two
+upper voices (`bassParallelCost` = 3), so a `flow` part sits cleanly above
+a `grid` bass; the rule comes from continuo practice, where the hand is
+chosen against the bass. `literal` is another name for `lite`.
 
 The voice-leading engine (2026-08-20 pass) is seam-aware and
 strictly-scoped:
@@ -662,14 +790,15 @@ and snap, with the primed constructors. `iK tempo nodes chordSelection`
 bundles this into the `IK` context every launcher takes; `lK` builds the
 same context from live signals instead of keyframes. Kinetics gate
 `arrange` calls by range, so instruments enter and leave as the arc
-crosses their thresholds.
+crosses their thresholds. `withForm k f` hands `f` the progression in
+force and switches with the form, for a pattern function of one's own.
 
 ---
 
 ## 8. Design Principles
 
 **Types enforce invariants.** Illegal states are unrepresentable where
-practical: `PitchClass` cannot exceed ℤ₁₂; zero-form is maintained at
+practical: `PitchClass` arithmetic stays in ℤ₁₂; zero-form is maintained at
 every boundary where cadences enter the system.
 
 **Pure core, effects at the edges.** Music theory, scoring and voicing
@@ -706,9 +835,9 @@ line.
 | **Cadence** | A relative harmonic transition: function, root movement, zero-form intervals |
 | **CadenceState** | A cadence plus its absolute root and enharmonic spelling |
 | **Chord** | An absolute sonority: root plus intervals |
-| **Confidence** | Per-edge weight stored on `:NEXT`, derived from corpus transition counts |
+| **Confidence** | Per-edge sum of the sparse per-composer weights on `:NEXT`; what a `"*"` query ranks on |
 | **Drift** | Constraint on dissonance direction across a progression (`consonant`/`dissonant`) |
-| **Entropy** | Dial (≥ 0) targeting rank `entropy·10` in the scored pool (gamma shape `entropy·10 + 0.5`, capped at pool size); how far down the ranking traversal reaches |
+| **Entropy** | Dial (≥ 0) targeting rank `entropy·10` in the scored pool (gamma shape `entropy·10 + 0.5`, capped at the pool's last index); how far down the ranking traversal reaches |
 | **Form node** | A timed point carrying kinetics, dynamics and a progression |
 | **Kinetics** | Continuous 0–1 intensity signal driving range-gated arrangement |
 | **Key area** | A contiguous span governed by one key: 12 major + 12 composite minor candidates in the chordscale analysis |

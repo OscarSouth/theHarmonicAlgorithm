@@ -22,14 +22,16 @@ interchangeable scale forms — natural (the relative-major set), harmonic
 minor, melodic minor — selected **per bar** by chord fit. A minor ii-V-i
 is therefore ONE key area: the iiø7 bar realises the harmonic form
 (Locrian ♮6), the V7♭9 bar the harmonic form from its own root (Phrygian
-dominant) or the melodic form (altered), the tonic bars the melodic or
+dominant), an altered V7, which fits no form, the altered scale of the
+override ladder below, the tonic bars the melodic or
 natural forms. Melodic minor is never an independent key whose ii-V-i sits
 on its own degrees. Harmonic major and other exotic parents are available
 only as per-bar overrides, never as keys.
 
 **Detection.** A cyclic Viterbi walk over the lattice: per-bar emission
 scores weight each chord tone's key-membership by structural importance
-(the bass-vocabulary tiers: target > strong > passing > colour — a V7♭9's
+(the bass-vocabulary tiers: target +3/−4, strong +2/−2, passing +1/−0.5,
+notated colour +1/−1 — a V7♭9's
 ♭9 is the harmonic-minor marker, so notated colour counts), plus
 functional-harmony votes (a dominant shell votes for the key a fourth
 above; an altered dominant votes a *minor* tonic; mM7/m6 mark a tonic
@@ -54,7 +56,8 @@ of the anhemitonic set `[0 2 4 7 9]` (`MajorPenta`; its rotations include
 the minor pentatonic). Structural facts: any diatonic set contains exactly
 **3** such pentatonics, melodic minor exactly **1**, harmonic minor and
 harmonic major **0**. A second cyclic Viterbi assigns one pentatonic per
-bar — scored by guide-tone coverage (3rds/7ths weighted highest), penalised
+bar — scored by chord-tone coverage (root, third and fifth ×3, the seventh
+or sixth ×2), penalised
 for avoid-tone and out-of-mode content — under its own switch penalty, so
 one pentatonic covers as many bars as it musically can (the classic
 "three pentatonics per key" pedagogy emerges as the argmax). A pentatonic
@@ -88,6 +91,13 @@ chord tones the pentatonic keeps — an anchor-tone selection.
   `chordscale (fromChords …)`. Identity on genP/genE, whose layers already
   mean something else. Provenance stays `Nothing`, so `attempt` scoring and
   genP dispatch are untouched.
+- Reshaping a derived context leaves its key reading stale. The bar-aligned
+  combinators (`rotate`, `excerpt`, `reverse`, `expandP`, `interleave`, `fuse`,
+  `transposeP` by octaves) carry each bar's S and M layers with it, and the
+  bar-substituting ones (`insert`, `switch`, `clone`) map them like any
+  other bars, but either way the key boundaries are those of the
+  progression before the edit. Re-apply `chordscale` for a fresh reading:
+  `chordscale (rotate 2 s)`.
 - `Harmonic.Interface.Tidal.ChordscaleT` — `chordscaleReport`: per bar the
   chord, key area, form, mode name, pentatonic, and flags (`<` boundary,
   `!` override, `?` gap, `*` out-of-key pentatonic).
@@ -107,7 +117,8 @@ chord tones the pentatonic keeps — an anchor-tone selection.
   extends to gen/genJ (by chord-scale analysis, deliberately not by strata).
 - `documents/POLYTONAL.md` — genE's independent-triad reading of the same
   three layers.
-- `USER_GUIDE.md` §16 (walking lines), §19 (the three layers), §21 (genJ).
+- `test/Harmonic/Evaluation/Analysis/KeyAreaSpec.hs`: analysis invariants.
+- `USER_GUIDE.md`: A walking bass, Three layers, Jazz changes.
 - `archive/analysis/{keyarea,penta,walk_diff,mt_narrow}.md` — the viability
   study, calibration sweeps, and walk-unification measurements.
 

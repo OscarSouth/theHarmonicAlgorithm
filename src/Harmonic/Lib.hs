@@ -152,14 +152,14 @@ module Harmonic.Lib (
   -- (T) plus two partner chains (S\/M) sharing 2 pitch classes with it per
   -- bar and unioning to 5. Read pairs, the pentad and the pivot tones
   -- through the Layer selectors (TS\/TM\/SM\/TSM\/PT); 'genEReport' prints
-  -- every view. See USER_GUIDE section 20 and documents\/POLYTONAL.md.
+  -- every view. See USER_GUIDE, \"Polytonal harmony\", and documents\/POLYTONAL.md.
   genE, genE', genE'',
   polyLayerViews, genEReport,
 
   -- ** The genJ paradigm (jazz Change graph)
   -- | Generation over the jazz corpus graph: variable-arity leadsheet
   -- harmony (3-6 tones), cued by 'leadJ', walked by the same modifier
-  -- chain as every family. See USER_GUIDE section 21.
+  -- chain as every family. See USER_GUIDE, \"Jazz changes\".
   genJ, genJ', genJ'',
 
   -- ** The genP paradigm (strata-first)

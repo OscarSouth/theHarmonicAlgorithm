@@ -83,7 +83,8 @@ is total: under a crushing context the foundation degrades exactly as
   the harmonic space, and one entropy-scaled gamma draw selects from the
   jointly valid pair pool ranked by summed own-list rank. Bar-0
   partners come from the dissonance-ranked enumeration (a cue has no
-  transition list). Cues are triadic — a >3-note cue is refused.
+  transition list). Cues are exactly three tones; any other cue is
+  refused with an error.
 - `runPolyGenFrom` — `genFrom` on an `FPoly` source: the foundation
   range regenerates as a `gen` regen; partner chains regenerate over
   it, seeded from the KEPT partner bars before the range, with a
@@ -157,7 +158,8 @@ K = 1 → 4 → 12 at the shipped weight, while quality still climbs 0.128.
   `poly_space/pool/seq/edge/chain/roots_probe.hs` and their reports.
 - `documents/OCTATRIPENTATONICS.md` — the other three-layer paradigm
   (genP); same container, different layer semantics.
-- `USER_GUIDE.md` §19–20 and `live/USER_GUIDE.tidal` SECTION 19–20.
+- `test/Harmonic/Framework/PolyGenSpec.hs`: overlap and regen invariants.
+- `USER_GUIDE.md` and `live/USER_GUIDE.tidal`: Three layers, Polytonal harmony.
 
 ## Status (V3.1.0)
 
