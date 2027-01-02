@@ -30,13 +30,13 @@
 -- +========+==================================================================+
 -- | tr     | upper-note trill: d+1 d … through the first 3/4 of the note, at  |
 -- |        | least four notes, the last @d@ held to the end (IV-6)            |
--- | trt    | the same trill, held, closed by a termination d-1 d (IV-7)      |
--- | trm    | main-note trill: d d+1 … , ending on @d@ held (IV-9)            |
--- | mor    | mordent: d d-1 at a 32nd each, then @d@ held (IV-18)            |
+-- | trt    | the same trill, held, closed by a termination d-1 d (IV-7)       |
+-- | trm    | main-note trill: d d+1 … , ending on @d@ held (IV-9)             |
+-- | mor    | mordent: d d-1 at a 32nd each, then @d@ held (IV-18)             |
 -- | turn   | d+1 d d-1 at a 16th each, then @d@ held (IV-31)                  |
 -- | app    | appoggiatura from above: d+1 for half the note, then @d@ (IV-19) |
 -- | pdv    | port de voix, the appoggiatura from below: d-1, then @d@ (IV-20) |
--- | acc    | acciaccatura: d-1 struck with @d@ and released after 1/8 (IV-23)|
+-- | acc    | acciaccatura: d-1 struck with @d@ and released after 1/8 (IV-23) |
 -- | sl     | slide from below: d-2 d-1 at a 16th each, then @d@ (IV-32)       |
 -- | sld    | slide from above: d+2 d+1, then @d@ (IV-32)                      |
 -- | arp    | a chord's notes enter a 16th apart, from the bottom, each held   |
@@ -45,8 +45,9 @@
 -- +--------+------------------------------------------------------------------+
 --
 -- On a chord, every sign but @arp@ and @arpd@ ornaments the highest note and
--- leaves the others held. A word the table does not know is an error that
--- names it.
+-- leaves the others held. A word the table does not know leaves its note
+-- as written: an error here would be raised while the piece plays, where it
+-- stops every stream. 'ornSigns' lists the words.
 module Harmonic.Interface.Tidal.Ornament
   ( orn
   , ornAt
@@ -114,7 +115,7 @@ figure beat sign (i, n) len = case sign of
   "acc"  -> [ (0, min len thirtySecond, -1), (0, len, 0) ]
   "sl"   -> run [-2, -1] sixteenth
   "sld"  -> run [2, 1] sixteenth
-  _      -> error ("orn: unknown sign " ++ show sign ++ "; the signs are " ++ unwords ornSigns)
+  _      -> [ (0, len, 0) ]                           -- a word that is no sign: the note as written
   where
     thirtySecond = beat / 8
     sixteenth    = beat / 4

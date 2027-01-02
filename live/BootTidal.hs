@@ -38,7 +38,7 @@ import Harmonic.Lib
 import qualified Harmonic.Interface.Tidal.Orchestra as O
 import qualified Sound.Osc.Fd as Osc
 import qualified Sound.Osc.Transport.Fd.Udp as Osc
-import Control.Concurrent (threadDelay, readMVar, forkIO, killThread, ThreadId, newMVar, swapMVar)
+import Control.Concurrent (threadDelay, readMVar, forkIO, killThread, ThreadId, newMVar, swapMVar, modifyMVar_, newChan, readChan, writeChan)
 import Control.Exception (SomeException, try, evaluate)
 import qualified Data.Map as Map
 import Sound.Tidal.ID (ID (..))
@@ -59,14 +59,54 @@ tidal <- startStream (TidalConfig.defaultConfig {cFrameTimespan = 1/30, cEnableL
 -- Core Stream Definitions
 -------------------------------------------------------------------------------
 
+-- `p` asks a pattern for what it is about to play before it sends it
+-- (`unplayable`), as the clock will ask it, under any rehearsal transform in
+-- force: one that cannot be played is refused here with its error, and its
+-- stream keeps what it had. Tidal's own answer to an error met while it plays
+-- is to step every stream back, the MIDI clock among them. Asking also has
+-- each line prepare its voicings here, at the prompt, and not on the clock.
+--
+-- Every stream is then left with its last three patterns, as far back as a
+-- transition reads. Tidal keeps every pattern a session has sent, with the
+-- voicings each holds; the shortened lists are made here and now, since a
+-- list left to be shortened later still holds all of it.
 :{
-let p = streamReplace tidal
-    hush' = streamHush tidal
-    list = streamList tidal
+p :: ID -> ControlPattern -> IO ()
+p i pat = do
+  now <- streamGetNow tidal
+  gf  <- readMVar (sGlobalFMV tidal)
+  refused <- unplayable now (gf pat)
+  case refused of
+    Just why -> putStrLn ("⚠ " ++ fromID i ++ " not sent: " ++ why)
+    Nothing  -> do
+      streamReplace tidal i pat
+      modifyMVar_ (sPMapMV tidal) $ \streams ->
+        let recent ps = let h = take 3 (psHistory ps) in length h `seq` ps { psHistory = h }
+            trimmed   = fmap recent streams
+        in foldr seq () trimmed `seq` pure trimmed
+:}
+
+-- A solo leaves the clock running: the streams that carry it (the MIDI clock,
+-- the tempo, the 12 Step's display and the count-in) are soloed with any
+-- stream, and released with the last.
+:{
+clockStreams :: [String]
+clockStreams = ["transport", "t", "displayClock", "preroll"]
+
+solo :: ID -> IO ()
+solo i = mapM_ (streamSolo tidal) (i : map ID clockStreams)
+
+unsolo :: ID -> IO ()
+unsolo i = do
+  streamUnsolo tidal i
+  held <- Map.filterWithKey (\k ps -> psSolo ps && k `notElem` clockStreams) <$> readMVar (sPMapMV tidal)
+  if Map.null held then mapM_ (streamUnsolo tidal . ID) clockStreams else pure ()
+:}
+
+:{
+let list = streamList tidal
     mute = streamMute tidal
     unmute = streamUnmute tidal
-    solo = streamSolo tidal
-    unsolo = streamUnsolo tidal
     unmuteAll = streamUnmuteAll tidal
     unsoloAll = streamUnsoloAll tidal
     once = streamOnce tidal
@@ -137,13 +177,20 @@ let p = streamReplace tidal
 infoThread <- newMVar (Nothing :: Maybe ThreadId)
 rehearsalLoop <- newMVar (Nothing :: Maybe (Time, Time))
 
+-- The panel's posts go out from a thread of their own, one at a time in the
+-- order they are made: a monitor that answers slowly holds up none of the cues
+-- or pads, one that fails misses that bar only, and the blank panel `stopInfo`
+-- posts lands after the last bar's.
+panelPosts <- newChan :: IO (Control.Concurrent.Chan.Chan [String])
+_ <- forkIO (let post = readChan panelPosts >>= postPanel >> post in post)
+
 :{
 stopInfo :: IO ()
 stopInfo = do
   running <- swapMVar infoThread Nothing
   case running of
     Nothing -> pure ()
-    Just t  -> killThread t >> postPanel [] >> clearCues
+    Just t  -> killThread t >> writeChan panelPosts [] >> clearCues
 :}
 
 -- `info k`, started by a launcher's `,display order k`: the tidal-monitor
@@ -153,32 +200,38 @@ stopInfo = do
 -- streams are left out, and a solo leaves only the soloed. Bars are four
 -- cycles, and the panel starts at the count-in (cycle -4): earlier cycles are
 -- the clock settling after runSync's reset, which takes effect on the next
--- frame.
+-- frame. With no monitor listening the panel is left out without a word:
+-- on macOS none runs, and the cues below do not depend on it.
 --
 -- The same thread sends the editor its cues (the ha-cues Pulsar package, UDP
 -- 6014): the bar, the form row, the selected state, the order's words and the
--- sounding sections, checked every 20 ms and sent when they change.
+-- sounding sections, checked every 20 ms and sent when they change. The MPC
+-- Studio is sent the harmony in play for its pads the same way (see `pads`),
+-- with the tempo and each layer's notes for a blend's steps, the kinetics
+-- level for its lines' bands, and where the kinetics stand for its touch
+-- strip's lights.
 --
--- The panel and the cues clear when the piece is over: a silent bar with
--- nothing to come for a whole form loop, and for 32 bars at least, so a
--- general pause or a section that enters late keeps them. They come back if a
--- stream sounds again.
+-- The panel and the cues clear when the piece is over: a silent bar, once a
+-- stream has sounded, with nothing to come for a whole form loop, and for 32
+-- bars at least, so a general pause, a section that enters late or a launcher
+-- still sending its sections keeps them. They come back if a stream sounds
+-- again.
 :{
 info :: IK -> IO ()
 info k = do
   stopInfo
-  t <- forkIO (threadDelay 100000 >> go True Nothing [] Nothing False)
+  t <- forkIO (threadDelay 100000 >> go False Nothing [] Nothing Nothing Nothing Nothing False)
   _ <- swapMVar infoThread (Just t)
   pure ()
   where
-    ahead = max 32 (ceiling (kLoopSecs (fst k) * kCps (fst k) / 4)) :: Int
-    go panel shown sections sent over = do
+    ahead = max 32 (ceiling (kLoopCycles (fst k) / 4)) :: Int
+    go heard shown sections sent lit lev bar9 over = do
       now <- streamGetNow tidal
       let bar = 4 * fromIntegral (floor (now / 4) :: Int)
-      if now < -4 then threadDelay 20000 >> go panel shown sections sent over else do
+      if now < -4 then threadDelay 20000 >> go heard shown sections sent lit lev bar9 over else do
         gf <- readMVar (sGlobalFMV tidal)
         st <- readMVar (sStateMV tidal)
-        (panel', sections', over') <- if Just bar == shown then pure (panel, sections, over) else do
+        (heard', sections', over') <- if Just bar == shown then pure (heard, sections, over) else do
           pmap <- readMVar (sPMapMV tidal)
           cps  <- streamGetCPS tidal
           lp   <- readMVar rehearsalLoop
@@ -187,31 +240,52 @@ info k = do
                         , not (psMute ps), not soloing || psSolo ps ]
               ls = infoLines k gf lp streams st (realToFrac cps) bar
               silent c = null (soundingStreams gf st streams c)
-              done = bar >= 0 && silent bar && (over || and (map silent (take ahead (iterate (+ 4) (bar + 4)))))
+              done = heard && bar >= 0 && silent bar && (over || and (map silent (take ahead (iterate (+ 4) (bar + 4)))))
           d <- try (evaluate done)
           if either (const False) id (d :: Either SomeException Bool)
-            then (if over then pure () else (if panel then postPanel [] >> pure () else pure ()) >> clearCues) >> pure (panel, [], True)
+            then (if over then pure () else writeChan panelPosts [] >> clearCues) >> pure (heard, [], True)
             else do
               r <- try (evaluate (length (concat ls)))
-              ok <- if not panel then pure False else
-                      either (\e -> postPanel ["info: " ++ takeWhile (/= '\n') (show (e :: SomeException))])
-                             (const (postPanel ls)) r
-              if panel && not ok then putStrLn "info: no tidal-monitor listening on :5000" else pure ()
+              writeChan panelPosts (either (\e -> ["info: " ++ takeWhile (/= '\n') (show (e :: SomeException))]) (const ls) r)
               ss <- try (evaluate (let xs = soundingStreams gf st streams bar in length (concat xs) `seq` xs))
-              pure (ok, either (const []) id (ss :: Either SomeException [String]), False)
+              let ss' = either (const []) id (ss :: Either SomeException [String])
+              pure (heard || not (null ss'), ss', False)
         c <- try (evaluate (let x = cuesAt k gf st sections' now in length (show x) `seq` x))
         sent' <- case c :: Either SomeException Cues of
           _ | over'                      -> pure Nothing
           Right cues | Just cues /= sent -> sendCues cues >> pure (Just cues)
           _                              -> pure sent
+        tempo' <- streamGetCPS tidal
+        let cpsNow = fromIntegral (round (realToFrac tempo' * 1000 :: Double) :: Int) / 1000 :: Double
+        h <- try (evaluate (let x = (\l (pcx, i) -> (padHarmony l, cpsNow, padLayers pcx i)) <$> layersAt k gf st now <*> barAt k gf st now in length (show x) `seq` x))
+        lit' <- case h :: Either SomeException (Maybe (PadHarmony, Double, [[Int]])) of
+          Right (Just x@(ph, c', ls')) | Just x /= lit -> sendHarmonyWith ph c' ls' >> pure (Just x)
+          _                                            -> pure lit
+        v <- try (evaluate (let x = (\y -> round (y * 200) :: Int) <$> signalAt k gf st now in length (show x) `seq` x))
+        lev' <- case v :: Either SomeException (Maybe Int) of
+          Right (Just x) | Just x /= lev -> sendKinetics (fromIntegral x / 200) >> pure (Just x)
+          _                              -> pure lev
+        q <- try (evaluate (let x = stripSegment <$> kineticsAt k gf st now in length (show x) `seq` x))
+        bar9' <- case q :: Either SomeException (Maybe (Int, Int)) of
+          Right (Just x) | Just x /= bar9 -> sendStrip x >> pure (Just x)
+          _                               -> pure bar9
         threadDelay 20000
-        go panel' (Just bar) sections' sent' over'
+        go heard' (Just bar) sections' sent' lit' lev' bar9' over'
+:}
+
+-- `follow`, a launcher entry after `display`: the editor's score and surface
+-- panes keep to the line in play (the ha-cues package, through `followCues`).
+-- `launch` switches it off, so a launcher without the entry leaves the panes alone.
+:{
+follow :: IO ()
+follow = followCues True
 :}
 
 :{
 launch :: IO ()
 launch = do
   stopInfo
+  followCues False
   playing <- Map.keys <$> readMVar (sPMapMV tidal)
   mapM_ (\k -> p (ID k) silence) (filter (/= "transport") playing)
 :}
@@ -221,11 +295,27 @@ launch = do
 -------------------------------------------------------------------------------
 
 midi = s "thru"
-ccScale = (*127)
+ccScale = fmap ccLevel
 cc n val = control (ccScale val) #io n where io n = (midicmd "control" #ctlNum n)
 cc' c n val = control (ccScale val) #io n c where io n c = (midi #midicmd "control" #midichan (c-1) #ctlNum (n))
 setCC c n val = once $ control (val) #io n c where io n c = (midi #midicmd "control" #midichan (c-1) #ctlNum (n))
 ped = cc 64
+
+-- Runs a line of SuperCollider through the /run-code backdoor that
+-- superdirt_startup.scd opens on 57121.
+:{
+scRun :: String -> IO ()
+scRun code = Osc.withTransport (Osc.openUdp "127.0.0.1" 57121) $ \u ->
+  Osc.sendMessage u (Osc.message "/run-code" [Osc.string code])
+:}
+
+-- Holds a port back by a time in seconds: `portLag 1 0.015` plays the first
+-- port 15 ms late, to meet synths heard through audio buffers on the second.
+-- For finding the lag by ear; a machine keeps it in live/local/ports.scd.
+:{
+portLag :: Int -> Double -> IO ()
+portLag port secs = scRun ("~portLag.(" ++ show port ++ ", " ++ show (max 0 secs) ++ ")")
+:}
 
 -------------------------------------------------------------------------------
 -- Rig
@@ -306,17 +396,34 @@ setupRig :: IO ()
 setupRig = mapM_ (\pat -> once pat >> threadDelay 100000) (rigSetup rig)
 :}
 
+-- The MPC Studio's pads as a pitch matrix on the rig's instruments:
+-- `pads "harp"` for one, `pads unisono` for a blend of several (`blend`,
+-- `line`), or `padsCh 6` for a channel by number, `padsCh 0` for off. The
+-- pads start in the register of the instrument named, or of a blend's first
+-- line, with the bank buttons on four octaves across its range (D lowest); a
+-- numbered channel's start on C3. The pads play the mode in force and are lit
+-- by the harmony while a launcher's `display` runs; without one they play C
+-- major, and a blend's lines all sound whatever their bands.
+:{
+pads :: PadBlend -> IO ()
+pads (PadBlend ls) = case [ plName l | l <- ls, O.rigChannel rig (plName l) == Nothing || O.instrumentRange (plName l) == Nothing ] of
+  (name : _) -> putStrLn ("pads: no \"" ++ name ++ "\" on this rig. One of: " ++ unwords (map fst (O.rigChannels rig)))
+  [] -> case [ (c, r, l) | l <- ls, Just c <- [O.rigChannel rig (plName l)], Just r <- [O.instrumentRange (plName l)] ] of
+    []                      -> padsCh 0
+    rs@((_, r, l) : _)      -> sendBlend (padPlace r (plOctave l)) rs
+:}
+
 -------------------------------------------------------------------------------
 -- Continuo voice — the plucked/keyboard colour, on the rig's continuo channel
 --
 -- The orchestra is a fixed, deliberate configuration. The one permitted
--- variation is the continuo voice (ch 7 on both rigs), which may be sounded as any
+-- variation is the continuo voice (ch 7 on every rig), which may be sounded as any
 -- pitched polyphonic plucked / keyboard / mallet / choral colour.
 --
 -- Set ONCE per movement, in the launcher's mapM_ list — never hot-swapped
--- mid-flow. `setContinuo` is IO (), so it sits alongside `hush` and `setbpm`:
+-- mid-flow. `setContinuo` is IO (), so it sits alongside `launch` and `setbpm`:
 --
---   mapM_ id [hush, setbpm tempo
+--   mapM_ id [launch, setbpm tempo
 --     , setContinuo harpsichordV        -- Baroque continuo
 --     , strg f k  $ d 0.8
 --     ]
@@ -345,14 +452,23 @@ setContinuo :: ContinuoVoice -> IO ()
 setContinuo (msb, lsb, pc) = progSel (rigContinuo rig) msb lsb pc
 :}
 
-allNotesOff = setCC "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]" "[123,64]" 0
+-- Both ports: channels 17 to 32 are the second (a machine with one hears them twice).
+allNotesOff = setCC (stack (map pure [1 .. 32])) "[123,64]" 0
 subPedalOff = setCC "10" "64" 0
 hmnxPedalOff = setCC "11" "64" 0
+-- The kick's lamp (CC 32 on the MPC's channel) is lit and put out by the
+-- pattern that plays the kick; silencing that pattern between the two leaves
+-- it lit.
+kickLampOff = setCC "10" "32" 0
 launch' = launch >> subPedalOff >> hmnxPedalOff
-hush = launch >> subPedalOff >> hmnxPedalOff >> allNotesOff
+hush = launch >> subPedalOff >> hmnxPedalOff >> kickLampOff >> allNotesOff
 launch'' = hush
-hush' = streamHush tidal >> subPedalOff >> hmnxPedalOff
-panic = allNotesOff >> hush'
+-- `hush'` silences every stream, the MIDI clock with them, so it sends Stop:
+-- the hardware is not left running on a clock that has gone. The streams are
+-- silenced before anything else is done: the notes-off follow, so nothing
+-- sounds again behind them, and the panel is closed last.
+hush' = streamHush tidal >> (once $ midicmd "stop" # midi) >> subPedalOff >> hmnxPedalOff >> kickLampOff >> stopInfo
+panic = hush' >> allNotesOff
 hush'' = panic
 
 -------------------------------------------------------------------------------
@@ -386,7 +502,8 @@ tempi blocks = p "t" $ score blocks
 -- long, and bar 1 at `tempo`: runSync sets both through `setbpm`, which a
 -- launcher's own `setbpm` or `tempi` then replaces. "transport" is not
 -- silenced by `launch`: `hush` and a re-run launcher leave the clock running;
--- stopSync sends Stop and ends it, and nothing else.
+-- stopSync sends Stop and ends it, and so do `hush'` and `panic`, which
+-- silence everything.
 --
 -- A running clock is stopped before the jump to bar 0, so a re-run starts the
 -- hardware from the top as the first run does. The gap is six ticks at the
@@ -403,6 +520,10 @@ tempi blocks = p "t" $ score blocks
 -- Sections re-sent while one runs stay in it. Each runSync form replaces any
 -- `all` transform set by hand, and stopSync clears it. The hardware still
 -- counts Start as its bar 1: song position is not sent.
+--
+-- `runWith tempo` in a launcher's runSync line changes nothing: the clock, the
+-- position and any rehearsal form stay as they are, and the launcher's
+-- sections are re-sent in place.
 :{
 runSyncWith :: (ControlPattern -> ControlPattern) -> Double -> IO ()
 runSyncWith warp tempo = do
@@ -434,6 +555,9 @@ runSyncLoop a b tempo = do
   _ <- swapMVar rehearsalLoop (Just (a, b))
   pure ()
 
+runWith :: Double -> IO ()
+runWith _ = putStrLn "SYNC · running on, sections re-sent in place"
+
 stopSync :: IO ()
 stopSync = do
   stopInfo
@@ -448,7 +572,7 @@ stopSync = do
 -- a kinetic section (f k d), on the section's own stream. One equation
 -- unpacks them, the piece in its `where`:
 --
---   [wind, strg, solo] = section andante <$> ["wind", "strg", "solo"]
+--   [wind, brss, strg] = section andante <$> ["wind", "brss", "strg"]
 --     where
 --     andante k = score [...]
 --
@@ -467,14 +591,14 @@ steptrig pat = mono $ midinote (toScale [-1, 0, 2, 4, 5, 7, 9, 10] $ (((pat-1) `
 -- Import Harmonic.Lib for access to:
 --   * Progression type (Phase B)
 --   * rotate, excerpt, insert, switch, clone, extract (Arranger)
---   * transposeP, reverse, fuse, expand (Arranger)
+--   * transposeP, reverseP, fuse, expandP (Arranger)
 --   * progOverlap, progOverlapF, progOverlapB (Arranger)
 --   * grid, flow, lite, literal, root (Voicing paradigms; grid/flow via cyclic DP)
 --   * arrange, applyProg, voiceRange (Pattern application)
 --   * overlapF (Pattern sustain/legato)
 --   * PitchClass, NoteName, Chord, Cadence, CadenceState (Core types)
 --   * initCadenceState, fromCadenceStates (Construction)
---   * generate, generateWith (Phase C database generation)
+--   * gen and its families with their modifiers (Phase C database generation)
 --   * HarmonicContext (R constraints); Layer selectors T/S/M + TS/TM/SM/TSM/PT
 --
 -- Voicing paradigms:
@@ -487,8 +611,6 @@ steptrig pat = mono $ midinote (toScale [-1, 0, 2, 4, 5, 7, 9, 10] $ (((pat-1) `
 --
 -- All types are Phase B (MusicData has been deprecated).
 -------------------------------------------------------------------------------
-
-putStrLn $ "theHarmonicAlgorithm V3 boot complete. rig: " ++ rigName rig
 
 -- Where the piece is: the 12 Step's LED feed (the CC arithmetic lives in
 -- Harmonic.Interface.Tidal.Display) and the bar panel with the editor's cues
@@ -510,21 +632,11 @@ kmap f k lyr = p "kmap" $ f $ harmonicState lyr k
 -- lives in Harmonic.Interface.Tidal.Devices.JV1010.
 
 -------------------------------------------------------------------------------
--- Studio rig channel map
+-- Studio rig
 --
---   1 grnd  grand piano (soft)          9 k909 / kgrv   drum machines
---   2 mini  Minimoog pad (soft)        10 subk / kmpc   MPC sub, kit, 12-step
---   3 DFAM osc1                        11 hmnx  MPC harmonics keygroup
---   4 DFAM osc2                        12 slce  MPC misc-sample kit
---   5 DFAM step trigger (steptrig)     13 s101  Roland S-1 (s1 controls)
---   6 m32   Moog Mother-32             14 gnlr  P-6 G.CH  granular engine
---   7 jura  Juno poly bells (soft)     15 smpl  P-6 S.CH  pads, 48 one-shots
---   8 walk  bass line                  16 auto  P-6 Auto CH focused pad + program change (device-fixed)
---
--- One owner per channel. Device side: DFAM's MIDI-to-CV on 3/4/5, Mother-32 on
--- 6, S-1 on 13, P-6 Auto/S.CH/G.CH = 16/15/14 (its program-change channel is
--- fixed at 16, so the auto layer shares it). The JV-1010 orchestra is a
--- separate rig with its own library-fixed map (documents/ALGORITHMIC_ORCHESTRATION.md).
+-- The studio rig's channel map, one owner per channel and the device side of
+-- it, is written once, in Harmonic.Interface.Tidal.Instruments. The orchestra
+-- is a separate rig with its own map (the `rig` declared above).
 --
 -- The AIRA program — four performable layers, one Pulsar snippet each:
 -- s101 (S-1 synth voice), smpl (P-6 pads, 48 one-shots at fixed pitch),
@@ -590,7 +702,9 @@ preroll ks d = p "preroll" $ playFor (-4) 0 $ clicks (slow 4 $ stack [mask "1 0"
 -- One count pad per chord, held until the next chord's pad takes over (legato 1:
 -- the note-off lands on the chord boundary), so the lit pad names the chord in
 -- play. The pads are one-shots: each sample plays out regardless of the hold.
-count k d = p "count" $ midinote (fromIntegral . (+24) <$> snd k) # ch 10 # legato 1 |* vel d
+-- There are eight pads, MIDI 25 to 32: a chord past the eighth lights the
+-- eighth, so no selection reaches the kick below the pads or the notes above.
+count k d = p "count" $ midinote (fromIntegral . (+ 24) . max 1 . min 8 <$> snd k) # ch 10 # legato 1 |* vel d
 
 -------------------------------------------------------------------------------
 -- Q-Link Controller Bridge (CC 100-110 via qlink-bridge.scd → OSC port 6010)
@@ -611,15 +725,12 @@ xyX = cF 0 "109"
 xyY = cF 0 "110"
 
 exP = cF 0 "111"
-exp = exP
+-- The MPC Studio's touch strip, 0 at the bottom to 1 at the top; it holds
+-- where the finger left it.  k = lK strip strip s r
+strip = cF 0 "strip"
 
--- Blanks the SuperDirt console panel: runs ~consoleClear through the
--- /run-code backdoor that superdirt_startup.scd opens on 57121.
-:{
-sdc :: IO ()
-sdc = Osc.withTransport (Osc.openUdp "127.0.0.1" 57121) $ \u ->
-  Osc.sendMessage u (Osc.message "/run-code" [Osc.string "~consoleClear.value"])
-:}
+-- Blanks the SuperDirt console panel.
+sdc = scRun "~consoleClear.value"
 
 :{
 let setI = streamSetI tidal
@@ -630,7 +741,15 @@ let setI = streamSetI tidal
 
 (o1,o2,o3) = (o,o,o) where o = slow 16 $ lfo tri 0 1
 (q1,q2,q3,p4) = (qlink1, qlink2, qlink3, qlink4)
+-- The MPC Studio's button rows as whole numbers: ten is 0-9, eight is 0-7
+-- (ten + 1 counts 1-10). Doubled to 1, a row stays on its last number.
+ten   = over qlink3 [0 .. 9]
+eight = over qlink4 [0 .. 7]
 (t1,t2,t3,t4,t5) = (tgl1, tgl2, tgl3, tgl4, tgl5)
+
+-- The banner is the boot's last line: `:script` stops at the first error, so
+-- seeing it means every line above loaded.
+putStrLn $ "theHarmonicAlgorithm V3 boot complete. rig: " ++ rigName rig
 
 -------------------------------------------------------------------------------
 -- End BootTidal.hs

@@ -11,12 +11,15 @@
 
 s.reboot {
   // --- CONFIGURATION CHANGES ---
-  // 1. Explicitly set your desired sample rate.
+  // 1. Sample rate.
   // Per platform: on Linux the JACK server dictates the rate and a mismatch
   // fails the boot (PipeWire there is force-clocked to 48000 via
-  // clock.force-rate / clock.allowed-rates); the macOS rig runs CoreAudio at
-  // 44100. thisProcess.platform.name, not Platform.name — see the MIDI list.
-  s.options.sampleRate = if (thisProcess.platform.name == \linux) { 48000 } { 44100 };
+  // clock.force-rate / clock.allowed-rates). On macOS it is left unset, so the
+  // server takes the rate the device already runs at: forcing one would
+  // re-clock a device another program has open (Mixbus on the Symphonic rig),
+  // and nothing here synthesises. thisProcess.platform.name, not
+  // Platform.name — see the MIDI list.
+  s.options.sampleRate = if (thisProcess.platform.name == \linux) { 48000 } { nil };
 
   // 2. Audio device, macOS: one device for both sides, chosen by priority from
   //    what CoreAudio offers — the studio's iConnectAUDIO4+ (16 outputs, the
@@ -45,7 +48,7 @@ s.reboot {
   //    sample rate mismatch error if you don't need audio input.
   s.options.numInputBusChannels = 0;
 
-  // --- Standard Options (mostly unchanged) ---
+  // --- Standard Options ---
   s.options.numOutputBusChannels = 2;
   s.options.numBuffers = 1024 * 4; // Increased for stability
   s.options.memSize = 8192 * 16;   // Increased for more samples
@@ -57,7 +60,7 @@ s.reboot {
     ~dirt = SuperDirt(2, s);
 
     // 4. Use the correct path for samples on macOS.
-    //    The '~' symbol is a shortcut for your user's home directory (/Users/oscarsouth).
+    //    The '~' symbol is a shortcut for your user's home directory (/Users/<you>).
     //    This path points to where the Dirt-Samples quark installs files.
     // MIDI-only rig: Tidal never touches audio hardware, so Dirt-Samples costs
     // ~444 MB of RAM and ~40 s of boot for banks that are never played. Set
@@ -82,16 +85,6 @@ s.reboot {
     // the DIN (about 1 ms per message). Notes that set legato or sustain keep
     // theirs: the drums' fixed sustain, and subKick's and kmap's legato 1.
     ~dirt.orbits.do { |orbit| orbit.set(\legato, 0.999) };
-
-    // // MIDI setup (unchanged)
-    // MIDIClient.init;
-    // try {
-    // // ~midiTHRU = MIDIOut.newByName("U2MIDI Pro", "U2MIDI Pro");
-    // // ~midiTHRU = MIDIOut.newByName("IAC Driver", "Bus 1");
-    //  ~midiTHRU = MIDIOut.newByName("iConnectAUDIO4+", "DIN");
-    //  ~midiTHRU.latency = 0.0;
-    //  ~dirt.soundLibrary.addMIDI(\thru, ~midiTHRU);
-    // };
 
     // MIDI setup: Auto-fallback through priority list
     MIDIClient.init;
@@ -170,8 +163,9 @@ s.reboot {
               ("====> SUCCESS: SuperDirt connected to MIDI interface: " ++ devName).postln;
             };
           };
-        } {
-          // Fail gracefully and silently if an unexpected error occurs
+        } { |err|
+          // An error while binding moves on to the next device, and says why.
+          ("====> MIDI: binding " ++ devName ++ " failed: " ++ err.errorString).postln;
         };
       };
     };
@@ -180,11 +174,49 @@ s.reboot {
       "====> WARNING: No priority MIDI interfaces were found. MIDI thru is disabled.".postln;
     };
 
-    // OSC "Backdoor" (unchanged)
+    // A second port: the IAC bus, where it stands beside the port bound
+    // above. Channels 17-32 play on it (SafeMIDIOut sends each block of
+    // sixteen to its own output), so soft synths on this machine and a module
+    // on the interface each keep sixteen channels. With no second port the
+    // block plays on the first.
+    if(~midiFound) {
+      var bus = MIDIClient.destinations.detect { |endpoint|
+        (endpoint.device == "IAC Driver") && (endpoint.name == "Bus 1")
+      };
+      if(bus.notNil and: { bus.uid != ~midiTHRU.uid }) {
+        ~midiSecond = MIDIOut.newByName(bus.device, bus.name);
+        ~midiSecond.latency = 0.0;
+        ~midiSafe.second = ~midiSecond;
+        "====> second port: IAC Driver Bus 1 (channels 17-32)".postln;
+      } {
+        "====> one MIDI port (channels 17-32 play on it too)".postln;
+      };
+    };
+
+    // Holds one port's messages back by a time in seconds, to bring a module
+    // on the wire and synths heard through audio buffers onto the same beat.
+    // Tidal: `portLag 1 0.015`.
+    ~portLag = { |port, secs|
+      var out = switch(port.asInteger, 1, { ~midiTHRU }, 2, { ~midiSecond });
+      if(out.notNil) {
+        out.latency = secs.max(0);
+        ("====> port " ++ port.asInteger ++ " held back " ++ (secs.max(0) * 1000).round(0.1) ++ " ms").postln;
+      } {
+        ("====> there is no port " ++ port).postln;
+      };
+    };
+    // A machine keeps its lag in live/local/ports.scd (`~portLag.(1, 0.015);`),
+    // run here so it holds from every start of SuperCollider.
+    if(File.exists(~thaLiveDir +/+ "local" +/+ "ports.scd")) {
+      this.executeFile(~thaLiveDir +/+ "local" +/+ "ports.scd");
+    };
+
+    // OSC "Backdoor": interprets the string it is sent. sclang listens on
+    // every interface, so the sender is checked: only this machine may ask.
     OSCdef.new(
       \runCode,
-      { |msg|
-        msg[1].asString.interpret;
+      { |msg, time, addr|
+        if(addr.ip == "127.0.0.1") { msg[1].asString.interpret };
       },
       '/run-code', nil, 57121
     );
@@ -206,9 +238,17 @@ s.reboot {
       ~midiSafe.onNoteOn  = { |c, n, v| ~ledCoordinator.onNoteOn(c, n, v) };
       ~midiSafe.onNoteOff = { |c, n, v| ~ledCoordinator.onNoteOff(c, n, v) };
       ~midiSafe.onControl = { |c, ct, v| ~ledCoordinator.onControl(c, ct, v) };
+      // The watch list is the studio map's and reads no rig: on the orchestral
+      // rigs (JV-1010, NanoSynth, Symphonic) ch 8 is the timpani, and the ring
+      // follows it there.
       ~ledCoordinator.watch(7, nil);          // ch 8  = lineHarmony, all notes
       ~ledCoordinator.watch(9, (12..23));     // ch 10 = subKick range only
       "====> LED coordinator wired to SafeMIDIOut on ch 8 + ch 10 (subKick range).".postln;
+    };
+
+    // The MPC Studio's pads as a pitch matrix; see system/mpc-studio.scd.
+    if(~midiFound and: { MIDIClient.sources.any { |e| e.device == "MPC Studio" } }) {
+      this.executeFile(~thaLiveDir +/+ "system" +/+ "mpc-studio.scd");
     };
 
     "SuperDirt is ready.".postln;

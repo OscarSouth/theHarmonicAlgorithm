@@ -13,18 +13,19 @@ module Harmonic.Framework.Builder.Core
   , offlineSource
   , classicalSource
   , sourceFor
+  , walkSource
+  , memoised
+  , crossOff
 
     -- * Chain building (one builder, any source)
   , buildChainWith
   , stepChainWith
 
-    -- * Conversion
-  , chainToProgression
-  , extractCadence
-
     -- * Filtering (exposed for testing)
   , matchesContextWithTarget
   , applyDriftFilter
+  , triadToCadenceFrom
+  , arrivalPitches
   , applyPedalFilter
   , resolveBassDirection
 
@@ -48,9 +49,9 @@ import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as P
 import qualified Harmonic.Rules.Types.Progression as Prog
 import qualified Data.Map.Strict as Map
-import           Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import           Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Set as Set
-import           Harmonic.Database (DbConn, runDb, connectNeo4j)
+import           Harmonic.Database (DbConn, runDb, connectNeo4jLive)
 import           Harmonic.Evaluation.Database.Query (ComposerWeights)
 import qualified Harmonic.Evaluation.Database.Query as Q
 import           Harmonic.Traversal.Probabilistic (gammaIndexScaledWith)
@@ -65,12 +66,6 @@ import           Harmonic.Framework.Builder.Diagnostics (computeChordTrace)
 -------------------------------------------------------------------------------
 -- Chain Building (Inside DbActionT)
 -------------------------------------------------------------------------------
-
--- |How a walk key resolves to scored transitions: THE seam between the
--- step engine and any particular graph (or none). Sources return
--- positive scores sorted highest first — exactly the contract
--- @stepChainBody@ documents for its @transitions@ argument.
-type TransitionSource = T.Text -> IO [(H.Cadence, Double)]
 
 -- |The no-graph source: every step's pool is the consonance fallback
 -- alone. This IS offline mode — nothing else distinguishes it.
@@ -95,9 +90,9 @@ classicalSource conn weights key
 -- share silently and the walk quietly degrades toward fallback).
 sourceFor :: T.Text -> IO TransitionSource
 sourceFor seekStr
-  | T.toLower (T.strip seekStr) == "none" = pure offlineSource
+  | Q.isOfflineSeek seekStr = pure offlineSource
   | otherwise = do
-      conn <- connectNeo4j
+      conn <- connectNeo4jLive
       let blend = Q.parseComposerWeights seekStr
       if Map.null blend
         then pure (classicalSource conn blend)
@@ -117,8 +112,7 @@ spellcheckedSource ref conn blend key = do
   if Set.null unseen
     then pure ()
     else do
-      let seen    = Set.unions [ Map.keysSet w | (_, w) <- rows ]
-          unseen' = unseen `Set.difference` seen
+      let unseen' = crossOff unseen rows
           n'      = n + 1
       if n' >= spellcheckFetches && not (Set.null unseen')
         then do
@@ -130,6 +124,37 @@ spellcheckedSource ref conn blend key = do
           writeIORef ref (Set.empty, n')
         else writeIORef ref (unseen', n')
   pure (Q.applyComposerBlend blend rows)
+
+-- |The blend names still unseen after a fetch: those on no returned edge.
+-- Edge keys are folded to lower case as the blend's names are, the same
+-- fold the scorer applies ('Q.resolveWeights'), so a name the scorer
+-- matches is never reported as a typo.
+crossOff :: Set.Set T.Text -> [(a, ComposerWeights)] -> Set.Set T.Text
+crossOff unseen rows =
+  unseen `Set.difference` Set.unions [ Set.map T.toLower (Map.keysSet w) | (_, w) <- rows ]
+
+-- |The source a walk draws on: the one a multi-attempt run opened and
+-- shares ('_gcSource'), or one of its own for the seek string.
+walkSource :: GenConfig -> IO TransitionSource
+walkSource gc = maybe (sourceFor (T.pack (_gcSeek gc))) pure (_gcSource gc)
+
+-- |A source that asks for each key once and answers from memory after.
+-- The graph does not change while a generation runs, so the attempts of
+-- one run, which start from the same cue under the same filters and meet
+-- the same nodes again and again, and the scorer after them, need each
+-- node fetched and resolved under the blend only the first time. The
+-- memory lasts as long as the source: one run.
+memoised :: TransitionSource -> IO TransitionSource
+memoised source = do
+  seen <- newIORef Map.empty
+  pure $ \key -> do
+    known <- Map.lookup key <$> readIORef seen
+    case known of
+      Just transitions -> pure transitions
+      Nothing -> do
+        transitions <- source key
+        modifyIORef' seen (Map.insert key transitions)
+        pure transitions
 
 -- Fetches to observe before calling a never-seen blend name a typo.
 spellcheckFetches :: Int
@@ -153,15 +178,14 @@ buildChainWith :: TransitionSource
                -> GenIO                    -- ^ Shared random generator
                -> Maybe Int                -- ^ Diagnostics verbosity (Nothing \/ Just 1 \/ Just 2)
                -> Double                   -- ^ Entropy (>= 0; rank-target dial)
-               -> HarmonicContext
                -> (Int -> ParsedContext)   -- ^ Bar index (1-based) -> R context for that bar
                -> H.CadenceState           -- ^ Starting state
                -> Int                      -- ^ Number of steps to generate
                -> IO ([H.CadenceState], [StepDiagnostic])
-buildChainWith source gen mVerbosity ent context pctxAt start totalSteps = do
+buildChainWith source gen mVerbosity ent pctxAt start totalSteps = do
   let initCounter = if H.isInversion (H.stateCadence start) then 0 else 1
   ((_current, revChain, _counter), revDiags) <-
-    foldM (\acc i -> stepChainWith source gen mVerbosity ent context (pctxAt i) acc i)
+    foldM (\acc i -> stepChainWith source gen mVerbosity ent (pctxAt i) acc i)
           ((start, [start], initCounter), [])
           [1..totalSteps]
   pure (reverse revChain, reverse revDiags)
@@ -171,14 +195,13 @@ stepChainWith :: TransitionSource
               -> GenIO
               -> Maybe Int
               -> Double
-              -> HarmonicContext
               -> ParsedContext
               -> ((H.CadenceState, [H.CadenceState], Int), [StepDiagnostic])
               -> Int
               -> IO ((H.CadenceState, [H.CadenceState], Int), [StepDiagnostic])
-stepChainWith source gen mVerbosity ent context pctx acc@((current, _, _), _) stepNum = do
-  scored <- source (T.pack $ show (extractCadence (H.walkTriadState current)))
-  stepChainBody gen mVerbosity ent context pctx acc stepNum scored
+stepChainWith source gen mVerbosity ent pctx acc@((current, _, _), _) stepNum = do
+  scored <- source (T.pack $ show (H.stateCadence (H.walkTriadState current)))
+  stepChainBody gen mVerbosity ent pctx acc stepNum scored
 
 
 -- |Resolve a 'BassDirectionSpec' into a concrete 'BassDirection' for a
@@ -221,19 +244,19 @@ resolveBassDirection gen stepNum (Just spec) = do
 stepChainBody :: GenIO
               -> Maybe Int        -- ^ Nothing = no diagnostics, Just n = verbosity level
               -> Double           -- ^ Entropy [0,1]
-              -> HarmonicContext
               -> ParsedContext
               -> ((H.CadenceState, [H.CadenceState], Int), [StepDiagnostic])
               -> Int
               -> [(H.Cadence, Double)]   -- ^ Pre-scored transitions, sorted desc (empty for offline)
               -> IO ((H.CadenceState, [H.CadenceState], Int), [StepDiagnostic])
-stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount), revDiags) stepNum transitions = do
+stepChainBody gen mVerbosity ent pctx ((current, revChain, nonInvCount), revDiags) stepNum transitions = do
   -- Walk shadow: all stage-1 machinery runs against the current state's
   -- most-consonant rooted embedded triad, so drift comparisons stay
   -- triad-vs-triad and graph keys stay corpus-shaped. Identity for every
   -- <=3-interval state — it bites only when a >3-note bar seeds a walk
   -- (regen of hand-built extended material via 'genFrom').
   let walkCur = H.walkTriadState current
+      frame   = pcMovementFrame pctx
 
   -- Resolve bass direction for this step (may consume randomness for
   -- optional @?@ tokens and for BDRandomPick comma-list selectors)
@@ -243,23 +266,6 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
         Nothing       -> Nothing
         Just (Rise n) -> Just $ nthAbove n prevBassPC (pcAllowedBassNotes pctx)
         Just (Fall n) -> Just $ nthBelow n prevBassPC (pcAllowedBassNotes pctx)
-
-  -- Apply R constraints (pure filter by ParsedContext)
-  let filtered = applyRConstraintsWithTarget bassTarget pctx walkCur transitions
-
-  -- Transitions arrive pre-scored by the caller (composer blend or the
-  -- r.confidence aggregate), positive and sorted highest first; the R-filter
-  -- above preserves that order.
-  let -- Apply per-bar soft-boost (inverted sense: graph "higher is better",
-      -- so dividing a score by a sub-unit boost raises it — matching the
-      -- fallback-side effect of lowering @badness@ via the same boost).
-      boost = pcSoftBoost pctx
-      graphCandidates
-        | boost == 1.0 = filtered
-        | otherwise    =
-            let boosted = [(c, s / boost) | (c, s) <- filtered]
-            in sortBy (compare `on` (Down . snd)) boosted
-      graphCount = length graphCandidates
 
   -- Build candidate pool: graph candidates + consonance fallback
   -- NO POOL SIZE LIMIT - use full 660-candidate fallback generation
@@ -272,38 +278,58 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
   -- ~660-candidate score-and-sort per step, negligible next to the per-step
   -- Neo4j round-trip. Offline the fallback IS the pool. Keep unconditional.
   fallbackAll <- consonanceFallbackParsed gen walkCur pctx
-  -- Apply R constraints to fallback candidates (same as graph candidates)
   let unfilteredFallback = [(cad, score) | (cad, score, _, _, _) <- fallbackAll]
-      filteredFallback = filter (\(cad, _) -> matchesContextWithTarget bassTarget pctx walkCur cad) unfilteredFallback
-      fallbackCount = length filteredFallback
-      -- Create unified pool with (Cadence, score) format
-      -- Graph candidates first (preserves database priority), then filtered fallback
-      pool = graphCandidates ++ filteredFallback
-
-      -- Apply dissonance drift filter
-      driftedPool = applyDriftFilter (pcDrift pctx) walkCur pool
-
-      -- Apply inversion spacing constraint
-      invSpacing = pcInversionSpacing pctx
-      inversionAllowed = nonInvCount >= invSpacing
-      spacedPool = if inversionAllowed
-                   then driftedPool
-                   else filter (not . H.isInversion . fst) driftedPool
-      prepedalPool = if null spacedPool then driftedPool else spacedPool
-      finalPool = applyPedalFilter pctx walkCur prepedalPool
+      -- The pool an R test leaves. Transitions arrive pre-scored by the
+      -- caller (composer blend or the r.confidence aggregate), positive and
+      -- sorted highest first, and the filter preserves that order: graph
+      -- candidates lead (database priority), the fallback follows, and
+      -- drift, inversion spacing and pedal then thin the whole.
+      poolUnder keep =
+        let graphPart    = filter (keep . fst) transitions
+            fallbackPart = filter (keep . fst) unfilteredFallback
+            driftedPool  = applyDriftFilter (pcDrift pctx) walkCur (graphPart ++ fallbackPart)
+            spacedPool
+              | nonInvCount >= pcInversionSpacing pctx = driftedPool
+              | otherwise = filter (not . H.isInversion . fst) driftedPool
+            prepedalPool = if null spacedPool then driftedPool else spacedPool
+        in (graphPart, length fallbackPart, applyPedalFilter pctx walkCur prepedalPool)
+      passes target = matchesContextWithTarget target pctx walkCur
+      -- A rise or fall whose exact root no candidate reaches gives way in
+      -- two stages, the tonal filter kept in both: first the bass still
+      -- moves the way the spec asks, by whatever step is on offer; then the
+      -- direction is dropped for the step. The middle stage matters: with
+      -- direction dropped outright the smoothest candidates repeat the
+      -- bass, and a rising or falling line stalls.
+      asAsked cad =
+        case (mDir, H.toMovement (P.mkPitchClass prevBassPC) (H.arrivalBass frame walkCur cad)) of
+          (Just (Fall _), H.Desc _) -> True
+          (Just (Rise _), H.Asc _)  -> True
+          _                         -> False
+      stages = poolUnder (passes bassTarget)
+             : [ stage | Just _ <- [bassTarget]
+                       , stage <- [ poolUnder (\c -> passes Nothing c && asAsked c)
+                                  , poolUnder (passes Nothing) ] ]
+      (graphCandidates, fallbackCount, finalPool) =
+        case dropWhile (\(_, _, pool) -> null pool) stages of
+          (stage : _) -> stage
+          []          -> ([], 0, [])
+      graphCount = length graphCandidates
 
   -- Select next cadence using gamma sampling
   if null finalPool
     then do
       -- Absorbing state
-      let diags = case mVerbosity of
+      -- made now: left to later, the choice between these two holds every
+      -- pool of the step until someone asks
+      let !diags = case mVerbosity of
             Nothing -> revDiags
             Just _  ->
               let diag = StepDiagnostic
                     { sdStepNumber = stepNum
-                    , sdPriorCadence = show (extractCadence current)
+                    , sdPriorCadence = show (H.stateCadence current)
                     , sdPriorRoot = show (H.stateCadenceRoot current)
                     , sdPriorRootPC = P.unPitchClass (P.pitchClass (H.stateCadenceRoot current))
+                    , sdPriorFrameRootPC = P.unPitchClass (H.frameRoot frame walkCur)
                     , sdSelectedDbIntervals = "N/A"
                     , sdSelectedDbMovement = "N/A"
                     , sdSelectedDbFunctionality = "N/A"
@@ -326,7 +352,6 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
                     , sdMode = Nothing
                     , sdStrataChroma = Nothing
                     , sdModeChroma = Nothing
-                    , sdSoftBoost = Nothing
                     , sdHarmonicRootPC = Nothing
                     , sdParentKey = Nothing
                     , sdModeResult = Nothing
@@ -334,17 +359,19 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
                     , sdPoly = Nothing
                     }
               in diag : revDiags
-      pure ((current, current : revChain, nonInvCount), diags)
+          -- the chord is held, and a held chord arrives by no motion
+          held = current { H.stateCadence = (H.stateCadence current) { H.cadenceMovement = H.Unison } }
+      pure ((current, held : revChain, nonInvCount), diags)
     else do
       idx <- gammaIndexScaledWith gen ent (length finalPool)
       let nextCadence = fst (finalPool !! idx)
-          (newState, advTrace) = advanceStateTraced (pcKeySpelling pctx) walkCur nextCadence
+          (newState, advTrace) = advanceStateTraced frame (pcKeySpelling pctx) walkCur nextCadence
           newCounter = if H.isInversion nextCadence then 0 else nonInvCount + 1
 
-      let emitState = newState
-
-          -- Build diagnostics only when requested
-      let diags = case mVerbosity of
+      -- Build diagnostics only when requested;
+      -- made now: left to later, the choice between these two holds every
+      -- pool of the step until someone asks
+      let !diags = case mVerbosity of
             Nothing -> revDiags
             Just verbosity ->
               -- Candidates display: only chords actually present in finalPool
@@ -363,16 +390,17 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
                                                  , let s' = show cad, s' `elem` finalShows]
                   fallbackTop6' = take 6 [(s', score, cd, md, gd) | (cad, score, cd, md, gd) <- fallbackAll
                                                                   , let s' = show cad, s' `elem` finalShows]
-                  (renderedChord, transformTrace) = computeChordTrace verbosity emitState
+                  (renderedChord, transformTrace) = computeChordTrace verbosity newState
                   priorRoot = H.stateCadenceRoot current
                   priorRootPC = P.unPitchClass (P.pitchClass priorRoot)
-                  posteriorRoot = H.stateCadenceRoot emitState
+                  posteriorRoot = H.stateCadenceRoot newState
                   posteriorRootPC = P.unPitchClass (P.pitchClass posteriorRoot)
                   diag = StepDiagnostic
                     { sdStepNumber = stepNum
-                    , sdPriorCadence = show (extractCadence current)
+                    , sdPriorCadence = show (H.stateCadence current)
                     , sdPriorRoot = show priorRoot
                     , sdPriorRootPC = priorRootPC
+                    , sdPriorFrameRootPC = P.unPitchClass (H.frameRoot frame walkCur)
                     , sdSelectedDbIntervals = show (H.cadenceIntervals nextCadence)
                     , sdSelectedDbMovement = show (H.cadenceMovement nextCadence)
                     , sdSelectedDbFunctionality = H.cadenceFunctionality nextCadence
@@ -395,7 +423,6 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
                     , sdMode = Nothing
                     , sdStrataChroma = Nothing
                     , sdModeChroma = Nothing
-                    , sdSoftBoost = Nothing
                     , sdHarmonicRootPC = Nothing
                     , sdParentKey = Nothing
                     , sdModeResult = Nothing
@@ -404,7 +431,7 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
                     }
               in diag : revDiags
 
-      pure ((emitState, emitState : revChain, newCounter), diags)
+      pure ((newState, newState : revChain, newCounter), diags)
 
 -------------------------------------------------------------------------------
 -- Scoring and Selection
@@ -429,45 +456,37 @@ stepChainBody gen mVerbosity ent _context pctx ((current, revChain, nonInvCount)
 -- This ensures fallback cadences have real movements, enabling subsequent
 -- iterations to find graph matches and traverse freely.
 --
--- Reads 'pcSoftBoost' from the context and applies it multiplicatively to
--- @badness@ inside 'computeFallbackScoreWithBoost'. Values < 1.0 favour the
--- candidates (lower badness, higher score); = 1.0 is the no-op default.
---
 -- Returns IO [(Cadence, score, chordDiss, motionDiss, gammaDraw)]
 consonanceFallbackParsed :: GenIO -> H.CadenceState -> ParsedContext -> IO [(H.Cadence, Double, Double, Double, Double)]
 consonanceFallbackParsed gen currentState pctx =
-  let currentRoot = P.pitchClass (H.stateCadenceRoot currentState)
-      effectiveOvertones = IntSet.toList (pcEffectiveOvertones pctx)
+  let effectiveOvertones = IntSet.toList (pcEffectiveOvertones pctx)
       -- No dedup needed: overtoneSets emits distinct nCr combinations per
       -- root and each triad's head is its root, so the list is duplicate-free
       -- by construction.
       triads = concatMap (\r -> overtoneSets 3 [r] effectiveOvertones) effectiveOvertones
-      boost = pcSoftBoost pctx
   in do
       results <- mapM (\t -> do
-                         let cad = triadToCadenceFrom currentRoot t
-                         (score, cd, md, gd) <- computeFallbackScoreWithBoost gen currentRoot cad t boost
+                         let cad = triadToCadenceFrom (pcMovementFrame pctx) currentState t
+                         (score, cd, md, gd) <- computeFallbackScore gen cad t
                          pure (cad, score, cd, md, gd)
                        ) triads
       pure $ sortBy (compare `on` (\(_, s, _, _, _) -> Down s)) results
 
--- |Convert a triad (list of pitch classes) to a Cadence with movement from current root.
--- Movement is computed from currentRoot to the triad's root (head of sorted triad).
--- This matches legacy getCadenceOptions which uses toCadence to derive proper movements.
--- |Convert fallback triad (absolute pitch classes) to Cadence with zero-form normalization.
--- Applies H.zeroFormPC to ensure all fallback-generated cadences store relative intervals,
--- matching database format. This guarantees naming consistency across all cadence sources.
--- IMPORTANT: overtoneSets generates [root, note1, note2] with root FIRST.
--- We must use the first element as root, not the minimum!
-triadToCadenceFrom :: P.PitchClass -> [Int] -> H.Cadence
-triadToCadenceFrom currentRoot pitches =
-  let triadRoot = P.mkPitchClass (case pitches of { (p : _) -> p; [] -> 0 })  -- First element from overtoneSets is the root
-      movement = H.toMovement currentRoot triadRoot
-      -- Zero-form normalization: [P 4,P 7,P 11] → [P 0,P 3,P 7]
-      -- zeroFormPC subtracts first element and sorts, so don't pre-sort!
-      pcs = H.zeroFormPC (map P.mkPitchClass pitches)
-      functionality = H.toFunctionality pcs
-  in H.Cadence functionality movement pcs
+-- |Convert a fallback triad (absolute pitch classes, bass FIRST as
+-- 'overtoneSets' emits them) to a cadence shaped like a graph node: the
+-- intervals in zero form on the bass, the name the corpus stores for that
+-- form, and the movement that reaches it from the current state in the
+-- walk's frame. Its 'show' is then a real graph key wherever the corpus
+-- holds that arrival, so the step after a fallback pick fetches the
+-- continuations of the chord that was played.
+triadToCadenceFrom :: H.MovementFrame -> H.CadenceState -> [Int] -> H.Cadence
+triadToCadenceFrom frame current pitches =
+  let bass = P.flat (P.mkPitchClass (case pitches of { (p : _) -> p; [] -> 0 }))
+      -- zeroFormPC subtracts the first element and sorts, so don't pre-sort!
+      pcs  = H.zeroFormPC (map P.mkPitchClass pitches)
+      name = H.corpusFunctionality pcs
+      landed = H.CadenceState (H.Cadence name H.Unison pcs) bass H.FlatSpelling
+  in H.Cadence name (H.movementBetween frame current landed) pcs
 
 -------------------------------------------------------------------------------
 -- Fallback Scoring
@@ -496,13 +515,8 @@ triadToCadenceFrom currentRoot pitches =
 --
 -- This prevents score clustering and eliminates the need for pool size limits.
 -- Returns IO (finalScore, chordDiss, motionDiss, gammaDraw)
---
--- @boost@ is a multiplicative soft-boost on @badness@: values below 1.0
--- favour the candidate (lower badness → higher score); 1.0 is the no-op;
--- values above 1.0 disfavour. Used by 'Harmonic.Framework.Builder.genP' to
--- bias candidates toward strata\/tristrata continuity via 'pcSoftBoost'.
-computeFallbackScoreWithBoost :: GenIO -> P.PitchClass -> H.Cadence -> [Int] -> Double -> IO (Double, Double, Double, Double)
-computeFallbackScoreWithBoost gen _currentRoot cad triad boost = do
+computeFallbackScore :: GenIO -> H.Cadence -> [Int] -> IO (Double, Double, Double, Double)
+computeFallbackScore gen cad triad = do
   -- Chord vertical dissonance (raw Hindemith score)
   let chordDiss = fromIntegral (dissonanceScore triad) :: Double
 
@@ -513,9 +527,8 @@ computeFallbackScoreWithBoost gen _currentRoot cad triad boost = do
   -- Draw gamma sample for entropy (minimum entropy: shape=1.01)
   gammaDraw <- Dist.gamma 1.01 1.0 gen
 
-  -- Multiplicative badness: all three factors contribute, soft-boost
-  -- applied as an additional multiplicative term.
-  let badness = chordDiss * motionDiss * (gammaDraw + 1.0) * boost
+  -- Multiplicative badness: all three factors contribute.
+  let badness = chordDiss * motionDiss * (gammaDraw + 1.0)
 
       -- Final score: 10000 - badness (higher is better)
       finalScore = 10000.0 - badness
@@ -572,31 +585,21 @@ applyDriftFilter direction currentState pool =
 -- classes, anywhere in the chord — root or upper voices).
 -- Preferred tones (@?@ suffix in input) are applied when doing so leaves at
 -- least @minPedalPool@ candidates; otherwise they are relaxed and only required
--- tones are enforced. Safety fallback: never returns an empty pool.
+-- tones are enforced. A pedal no candidate can hold is given up for the
+-- step: the filter never returns an empty pool.
 applyPedalFilter :: ParsedContext -> H.CadenceState -> [(H.Cadence, a)] -> [(H.Cadence, a)]
 applyPedalFilter pctx currentState pool
   | IntSet.null req && IntSet.null pref = pool
   | otherwise =
-      let cadenceAbsPCs cadence =
-            let (movement, chord) = H.deconstructCadence cadence
-                prevRoot = P.pitchClass (H.stateCadenceRoot currentState)
-                newRoot = case movement of
-                  H.Unison   -> prevRoot
-                  H.Tritone  -> P.transpose 6 prevRoot
-                  H.Asc pc   -> P.transpose (P.unPitchClass pc) prevRoot
-                  H.Desc pc  -> P.transpose (negate $ P.unPitchClass pc) prevRoot
-                  H.Empty    -> prevRoot
-                rootInt   = fromIntegral (P.unPitchClass newRoot)
-                chordInts = map (fromIntegral . P.unPitchClass) chord
-            in IntSet.fromList $ map (\i -> (i + rootInt) `mod` 12) chordInts
+      let cadenceAbsPCs = IntSet.fromList . arrivalPitches (pcMovementFrame pctx) currentState
           combined     = IntSet.union req pref
           reqFiltered  = filter (IntSet.isSubsetOf req     . cadenceAbsPCs . fst) pool
           combFiltered = filter (IntSet.isSubsetOf combined . cadenceAbsPCs . fst) pool
           result
-            | IntSet.null pref                     = reqFiltered
-            | length combFiltered >= minPedalPool  = combFiltered
-            | not (null reqFiltered)               = reqFiltered
-            | otherwise                            = pool   -- safety
+            | not (IntSet.null pref)
+              && length combFiltered >= minPedalPool = combFiltered
+            | not (null reqFiltered)                 = reqFiltered
+            | otherwise                              = pool
       in result
   where
     req  = pcPedalRequired pctx
@@ -612,38 +615,13 @@ minPedalPool = 10
 -- R Constraint Filtering
 -------------------------------------------------------------------------------
 
--- |Apply R constraints, with an optional bass target override.
--- When bassTarget is Just, only candidates whose bass matches the target pass.
-applyRConstraintsWithTarget :: Maybe Int
-                            -> ParsedContext
-                            -> H.CadenceState
-                            -> [(H.Cadence, a)]
-                            -> [(H.Cadence, a)]
-applyRConstraintsWithTarget bassTarget pctx currentState =
-  filter (matchesContextWithTarget bassTarget pctx currentState . fst)
-
 -- |Core filter with optional bass target override from rise\/fall direction.
 -- When bassTarget is Just, the bass note must equal the target exactly.
 -- When Nothing, falls back to the standard set-membership check.
 matchesContextWithTarget :: Maybe Int -> ParsedContext -> H.CadenceState -> H.Cadence -> Bool
 matchesContextWithTarget bassTarget pctx currentState cadence =
-  let (movement, chord) = H.deconstructCadence cadence
-
-      -- Compute current root from previous state + movement
-      prevRoot = P.pitchClass (H.stateCadenceRoot currentState)
-      currentRoot = case movement of
-        H.Unison -> prevRoot
-        H.Tritone -> P.transpose 6 prevRoot
-        H.Asc pc -> P.transpose (P.unPitchClass pc) prevRoot
-        H.Desc pc -> P.transpose (negate $ P.unPitchClass pc) prevRoot
-        H.Empty -> prevRoot
-
-      -- Convert chord intervals to Int for transposition
-      chordInts = map (fromIntegral . P.unPitchClass) chord
-      currentRootInt = fromIntegral (P.unPitchClass currentRoot)
-
-      -- Transpose relative intervals (zero-form) to absolute pitches
-      absolutePitches = map (\interval -> (interval + currentRootInt) `mod` 12) chordInts
+  let -- The candidate's pitch classes as it would sound after this state
+      absolutePitches = arrivalPitches (pcMovementFrame pctx) currentState cadence
 
       -- Bass note is the FIRST interval (fundamental), not minimum!
       bassInt = case absolutePitches of { [] -> 0; (p : _) -> p }
@@ -673,17 +651,26 @@ matchesContextWithTarget bassTarget pctx currentState cadence =
 -- State Advancement
 -------------------------------------------------------------------------------
 
+-- |A cadence's pitch classes as it would sound after a state, bass first.
+-- Every filter and the advance itself place the next chord through
+-- 'H.arrivalBass', so they cannot disagree about where a candidate lands.
+arrivalPitches :: H.MovementFrame -> H.CadenceState -> H.Cadence -> [Int]
+arrivalPitches frame current next =
+  let bass = P.unPitchClass (H.arrivalBass frame current next)
+  in [ (P.unPitchClass i + bass) `mod` 12 | i <- H.cadenceIntervals next ]
+
 -- |Advance the CadenceState with full trace of intermediate values
 -- Used for maximum verbosity diagnostics (gen'')
 -- Enharmonic spelling is inferred from the new chord's absolute pitch content
 -- using the 3-layer inferSpelling system (3-set match → 2-set match → root fallback).
-advanceStateTraced :: Maybe H.EnharmonicSpelling -> H.CadenceState -> H.Cadence -> (H.CadenceState, AdvanceTrace)
-advanceStateTraced keyBias currentState newCadence =
-  let currentRoot = H.stateCadenceRoot currentState
-      currentRootPC = P.pitchClass currentRoot
+advanceStateTraced :: H.MovementFrame -> Maybe H.EnharmonicSpelling -> H.CadenceState -> H.Cadence -> (H.CadenceState, AdvanceTrace)
+advanceStateTraced frame keyBias currentState newCadence =
+  let currentRootPC = P.pitchClass (H.stateCadenceRoot currentState)
       movement = H.cadenceMovement newCadence
       movementInterval = H.fromMovement movement
-      newRootPC = currentRootPC + movementInterval
+      -- The state's root field is the chord's BASS: an inverted arrival
+      -- sits its inversion offset below the root the movement lands on.
+      newRootPC = H.arrivalBass frame currentState newCadence
       -- Infer spelling from the new chord's absolute pitches
       tones = map P.unPitchClass $ H.cadenceIntervals newCadence
       absolutePitches = map (\t -> (t + P.unPitchClass newRootPC) `mod` 12) tones
@@ -709,29 +696,19 @@ advanceStateTraced keyBias currentState newCadence =
       enharmName = case newSpelling of
         H.FlatSpelling -> "flat"
         H.SharpSpelling -> "sharp"
+      leftRoot = H.frameRoot frame currentState
       trace = AdvanceTrace
-        { atCurrentRoot = show currentRoot
-        , atCurrentRootPC = P.unPitchClass currentRootPC
+        { atCurrentRoot = show (H.enharmonicFunc (H.stateSpelling currentState) leftRoot)
+        , atCurrentRootPC = P.unPitchClass leftRoot
         , atMovement = show movement
         , atMovementInterval = P.unPitchClass movementInterval
-        , atNewRootPC = P.unPitchClass newRootPC
+        , atNewRootPC = P.unPitchClass (H.frameRoot frame newState)
+        , atNewBassPC = P.unPitchClass newRootPC
         , atEnharmFunc = enharmName
-        , atNewRoot = show newRoot
+        , atNewRoot = show (H.enharmonicFunc newSpelling (H.frameRoot frame newState))
+        , atNewBass = show newRoot
         }
   in (newState, trace)
-
--------------------------------------------------------------------------------
--- Extraction and Conversion
--------------------------------------------------------------------------------
-
--- |Extract Cadence from CadenceState
-extractCadence :: H.CadenceState -> H.Cadence
-extractCadence = H.stateCadence
-
--- |Convert a chain of CadenceStates to a Progression
-chainToProgression :: [H.CadenceState] -> Prog.Progression
-chainToProgression = Prog.fromCadenceStates
-
 
 -------------------------------------------------------------------------------
 -- Context-aware starting cue
@@ -741,7 +718,8 @@ chainToProgression = Prog.fromCadenceStates
 -- its named root. Triad-sized states re-name through the display seam's
 -- own chord builder ('H.fromCadenceState'), whose functionality carries
 -- an @Inv@ tag for every recognised inversion shape (maj\/min\/dim first
--- and second inversions, the sus4 inversions) — the same tags that make
+-- and second inversions; the sus shapes @[0,2,7]@ and @[0,5,10]@ name as
+-- @sus2@ and @7sus4no5@ and carry none) — the same tags that make
 -- 'Harmonic.Rules.Types.Progression.showTriad' render a slash chord. A
 -- bare @\'\/\'@ test would misfire: @sus2\/4@ names carry the character
 -- without being slash chords. Extended states pass — no triad-inversion
@@ -807,26 +785,47 @@ tonalStartCue gc
     pctx = parseContextOnce (_gcTonal gc)
 
 
--- |Count the bars of a finished progression that move AGAINST an active
--- rise\/fall spec — the post-hoc compliance measure the multi-attempt
--- ranker prefers on. Judged from each bar's stored arrival movement
--- ('H.cadenceMovement' of bars 2..N), which is exact where pitch-class
--- distance is ambiguous (a desc-7 arrival IS a fall, though its PC lands
--- a 4th up). Unison\/pedal and tritone arrivals count as violations
--- under either kind — neither moves in the spec's direction. No spec,
--- or an optional (@?@) spec whose steps may legitimately skip, counts
--- nothing. The walk's relaxation ladder still runs per step; this only
--- lets @attempt N K@ prefer the walks where relaxation never had to
--- surrender the direction — K buys rule character, not just score.
-directionViolations :: ParsedContext -> Prog.Progression -> Int
-directionViolations pctx prog =
+-- |How many of a walk's steps broke a non-optional rise\/fall spec: the
+-- compliance measure 'Harmonic.Framework.Builder.attempt' ranks by before score. The walk is named
+-- by the bar its first step wrote and the number of steps it took (bar 2
+-- and one fewer than the bars for a whole generation; the range for a
+-- regeneration, which may wrap), and only its own steps are judged.
+--
+-- A step is judged on the bass it leaves and the bass it arrives on, the
+-- way the walk judges a candidate: it keeps the spec when it lands on its
+-- own target (the nth allowed root above or below, which may lie more
+-- than a tritone away), or when its bass moves the asked way along the
+-- shorter path. The target is the step's own: a rotation (@rise\<1 6\>@)
+-- gives each step one choice, as 'resolveBassDirection' deals them, and
+-- a step is not excused by landing on another step's. A random pick
+-- (@rise\<1,6\>@) may have drawn any of its choices. A stored movement
+-- cannot serve: in the root frame an inverted arrival's movement is its
+-- root's, not its bass's. A repeated bass and a tritone keep neither
+-- kind. No spec, or an optional (@?@) spec whose steps may legitimately
+-- skip, counts nothing. The walk's relaxation ladder still runs per
+-- step; this only lets @attempt N K@ prefer the walks where relaxation
+-- never had to surrender the direction — K buys rule character, not just
+-- score.
+directionViolations :: ParsedContext -> Int -> Int -> Prog.Progression -> Int
+directionViolations pctx firstBar steps prog =
   case pcBassDirectionSpec pctx of
-    Just spec | not (bdsOptional spec) ->
-      let movements = map (H.cadenceMovement . H.stateCadence)
-                          (drop 1 (toList (Prog.unProgression prog)))
-          ok m = case (bdsKind spec, m) of
+    Just spec | not (bdsOptional spec), n > 1 ->
+      let nth = case bdsKind spec of { RiseK -> nthAbove; FallK -> nthBelow }
+          cs  = bdsChoices spec
+          choicesAt j = case bdsSelector spec of
+            BDRotate | not (null cs) -> [cs !! (j `mod` length cs)]
+            _                        -> cs
+          onTarget j a b = any (\c -> nth c a (pcAllowedBassNotes pctx) == b) (choicesAt j)
+          asAsked a b = case (bdsKind spec, H.toMovement (P.mkPitchClass a) (P.mkPitchClass b)) of
             (FallK, H.Desc _) -> True
             (RiseK, H.Asc _)  -> True
             _                 -> False
-      in length (filter (not . ok) movements)
+          ok j = let i = (firstBar - 1 + j) `mod` n
+                     a = basses !! ((i - 1) `mod` n)
+                     b = basses !! i
+                 in onTarget j a b || asAsked a b
+      in length (filter (not . ok) [0 .. steps - 1])
     _ -> 0
+  where
+    basses = map (P.unPitchClass . P.pitchClass . H.stateCadenceRoot) (toList (Prog.unProgression prog))
+    n = length basses

@@ -36,8 +36,10 @@ module Harmonic.Framework.Builder.Types
 
     -- * Generation Configuration (Modifier-Based API)
   , Verbosity(..)
+  , diagLevelOf
   , GenConfig(..)
   , GenMode(..)
+  , TransitionSource
 
     -- * Diagnostics Types
   , TransformTrace(..)
@@ -54,12 +56,13 @@ import qualified Data.Text as T
 import           Data.Text (Text)
 
 import qualified Harmonic.Rules.Types.Harmony as H
+import qualified Harmonic.Evaluation.Database.Query as Q
 import qualified Harmonic.Rules.Types.Pitch as P
 import qualified Harmonic.Rules.Types.Progression as Prog
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import qualified Harmonic.Rules.Types.Scale as Sc
 import qualified Harmonic.Evaluation.Scoring.Progression as PS
-import           Harmonic.Rules.Constraints.Filter (parseOvertones', parseKey, isWildcard, resolveRoots, unrecognizedTokens, parseGeneralToken, parseUnifiedToken,
+import           Harmonic.Rules.Constraints.Filter (parseOvertones, parseKey, isWildcard, resolveRoots, unrecognizedTokens, parseGeneralToken, parseUnifiedToken,
                                                      BassDirection(..), BassDirectionSpec(..),
                                                      BDKind(..), BDSelector(..),
                                                      parseBassDirectionSpec, stripDirectionToken,
@@ -76,13 +79,15 @@ import           Harmonic.Rules.Constraints.Filter (parseOvertones', parseKey, i
 --
 -- Three-part filtering system:
 --   * overtones: Pitch candidate set (e.g., "E A D G" for bass tuning overtones)
---   * key: Key filter applied to candidates (e.g., "C", "#", "bb" for key signature)
---   * roots: Root\/bass candidate set (e.g., "E F# G" for valid root notes)
+--   * key: Key filter applied to candidates: a numbered signature for a
+--     major scale ("0#", "1#", "2b"); a note name is that one pitch
+--   * roots: Root\/bass candidate set (e.g., "E F# G", or "1#" for a key's roots)
 --
--- Filters use "*" as wildcard (match all). Format matches legacy Overtone.hs notation.
+-- Filters use "*" as wildcard (match all). A blank string is not a
+-- wildcard: it allows no pitch.
 data HarmonicContext = HarmonicContext
   { _hcOvertones        :: Text   -- ^ Filter by overtone content ("*" = all)
-  , _hcKey              :: Text   -- ^ Filter by key signature ("C", "#", "bb", "*")
+  , _hcKey              :: Text   -- ^ Filter by key signature ("0#", "1#", "2b", "*")
   , _hcRoots            :: Text   -- ^ Filter by root notes ("*" = all)
   , _hcDrift            :: Drift  -- ^ Dissonance drift direction
   , _hcInversionSpacing :: Int    -- ^ Minimum non-inversions between inversions (default 0)
@@ -98,6 +103,7 @@ instance Show HarmonicContext where
     , driftStr (_hcDrift ctx)
     , invStr (_hcInversionSpacing ctx)
     , pedalStr (_hcPedal ctx)
+    , tristrataStr (_hcTristrata ctx)
     ]
     where
       driftStr Free      = ""
@@ -106,18 +112,19 @@ instance Show HarmonicContext where
       invStr 0 = ""
       invStr n = "inv skip " ++ show n
       pedalStr t = if T.null (T.strip t) then "" else "pedal " ++ T.unpack t
+      tristrataStr t = if T.null (T.strip t) then "" else "tristrata " ++ T.unpack t
 
 -- |Constructor for HarmonicContext.
 --
 -- Arguments:
 --   * overtones: Pitch set filter ("E A D G", "C", "*")
---   * key: Key signature filter ("C", "#", "bb", "Am", "*")
+--   * key: Key signature filter ("0#", "1#", "2b", "*")
 --   * roots: Root notes filter ("E F# G", "1#", "*")
 --
 -- Example:
---   harmonicContext "*" "*" "*"       -- No filtering (all candidates)
---   harmonicContext "E A D G" "C" "*" -- Bass tuning, C major key
---   harmonicContext "*" "#" "E G"     -- G major key, E\/G roots only
+--   harmonicContext "*" "*" "*"        -- No filtering (all candidates)
+--   harmonicContext "E A D G" "0#" "*" -- Bass tuning, C major key
+--   harmonicContext "*" "1#" "E G"     -- G major key, E\/G roots only
 -- String (not Text) so editor plugins that wrap literals in Tidal's
 -- @deltaContext@ (which has a Stringy String instance but no Text one)
 -- can pass filter strings straight through.
@@ -227,7 +234,8 @@ hcPedal p ctx = ctx { _hcPedal = T.pack p }
 -- @"1 2 5"@      — whitelist multiple tristrata.
 -- @"[1,2,5]"@    — bracket form accepted.
 --
--- Parsed via 'Sc.parseTristrataList'; unknown tokens are silently discarded.
+-- Parsed via 'Sc.parseTristrataList'; a token that is not an index 1..12 is
+-- named in a warning and takes no part in the lock.
 hcTristrata :: String -> HarmonicContext -> HarmonicContext
 hcTristrata t ctx = ctx { _hcTristrata = T.pack t }
 
@@ -250,32 +258,36 @@ data ParsedContext = ParsedContext
   , pcPedalRequired      :: !IntSet.IntSet  -- ^ Pitch classes that must be present in every chord
   , pcPedalPreferred     :: !IntSet.IntSet  -- ^ Preferred pitch classes (relaxed if pool too small)
   , pcAllowedTristrata   :: ![Sc.Tristrata] -- ^ Tristrata allow-list ('Harmonic.Framework.Builder.genP' only; default = all 12)
-  , pcSoftBoost          :: !Double         -- ^ Multiplier applied to @badness@ at candidate-scoring time. Default 1.0 (no effect). 'Harmonic.Framework.Builder.genP' sets this per bar based on (s', t') continuity against the prior bar.
-  , pcStrictContainment  :: !Bool           -- ^ When 'True', every absolute PC of a candidate cadence (including the bass) must be a member of 'pcEffectiveOvertones'. Default 'False' preserves the legacy bass-exemption behaviour for 'Harmonic.Framework.Builder.gen'. @runStrataGen@ sets 'True' per bar to enforce single-strata containment.
+  , pcMovementFrame      :: !H.MovementFrame -- ^ What the candidates' movements measure. Default 'H.RootMotion', the classical graph's frame; the jazz walk sets 'H.BassMotion'.
+  , pcStrictContainment  :: !Bool           -- ^ When 'True', every absolute PC of a candidate cadence (including the bass) must be a member of 'pcEffectiveOvertones'. Default 'False': 'Harmonic.Framework.Builder.gen' lets the bass stand outside the overtone set. @runStrataGen@ sets 'True' per bar to enforce single-strata containment.
   , pcKeySpelling        :: !(Maybe H.EnharmonicSpelling) -- ^ Enharmonic side implied by the declared key signature ('Nothing' for wildcard \/ 0-accidental \/ C). When present it overrides per-bar spelling inference — a five-flat context never prints F#.
-  , pcWarnings           :: ![String]       -- ^ Filter tokens no parser recognised (the silent-[] convention would otherwise drop them without a trace). Printed once per generation by the Builder facade.
+  , pcWarnings           :: ![String]       -- ^ What the filter strings could not mean: tokens no parser recognised (the silent-[] convention would otherwise drop them without a trace), blank filters, and filters that leave no chord to build. Printed once per generation by the Builder facade.
   }
 
 -- |Parse pedal tone string into required and preferred IntSets.
--- Tokens ending in @?@ are preferred; all others are required.
--- Invalid note names are silently ignored.
+-- Tokens ending in @?@ are preferred; all others are required. A token
+-- that is not a note name takes no part ('pedalRejects' names it).
 parsePedalTones :: Text -> (IntSet.IntSet, IntSet.IntSet)
-parsePedalTones input
-  | T.null (T.strip input) = (IntSet.empty, IntSet.empty)
-  | otherwise =
-      let tokens = T.words input
-          classify t
-            | T.isSuffixOf "?" t = (False, noteNameToPitchClass (T.init t))
-            | otherwise          = (True,  noteNameToPitchClass t)
-          pairs = map classify tokens
-          required  = IntSet.fromList [pc | (True,  Just pc) <- pairs]
-          preferred = IntSet.fromList [pc | (False, Just pc) <- pairs]
-      in (required, preferred)
+parsePedalTones input =
+  let pairs = map pedalToken (T.words input)
+      required  = IntSet.fromList [pc | (True,  Just pc) <- pairs]
+      preferred = IntSet.fromList [pc | (False, Just pc) <- pairs]
+  in (required, preferred)
+
+-- |A pedal token as (required?, its pitch class if it is a note name).
+pedalToken :: Text -> (Bool, Maybe Int)
+pedalToken t
+  | T.isSuffixOf "?" t = (False, noteNameToPitchClass (T.init t))
+  | otherwise          = (True,  noteNameToPitchClass t)
+
+-- |Pedal tokens that are not a note name.
+pedalRejects :: Text -> [Text]
+pedalRejects input = [ t | t <- T.words input, snd (pedalToken t) == Nothing ]
 
 -- |Parse a HarmonicContext once into efficient lookup structures.
 parseContextOnce :: HarmonicContext -> ParsedContext
 parseContextOnce ctx =
-  let rawOvertones = parseOvertones' 3 (_hcOvertones ctx)
+  let rawOvertones = parseOvertones (_hcOvertones ctx)
       keyPcs = parseKey (_hcKey ctx)
       keyWild = isWildcard (_hcKey ctx)
       effectiveOvertones = if keyWild
@@ -300,14 +312,64 @@ parseContextOnce ctx =
         [ "⚠ " ++ label ++ ": unrecognised token '" ++ T.unpack t
           ++ "' in \"" ++ T.unpack raw ++ "\" (ignored)"
         | t <- toks ]
+      -- A blank filter is not a wildcard: it allows no pitch at all.
+      blank label raw =
+        [ "⚠ " ++ label ++ ": a blank filter allows no pitch at all — write \"*\" for no constraint"
+        | T.null (T.strip raw) ]
+      effective = IntSet.fromList effectiveOvertones
+      basses    = IntSet.fromList allowedBassNotes
+      rootsWild = isWildcard rootsStripped
+      anyBlank  = any (T.null . T.strip) [_hcOvertones ctx, _hcKey ctx, rootsStripped]
+      -- A rise or fall target is let in from outside the tone set, so
+      -- with a direction a chord needs only two tones from it.
+      needed    = maybe 3 (const 2) bassDirSpec
+      -- Filters that read cleanly and still leave no chord to build.
+      noChord
+        | anyBlank = []
+        | IntSet.size effective < needed =
+            [ "⚠ context: overtones and key together leave " ++ show (IntSet.size effective)
+              ++ " pitch class(es) — no chord fits" ]
+        | not rootsWild && bassDirSpec == Nothing
+            && IntSet.null (IntSet.intersection basses effective) =
+            [ "⚠ roots: none of the roots is among the tones the overtones and key allow — no chord fits" ]
+        | otherwise = []
+      -- A required pedal tone outside the tones a chord may use can sound
+      -- in no chord; the walk then gives it up at every step. Under a rise
+      -- or fall the bass may leave the tone set for an allowed root, so
+      -- those count as reachable.
+      reachable = case bassDirSpec of
+        Nothing -> effective
+        Just _  -> effective `IntSet.union` basses
+      strayPedal =
+        [ "⚠ pedal: " ++ unwords [ T.unpack t | t <- T.words (_hcPedal ctx)
+                                 , (True, Just pc) <- [pedalToken t]
+                                 , not (IntSet.member pc reachable) ]
+          ++ " lies outside the tones the overtones and key allow — no chord can hold it"
+        | not anyBlank
+        , not (IntSet.null (pedalReq `IntSet.difference` reachable)) ]
+      -- A triad has three tones: a fourth required tone is given up at
+      -- every step of every walk but the jazz one, whose chords run larger.
+      crowdedPedal =
+        [ "⚠ pedal: " ++ show (IntSet.size pedalReq) ++ " required tones — a triad holds three, so only genJ's larger chords can hold them all (mark the others preferred with ?)"
+        | IntSet.size pedalReq > 3 ]
       warnings =
            warnFor "overtones" (_hcOvertones ctx)
-             (unrecognizedTokens (parseGeneralToken 3) False (_hcOvertones ctx))
+             (unrecognizedTokens parseGeneralToken False (_hcOvertones ctx))
         ++ warnFor "key" (_hcKey ctx)
              (unrecognizedTokens parseUnifiedToken False (_hcKey ctx))
         ++ (if rootsMagic then []
             else warnFor "roots" rootsRaw
                    (unrecognizedTokens parseUnifiedToken True rootsRaw))
+        ++ warnFor "pedal" (_hcPedal ctx) (pedalRejects (_hcPedal ctx))
+        ++ warnFor "tristrata" (_hcTristrata ctx)
+             (map T.pack (Sc.tristrataRejects (T.unpack (_hcTristrata ctx))))
+        ++ blank "overtones" (_hcOvertones ctx)
+        ++ blank "key" (_hcKey ctx)
+        ++ [ "⚠ roots: \"" ++ T.unpack rootsRaw ++ "\" names no roots — write \"*\" before the direction for any root"
+           | T.null (T.strip rootsStripped) ]
+        ++ noChord
+        ++ strayPedal
+        ++ crowdedPedal
   in ParsedContext
     { pcEffectiveOvertones = IntSet.fromList effectiveOvertones
     , pcAllowedBassNotes   = IntSet.fromList allowedBassNotes
@@ -321,7 +383,7 @@ parseContextOnce ctx =
     , pcPedalRequired      = pedalReq
     , pcPedalPreferred     = pedalPref
     , pcAllowedTristrata   = allowedTS
-    , pcSoftBoost          = 1.0
+    , pcMovementFrame      = H.RootMotion
     , pcStrictContainment  = False
     , pcKeySpelling        = keySpellingOf (_hcKey ctx)
     , pcWarnings           = warnings
@@ -366,6 +428,14 @@ keySpellingOf raw
 -- |Verbosity level for generation output.
 data Verbosity = Silent | Standard | Verbose deriving (Show, Eq)
 
+-- |Per-step diagnostic collection level for a 'Verbosity': Silent
+-- collects nothing (nothing would render it), Standard the step trace,
+-- Verbose the full transform\/advance traces.
+diagLevelOf :: Verbosity -> Maybe Int
+diagLevelOf Silent   = Nothing
+diagLevelOf Standard = Just 1
+diagLevelOf Verbose  = Just 2
+
 -- |Generation mode.
 data GenMode
   = Fresh                                      -- ^ Standard gen (new progression)
@@ -397,14 +467,23 @@ data GenConfig = GenConfig
   , _gcLenOverride :: Maybe Int           -- ^ Set by relStrata \/ absStrata; shadows _gcLen unless len called later
   , _gcRelStrata   :: Maybe [Int]         -- ^ Per-bar position (1..3) in active tristrata
   , _gcAbsStrata   :: Maybe [Sc.StrataLabel] -- ^ Per-bar absolute strata label
-  , _gcBoostSame   :: Double              -- ^ same-strata continuity multiplier (default 0.90)
-  , _gcBoostFlip   :: Double              -- ^ flip-flop bias multiplier        (default 0.80)
-  , _gcBoostTri    :: Double              -- ^ same-tristrata bias multiplier   (default 0.70)
+  , _gcBoostSame   :: Double              -- ^ the strata walk's lean toward staying on a strata (default 0.90; below 1 leans toward)
+  , _gcBoostFlip   :: Double              -- ^ its lean toward returning to the strata of two bars before (default 0.80)
+  , _gcBoostTri    :: Double              -- ^ its lean toward keeping the tristrata (default 0.70)
   , _gcSteer       :: Double              -- ^ genJ classical-steer boost strength (default 3.0 — initial calibration; a fully-matched candidate is lifted ~(1+strength)x, several ranks up a Zipf-shaped pool)
   , _gcMaxAttempts   :: Int               -- ^ Maximum generation attempts in rank-and-select (default 1: single-pass behaviour)
   , _gcViableTarget  :: Int               -- ^ Stop early once this many viable attempts have been collected (default 1)
   , _gcViabilityFloor :: Double           -- ^ Minimum 'Harmonic.Evaluation.Scoring.Progression.totalScore' for an attempt to count as viable (default 0.5). Setting 0 recovers structural-only viability.
+  , _gcNotes       :: [String]            -- ^ What a modifier could not read in its argument, printed once with the result (default: none)
+  , _gcSource      :: Maybe TransitionSource -- ^ The graph source a multi-attempt run opens once and hands to every attempt's walk and to the scorer, so a node is asked for once ('Nothing': each walk opens its own)
+  , _gcSeekSplit   :: Maybe Q.SeekSplit   -- ^ The seek string resolved against both graphs. A multi-attempt jazz run resolves it once and hands it to every attempt (default: unresolved)
   }
+
+-- |How a walk key resolves to scored transitions: THE seam between the
+-- step engine and any particular graph (or none). Sources return
+-- positive scores sorted highest first — exactly the contract
+-- @stepChainBody@ documents for its @transitions@ argument.
+type TransitionSource = T.Text -> IO [(H.Cadence, Double)]
 
 -------------------------------------------------------------------------------
 -- Diagnostics Types
@@ -431,13 +510,15 @@ data TransformTrace = TransformTrace
 -- |Advance trace captures intermediate values in root advancement.
 -- Used for maximum verbosity debugging (gen'').
 data AdvanceTrace = AdvanceTrace
-  { atCurrentRoot       :: String    -- ^ Starting root note name
-  , atCurrentRootPC     :: Int       -- ^ Starting root pitch class
+  { atCurrentRoot       :: String    -- ^ Note name of the root the movement leaves (the harmonic root in the root frame, the bass in the bass frame)
+  , atCurrentRootPC     :: Int       -- ^ Its pitch class
   , atMovement          :: String    -- ^ Movement string (e.g., "asc 3")
-  , atMovementInterval  :: Int       -- ^ Interval as semitones (signed)
-  , atNewRootPC         :: Int       -- ^ Computed new root PC (mod 12)
+  , atMovementInterval  :: Int       -- ^ The movement as semitones upward (mod 12)
+  , atNewRootPC         :: Int       -- ^ The root the movement arrives on (mod 12)
+  , atNewBassPC         :: Int       -- ^ The bass the new chord sits on: its root, or below it by the inversion offset
+  , atNewBass           :: String    -- ^ That bass's note name
   , atEnharmFunc        :: String    -- ^ "flat" or "sharp"
-  , atNewRoot           :: String    -- ^ Final root note name
+  , atNewRoot           :: String    -- ^ Note name of the root the movement arrives on
   } deriving (Show, Eq)
 
 -- |Diagnostic information for a single generation step
@@ -447,6 +528,7 @@ data StepDiagnostic = StepDiagnostic
   , sdPriorCadence    :: String           -- ^ Prior cadence show representation
   , sdPriorRoot       :: String           -- ^ Prior root note
   , sdPriorRootPC     :: Int              -- ^ Prior root PC (0-11)
+  , sdPriorFrameRootPC :: Int             -- ^ The pitch class the step's movements leave from: the prior bar's harmonic root in the root frame, its bass in the bass frame
   -- SELECTED FROM DB
   , sdSelectedDbIntervals :: String       -- ^ Selected cadence intervals from DB (zero-form)
   , sdSelectedDbMovement  :: String       -- ^ Selected movement from DB
@@ -474,10 +556,9 @@ data StepDiagnostic = StepDiagnostic
   , sdTristrataIdx    :: Maybe Int               -- ^ 1-based index into 'Sc.validTristrata'
   , sdTristrata       :: Maybe Sc.Tristrata      -- ^ Active tristrata for this bar
   , sdStrataLabel     :: Maybe Sc.StrataLabel    -- ^ Selected strata for this bar
-  , sdMode            :: Maybe Sc.Mode           -- ^ Pair-union mode (strata_prev ∪ strata_curr). 'Nothing' when the bar's 'sdModeResult' is 'Harmonic.Rules.Types.Scale.ModeInvalid' (override-driven 6-PC overlap that doesn't classify as a 7-PC mode).
+  , sdMode            :: Maybe Sc.Mode           -- ^ Pair-union mode (strata_prev ∪ strata_curr). 'Nothing' when the bar's 'sdModeResult' is 'Harmonic.Rules.Types.Scale.ModeInvalid' (an overlap that doesn't classify as a 7-PC mode).
   , sdStrataChroma    :: Maybe [P.PitchClass]    -- ^ 5-PC strata chroma
-  , sdModeChroma      :: Maybe [P.PitchClass]    -- ^ Mode\/overlap chroma — 7 PCs for 'Harmonic.Rules.Types.Scale.ModeOk', 6 PCs for override-driven 'Harmonic.Rules.Types.Scale.ModeInvalid' bars.
-  , sdSoftBoost       :: Maybe Double            -- ^ Boost product applied this bar
+  , sdModeChroma      :: Maybe [P.PitchClass]    -- ^ Mode\/overlap chroma — 7 PCs for 'Harmonic.Rules.Types.Scale.ModeOk', the overlap as it stands for 'Harmonic.Rules.Types.Scale.ModeInvalid'.
   , sdHarmonicRootPC  :: Maybe Int               -- ^ Triad's harmonic root PC (post-detectInversion). 'sdPosteriorRootPC' is the cadence's stored root, which for inversions is the bass — for the strata pivot we want this field instead.
   , sdParentKey       :: Maybe (P.PitchClass, Sc.ScaleFamily) -- ^ Parent key (root, family) of 'sdMode'
   , sdModeResult      :: Maybe Sc.ModeResult     -- ^ Raw mode classification result; 'Harmonic.Rules.Types.Scale.ModeInvalid' surfaces overlap PCs to the renderer
@@ -512,6 +593,7 @@ data GenerationDiagnostics = GenerationDiagnostics
   , gdEntropy         :: Double           -- ^ Entropy parameter used
   , gdSteps           :: [StepDiagnostic] -- ^ Per-step diagnostics
   , gdProgression     :: Prog.Progression -- ^ The generated progression
+  , gdNotes           :: [String]         -- ^ What a run has to say about itself (a strata pattern it could not follow, a seek name that sits in both corpora). Carried here so a multi-attempt run prints the winner's once.
   , gdJazzTrace       :: [String]         -- ^ genJ renders its walk trace during generation; emit-once requires the winner's lines to travel with its diagnostics ('[]' for every other family)
   } deriving (Show)
 

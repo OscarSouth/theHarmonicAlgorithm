@@ -10,11 +10,13 @@
 --     performed order, so warp\/rep reorderings and repeats are walked as
 --     the audience hears them. Non-periodic selections fall back to stored
 --     order with a printed notice.
---   * Progressions seen on 'kProg' are pre-materialised once into walking-
---     bass lines keyed by (triads, chroma sources, performed sequence),
---     forced eagerly so synthesis stays off the audio thread. The forcing
---     horizon is 'Arc 0 1000' — a key first seen beyond cycle 1000 is
---     synthesised on demand (with a printed notice).
+--   * Every progression the form can emit ('kProgs') is pre-materialised
+--     once into a walking-bass line, keyed by (triads, genP chroma, jazz
+--     bass vocabulary, performed sequence, dynamic tiers, rests, declared
+--     mode), and
+--     forced eagerly at REPL evaluation so synthesis stays off the audio
+--     thread. A context missing from the cache (unreachable for both
+--     kinetics constructors) is synthesised on demand, silently.
 --   * 'innerJoin' switches lines reactively when the form changes progression.
 --   * The input pattern list is dispatched by 'kinPick': [0,1] is partitioned
 --     into N equal windows (N = length of the list) and only the pattern
@@ -44,6 +46,7 @@
 module Harmonic.Interface.Tidal.LineHarmony
   ( lineHarmony
   , resolvePerformedSeq
+  , declaredModeFor
   ) where
 
 import qualified Harmonic.Rules.Types.Progression as P
@@ -53,13 +56,16 @@ import qualified Harmonic.Rules.Types.Pitch as Pt
 import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, kinPick, blockOffset)
 import Harmonic.Interface.Tidal.Bridge (VoiceFunction, lookupChordAt, forceAll)
 import Harmonic.Traversal.WalkingBass
-  ( walkLineDyn, walkLinePDyn, walkLineJDyn, ChromaSources(..), beatsPerBar )
+  ( walkLinePDyn, walkLineDynWith, walkLineJDynWith, ChromaSources(..), beatsPerBar )
+import Harmonic.Evaluation.Analysis.KeyArea (barPalettes)
 import qualified Harmonic.Rules.Import.Jazz as J
 
 import Data.List (nub)
-import Data.Maybe (isJust, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Foldable (toList)
 import qualified Data.Set as Set
+import Data.Set (Set)
+import qualified Data.Vector as V
 import Debug.Trace (trace)
 import Sound.Tidal.Context hiding (voice)
 
@@ -90,10 +96,15 @@ tidalNoteOffset = 48
 -- natural 5, and notated colour alterations stay off strong beats.
 -- 'Harmonic.Framework.Builder.gen' and 'Harmonic.Framework.Builder.genE'
 -- progressions walk their plain per-bar tone sets (for genE that is the
--- foundation layer — the layer that owns the bass); connector tones draw
--- on the key-area palette
--- ('Harmonic.Evaluation.Analysis.KeyArea.barPalettes') — the same
--- analysis behind the chordscale S\/M layers.
+-- foundation layer — the layer that owns the bass); the beat-2 and beat-4
+-- connectors draw on the chord tones of the previous, current and next
+-- bars plus the semitones either side of the beat they lead into. The
+-- key-area palette ('Harmonic.Evaluation.Analysis.KeyArea.barPalettes')
+-- — the same analysis behind the chordscale S\/M layers — supplies the
+-- beat-3 palette tier and the connectors' minor-thirds fill bonus; a
+-- context that declares its own M layer (from
+-- 'Harmonic.Interface.Tidal.Score.inKey', a recalled chart or by hand)
+-- supplies that layer instead.
 --
 -- Entropy is derived internally from the progression's harmonic character.
 lineHarmony
@@ -120,6 +131,10 @@ lineHarmony dyn (kin, chordPat) voiceFn pats =
       -- dynamics stay walk-neutral by construction.
       dynSig = dyn * kDynamic kin
       (performedVals, dynTiers) = resolveDynTiers dynSig performedVals0
+      -- which bars of the walked period are rests of the selection
+      rests = case (performedVals, performedBars chordPat) of
+                (Just vals, Just bs) | any isNothing bs -> take (length vals) (cycle (map isNothing bs))
+                _                                       -> []
       -- Cache keyed on the CONTEXT, not on the derived walk key. The form
       -- can only ever emit the progressions in 'kProgs', so each one's key
       -- and line are derived exactly once, here. Deriving the key inside
@@ -130,7 +145,7 @@ lineHarmony dyn (kin, chordPat) voiceFn pats =
       -- Entries are deeply forced so the 3-pass walking-bass synthesis runs
       -- at REPL evaluation time rather than on the audio thread. Mirrors
       -- the eager-forcing pattern in 'Harmonic.Interface.Tidal.Bridge.arrange'.
-      lineFor ctx = buildCacheKey voiceFn (walkKey performedVals dynTiers ctx)
+      lineFor ctx = buildCacheKey voiceFn (walkKey performedVals dynTiers rests ctx)
       cache       = [ (ctx, lineFor ctx) | ctx <- nub (kProgs kin) ]
       cacheForced = foldr (\(_, (b, _)) acc -> forceAll b `seq` acc) () cache
       -- Unreachable for both kinetics constructors ('formK' emits only
@@ -201,18 +216,35 @@ resolveDynTiers sigP (Just vals) =
 -- N times; 'warp "[..]\/k"' to the written sequence. Degraded (@?@),
 -- euclidean, and sub-bar selections return Nothing, and the walk falls
 -- back to stored bar order with a one-line notice.
+--
+-- A bar of rest in the selection is silent (the line plays nothing in it)
+-- and takes the value of the bar before it, round the loop; the walk is
+-- told which bars they are and puts a stand-in there.
 resolvePerformedSeq :: Pattern Int -> Maybe [Int]
 resolvePerformedSeq pat =
-  case mVals >>= findPeriod of
-    Just vs -> Just vs
+  case performedBars pat of
+    Just vs -> Just (held vs)
     Nothing -> trace "walk: non-periodic chord selection - walking stored bar order"
                      Nothing
   where
+    -- each rest takes the value sounding before it, round the loop
+    held vs = case catMaybes vs of
+      []       -> map (const 1) vs
+      sounding -> drop 1 (scanl fromMaybe (last sounding) vs)
+
+-- | One period of a bar-quantised selection, bar by bar: the bar's one
+-- value, or Nothing for a bar of rest. Nothing overall where
+-- 'resolvePerformedSeq' finds no period.
+performedBars :: Pattern Int -> Maybe [Maybe Int]
+performedBars pat = mVals >>= findPeriod
+  where
     maxPeriod = 64
     horizon   = 2 * maxPeriod
+    -- a bar's one value, or Nothing for a bar of rest
     barVal k =
       let pointVal t = case queryArc pat (Arc t t) of
-                         [ev] -> Just (value ev)
+                         []   -> Just Nothing
+                         [ev] -> Just (Just (value ev))
                          _    -> Nothing
           beatVals = [ pointVal (4 * fromIntegral k + beatOff)
                      | beatOff <- [0.5, 1.5, 2.5, 3.5 :: Time] ]
@@ -236,13 +268,18 @@ resolvePerformedSeq pat =
 -- FTriad one carrying a byte-identical triad layer. The fourth is the
 -- resolved performed sequence (raw selector values), so two launches
 -- differing only in warp\/rep never collide either; the fifth is the
--- per-bar dynamic tier vector steering the register arc.
+-- per-bar dynamic tier vector steering the register arc; the sixth marks
+-- the bars of the performed sequence that are rests of the selection; the
+-- seventh is the declared M layer ('declaredModeFor'), so two contexts
+-- differing only in a declared mode walk their own lines.
 type WalkKey =
   ( P.Progression
   , Maybe [ChromaSources]   -- genP strata/mode chroma
   , Maybe [J.BassVocab]     -- genJ per-bar bass vocabulary
   , Maybe [Int]             -- performed sequence
   , Maybe [Int]             -- dynamic tiers
+  , [Bool]                  -- rests of the selection (empty: none)
+  , Maybe [Set Int]         -- declared mode, per stored bar
   )
 
 -- | Project a 'Harmonic.Rules.Types.ProgressionContext.ProgressionContext' into the cache key. For 'Harmonic.Framework.Builder.gen'
@@ -250,8 +287,8 @@ type WalkKey =
 -- handles those. For 'Harmonic.Framework.Builder.genP' it carries the per-bar 5-PC strata and 7-PC
 -- mode chroma read directly off the auxiliary layers, which after the
 -- 3-5-7 fix carry the full chroma rooted on each bar's harmonic root.
-walkKey :: Maybe [Int] -> Maybe [Int] -> PC.ProgressionContext -> WalkKey
-walkKey performedVals dynTiers ctx =
+walkKey :: Maybe [Int] -> Maybe [Int] -> [Bool] -> PC.ProgressionContext -> WalkKey
+walkKey performedVals dynTiers rests ctx =
   ( PC.triadLayer ctx
   , case PC.pcProvenance ctx of
       Nothing -> Nothing
@@ -259,19 +296,49 @@ walkKey performedVals dynTiers ctx =
   , jazzVocabFor ctx
   , performedVals
   , dynTiers
+  , rests
+  , declaredModeFor ctx
   )
+
+-- | The context's M layer as per-bar absolute pitch-class sets, where it
+-- is declared: every bar carries a scale of five tones or more, the family
+-- walks from its own tone sets (not 'PC.FStrata', whose chroma feeds
+-- 'Harmonic.Traversal.WalkingBass.walkLineP', nor 'PC.FPoly', whose M is
+-- a partner chain), and the layer is neither a copy of the chords (what
+-- 'PC.fromProgression' leaves there) nor the one the key-area analysis
+-- derives from the context's own triads. A derived M is left to the walk's
+-- own analysis of the bars as performed; a declared one is the author's,
+-- and the walk takes its palettes from it.
+declaredModeFor :: PC.ProgressionContext -> Maybe [Set Int]
+declaredModeFor ctx
+  | PC.pcFamily ctx `elem` [PC.FStrata, PC.FPoly]         = Nothing
+  | length modeSets /= length chordSets                   = Nothing
+  | any ((< 5) . Set.size) modeSets                       = Nothing
+  | modeSets == chordSets                                 = Nothing
+  | modeSets == V.toList (barPalettes (PC.triadLayer ctx)) = Nothing
+  | otherwise                                             = Just modeSets
+  where
+    modeSets  = map absPCs (toList (P.unProgression (PC.modeLayer ctx)))
+    chordSets = map absPCs (toList (P.unProgression (PC.triadLayer ctx)))
+
+-- | A bar's absolute pitch classes: its intervals above its stored root.
+absPCs :: H.CadenceState -> Set Int
+absPCs cs =
+  let r    = Pt.unPitchClass (Pt.pitchClass (H.stateCadenceRoot cs))
+      ints = map Pt.unPitchClass (H.cadenceIntervals (H.stateCadence cs))
+  in Set.fromList [ (i + r) `mod` 12 | i <- ints ]
 
 -- | Per-bar walking-bass vocabulary for jazz-family contexts: corpus tone
 -- sets are working voicings (13th chords omit the 5th and 11th; altered
 -- qualities replace the 5th; notated colours are not strong-beat targets),
--- so FJazz bars walk from 'J.bassVocabFor' over their stored intervals
--- rather than the raw shapes. Other families return 'Nothing' and walk
--- exactly as before.
+-- so FJazz bars walk from 'J.anchoredBassVocab' over their stored
+-- intervals rather than the raw shapes. Other families return 'Nothing'
+-- and walk from their tone sets.
 jazzVocabFor :: PC.ProgressionContext -> Maybe [J.BassVocab]
 jazzVocabFor ctx
   | PC.pcFamily ctx /= PC.FJazz = Nothing
   | otherwise = Just
-      [ J.bassVocabFor
+      [ J.anchoredBassVocab
           (map Pt.unPitchClass (H.cadenceIntervals (H.stateCadence cs)))
       | cs <- toList (P.unProgression (PC.triadLayer ctx)) ]
 
@@ -283,18 +350,14 @@ chromaSourcesFor :: PC.ProgressionContext -> [ChromaSources]
 chromaSourcesFor ctx =
   let strataCSs = toList (P.unProgression (PC.strataLayer ctx))
       modeCSs   = toList (P.unProgression (PC.modeLayer   ctx))
-      pcsAbs cs =
-        let r = Pt.unPitchClass (Pt.pitchClass (H.stateCadenceRoot cs))
-            ints = map Pt.unPitchClass (H.cadenceIntervals (H.stateCadence cs))
-        in Set.fromList [ (i + r) `mod` 12 | i <- ints ]
-  in [ ChromaSources (pcsAbs sc) (pcsAbs mc)
+  in [ ChromaSources (absPCs sc) (absPCs mc)
      | (sc, mc) <- zip strataCSs modeCSs ]
 
 -- | Pre-compute walking line for a single cache key; convert to 'Note',
 -- shifted by @tidalNoteOffset@ so absolute MIDI from 'Harmonic.Traversal.WalkingBass.walkLine' aligns with
 -- Tidal's @note@ convention. When the key carries a performed sequence,
--- the stored bars (and ChromaSources, for genP) are reordered\/duplicated
--- into performed order first and the walk runs over THAT progression —
+-- the stored bars (and ChromaSources, for genP, or the declared mode) are
+-- reordered\/duplicated into performed order first and the walk runs over THAT progression —
 -- the cached line is then indexed by performed ordinal in 'renderWalk'.
 -- Dispatches on the two family side-channels, chroma first: strata
 -- chroma → 'Harmonic.Traversal.WalkingBass.walkLineP'; jazz vocabulary →
@@ -303,30 +366,45 @@ chromaSourcesFor ctx =
 -- exclusive in practice — genP carries provenance and genJ does not — so
 -- the order only fixes a case that cannot currently arise.
 --
--- Performed order, deliberately: the walk analyses (and walks) the bar
--- sequence AS PLAYED — under a non-identity chord selection its key-area
--- palettes come from a fresh analysis of the performed sequence, not a
--- permutation of the stored one that the chordscale S\/M layers carry.
--- Same theory, two applications (generation-time annotation vs runtime
--- line), and the walk adds chromatic approach tones beyond either. Ruled
--- 2026-08-29.
+-- Palettes: a declared M layer is the author's, so the walk takes each
+-- bar's palette from it, carried into performed order with its bar. A
+-- derived M is not used: the walk analyses the bar sequence AS PLAYED,
+-- so under a non-identity chord selection its palettes come from a fresh
+-- analysis of the performed sequence rather than a permutation of the
+-- stored reading. Same theory, two applications (generation-time
+-- annotation and runtime line), and the walk adds chromatic approach
+-- tones beyond either.
+--
+-- A bar of rest is silent, but the walk on either side of it is shaped by
+-- what stands there. It is walked as the note the bar before it would
+-- take on beat 1, alone: so the bar before the rest leads to its own root
+-- and not into a chord a bar of silence away, and the bar after the rest,
+-- which follows no chord like itself, enters on its root and never as the
+-- second bar of a run.
 buildCacheKey :: VoiceFunction -> WalkKey -> ([[Note]], Int)
-buildCacheKey voiceFn (prog, mChromas, mVocab, mVals, mTiers) =
+buildCacheKey voiceFn (prog, mChromas, mVocab, mVals, mTiers, rests, mModes) =
   let barsL = toList (P.unProgression prog)
       nBars = length barsL
       mIdxs = case mVals of
                 Just vals | nBars > 0 -> Just [ (v - 1) `mod` nBars | v <- vals ]
                 _                 -> Nothing
-      (prog', mChromas', mVocab') = case mIdxs of
-        Nothing -> (prog, mChromas, mVocab)
-        Just is -> ( P.fromCadenceStates [ barsL !! i | i <- is ]
+      (prog', mChromas', mVocab', mModes') = case mIdxs of
+        Nothing -> (prog, mChromas, mVocab, mModes)
+        Just is -> ( P.fromCadenceStates [ if r then standIn (barsL !! i) else barsL !! i | (i, r) <- zip is resting ]
                    , fmap (\chs -> [ chs !! i | i <- is ]) mChromas
-                   , fmap (\vs  -> [ vs  !! i | i <- is ]) mVocab )
+                   , fmap (\vs  -> [ if r then J.anchoredBassVocab [0] else vs !! i | (i, r) <- zip is resting ]) mVocab
+                   , fmap (\ms  -> [ ms !! i | i <- is ]) mModes )
+      resting = rests ++ repeat False
+      standIn cs =
+        let pc = case voiceFn (P.fromCadenceStates [cs]) of
+                   ((x : _) : _) -> x `mod` 12
+                   _             -> Pt.unPitchClass (Pt.pitchClass (H.stateCadenceRoot cs))
+        in H.mkCadenceStatePCs (H.enharmonicFunc (H.stateSpelling cs) (Pt.mkPitchClass pc)) H.Unison [0]
       mDyn = fmap (map (\t -> fromIntegral t / 8)) mTiers
       line = case (mChromas', mVocab') of
                (Just chromas, _) -> walkLinePDyn mDyn voiceFn prog' chromas
-               (_, Just vocabs)  -> walkLineJDyn mDyn voiceFn prog' vocabs
-               _                 -> walkLineDyn  mDyn voiceFn prog'
+               (_, Just vocabs)  -> walkLineJDynWith mModes' mDyn voiceFn prog' vocabs
+               _                 -> walkLineDynWith  mModes' mDyn voiceFn prog'
   in (map (map (\m -> fromIntegral (m - tidalNoteOffset))) line, length line)
 
 -- | Map stacked beat-position events through the cached walking line.
@@ -351,15 +429,15 @@ renderWalk (bars, nBars) chordPat stacked performed
                  Nothing   -> []
                  Just wArc ->
                    let onsetT  = start wArc + blockOffset st   -- piece time, inside a score block too
-                       ci      = if performed
-                                 then floor (onsetT / 4)
-                                 else lookupChordAt onsetT chordIdx
-                       bar     = bars !! (ci `mod` nBars)
                        noteVal = value nEv
                        vShift  = noteVal - 1            -- 1-indexed → 0-indexed
                        idx     = vShift `mod` beatsPerBar
                        octv    = vShift `div` beatsPerBar
-                   in [nEv { value = (bar !! idx) + fromIntegral (octv * 12) }]
+                   -- nothing walks in a rest of the selection
+                   in [ nEv { value = (bar !! idx) + fromIntegral (octv * 12) }
+                      | Just sel <- [lookupChordAt onsetT chordIdx]
+                      , let ci  = if performed then floor (onsetT / 4) else sel
+                            bar = bars !! (ci `mod` nBars) ]
                ) noteEvs
             ) Nothing Nothing
       in note mapped

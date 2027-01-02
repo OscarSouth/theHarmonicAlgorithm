@@ -7,7 +7,8 @@
 -- determines the actual timbre at each pitch).
 --
 -- Signal chain: TidalCycles -> SuperDirt -> MIDI -> Roland JV-1010
--- subKick routes via "thru" device to MPC (not JV-1010)
+-- The raw "# ch N" lines are the JV-1010's channels; on the NanoSynth use NANOSYNTH_CATALOGUE.tidal (the named percussion lines follow any rig).
+-- subKick plays the MPC's lane on Ch 10 (not a JV-1010 voice)
 --
 -- Tidal note 0 = MIDI 60 = middle C (C4)
 
@@ -118,7 +119,7 @@ once $ note "[-36 45]*2" # ch 16 # legato 0.8
 -- Divisi splits a voice into desks with equal-power (1/sqrt n)
 -- loudness compensation. In a block, either wrap an instrument
 -- with `divisi N` (auto-stacks N primed tiers) or hand-build the
--- desks and tag each with `# divisi2` / `# divisi3`.
+-- desks and scale each with `|* divisi2` / `|* divisi3`.
 --
 --   , divisi 2 violin1 T (0,1) k vl grid Soprano   -- Soprano + Soprano'
 --   , violin1 T (0,1) k vl grid Bass8vb'            -- primed voice + octave
@@ -126,16 +127,16 @@ once $ note "[-36 45]*2" # ch 16 # legato 0.8
 -- The tags are just amp scalers — audition the drop here:
 
 -- FULL (arco, no split)
-once $ note "0" # ch 16 # legato 0.8
+once $ note "0" # ch 16 # legato 0.8 # vel 0.8
 
--- HALF-DESK (# divisi2 → amp * 1/sqrt 2 ≈ 0.71)
-once $ note "0" # ch 16 # legato 0.8 # divisi2
+-- HALF-DESK (|* divisi2 → amp × 1/sqrt 2: 0.8 → 0.57)
+once $ note "0" # ch 16 # legato 0.8 # vel 0.8 |* divisi2
 
--- THIRD-DESK (# divisi3 → amp * 1/sqrt 3 ≈ 0.58)
-once $ note "0" # ch 16 # legato 0.8 # divisi3
+-- THIRD-DESK (|* divisi3 → amp × 1/sqrt 3: 0.8 → 0.46)
+once $ note "0" # ch 16 # legato 0.8 # vel 0.8 |* divisi3
 
 
--- ── SUBKICK (via "thru" device, Ch 10) ──────────────────
+-- ── SUBKICK (the MPC's lane, Ch 10) ─────────────────────
 
 -- Sub pitches: MIDI 12-23 (MPC C-1-B-1), mapped from harmonic root
 -- Kick: fixed MIDI 24 (MPC C0)

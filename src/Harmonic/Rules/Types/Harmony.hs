@@ -38,14 +38,17 @@ module Harmonic.Rules.Types.Harmony
   , Movement(..)
   , toMovement
   , fromMovement
+  , MovementFrame(..)
+  , inversionOffset
+  , frameRoot
+  , arrivalBass
+  , movementBetween
   
     -- * Enharmonic Spelling
   , EnharmonicSpelling(..)
   , EnharmonicPreference(..)
   , enharmonicPreference
-  , selectEnharm
   , defaultEnharm
-  , spellingToPreference
   , enharmonicFunc
   , inferSpelling
   , noteNameImpliesSpelling
@@ -62,15 +65,11 @@ module Harmonic.Rules.Types.Harmony
   , sharpTriad
   
     -- * Chord Construction (preserves all pitches)
-  , toChord
-  , flatChord
-  , sharpChord
   
     -- * Cadence Construction
   , toCadence
   
     -- * State Conversion
-  , fromChordState
   , fromCadenceState
   , initCadenceState
   , mkCadenceStatePCs
@@ -117,7 +116,6 @@ import Harmonic.Rules.Types.Pitch
 data EnharmonicSpelling = SharpSpelling | FlatSpelling
   deriving (Eq, Ord, Show, Read, Generic)
 
--- |Convert EnharmonicSpelling to the actual function (PitchClass -> NoteName)
 -- |Classify a pitch class by its natural enharmonic preference.
 -- C (PC 0) is AMBIGUOUS - it adopts the pairing's preference (prior or posterior).
 -- All other pitch classes have definite preferences.
@@ -142,61 +140,6 @@ enharmonicPreference (P 10) = FlatPref       -- Bb
 enharmonicPreference (P 11) = SharpPref      -- B
 enharmonicPreference _      = FlatPref       -- Fallback (shouldn't occur for mod 12)
 
--- |Determine enharmonic spelling for posterior root given prior's actual spelling and both pitch classes.
--- 
--- Rules:
--- (1) SAME PITCH CLASS: Always use prior's actual spelling (the root hasn't changed!)
---     - Example: D# → D# keep Sharp, Eb → Eb keep Flat
--- (2) C IS FLEXIBLE: When C is prior or posterior, the OTHER pitch's preference can override
---     - Prior is C + posterior is definite: adopt posterior's preference
---     - Posterior is C + prior is definite: adopt prior's actual spelling
---     - Both C: persist current (no preference to guide)
--- (3) BOTH DEFINITE (different pitch classes): Consensus-based switching
---     a) If prior's actual spelling matches posterior's preference → persist (consensus on choice)
---     b) If both have SAME preference AND it differs from prior's actual → switch (consensus to switch)
---     c) Otherwise: persist prior's actual spelling (disagreement or already aligned)
---
--- Examples:
---   D# → D# (same PC) → persist prior's actual spelling (Sharp or Flat, doesn't matter which)
---   D# (actual Sharp) → E (SharpPref) → both prefer Sharp, actual differs → switch to Sharp!
-selectEnharm :: EnharmonicSpelling -> PitchClass -> PitchClass -> EnharmonicSpelling
-selectEnharm current prior posterior
-  -- (1) Same pitch class: always keep prior's actual spelling
-  | prior == posterior = current
-selectEnharm current prior posterior =
-  let priorPref = enharmonicPreference prior
-      posteriorPref = enharmonicPreference posterior
-      -- Check if prior's actual spelling matches posterior's preference
-      prior_actual_matches_posterior_pref = case (current, posteriorPref) of
-        (FlatSpelling, FlatPref) -> True
-        (SharpSpelling, SharpPref) -> True
-        _ -> False
-      -- Check if both prefer the same thing but differ from current
-      both_same_pref_differs_from_current = case (priorPref, posteriorPref, current) of
-        (FlatPref, FlatPref, SharpSpelling) -> True    -- Both flat but we're sharp
-        (SharpPref, SharpPref, FlatSpelling) -> True    -- Both sharp but we're flat
-        _ -> False
-  in case (priorPref, posteriorPref) of
-    -- Prior is C (ambiguous): posterior's definite preference overrides
-    (AmbiguousPref, FlatPref) -> FlatSpelling
-    (AmbiguousPref, SharpPref) -> SharpSpelling
-    -- Posterior is C (ambiguous): prior's actual spelling carries through
-    (FlatPref, AmbiguousPref) -> current
-    (SharpPref, AmbiguousPref) -> current
-    -- Both C (ambiguous): persist current
-    (AmbiguousPref, AmbiguousPref) -> current
-    -- Both definite with same preference
-    (FlatPref, FlatPref) ->
-      if prior_actual_matches_posterior_pref then FlatSpelling
-      else if both_same_pref_differs_from_current then FlatSpelling
-      else current
-    (SharpPref, SharpPref) ->
-      if prior_actual_matches_posterior_pref then SharpSpelling
-      else if both_same_pref_differs_from_current then SharpSpelling
-      else current
-    -- Both definite but disagree in preference: persist current (prior's actual spelling)
-    _ -> current
-
 -- |Default enharmonic spelling for initial state based on root pitch class.
 -- C defaults to flat; all others use their natural preference.
 defaultEnharm :: PitchClass -> EnharmonicSpelling
@@ -205,11 +148,6 @@ defaultEnharm pc = case enharmonicPreference pc of
   FlatPref -> FlatSpelling
   SharpPref -> SharpSpelling
   AmbiguousPref -> FlatSpelling  -- Fallback (only C should be ambiguous)
-
--- |Convert enharmonic spelling to the corresponding preference (for symmetry).
-spellingToPreference :: EnharmonicSpelling -> EnharmonicPreference
-spellingToPreference FlatSpelling = FlatPref
-spellingToPreference SharpSpelling = SharpPref
 
 -- | Select the spelling function for a given 'EnharmonicSpelling' — 'sharp'
 -- or 'flat'. Used to render a pitch class as a note name consistently across a
@@ -244,8 +182,8 @@ inferSpelling (pc0 : rest) =
        (tryTable layer1Table <|> tryTable layer2Table)
 
 -- Layer 1: 3-set rules (bass PC → [(set of required upper PCs, spelling)])
--- Covers triads (maj\/min\/sus4\/dim\/aug) in all inversions,
--- plus maj7\/min7 omit-5 and omit-3 in all inversions.
+-- Covers maj\/min triads in all inversions; sus4, sus2, 7sus4no5, dim and
+-- aug in root position; and maj7\/min7 omit-5 and omit-3 in all inversions.
 layer1Table :: IM.IntMap [(IS.IntSet, EnharmonicSpelling)]
 layer1Table = IM.fromListWith (++) $ concatMap expandRoot
   --             bass offsets from root   spelling
@@ -653,10 +591,12 @@ toFunctionalityChord ps = nameFuncChord zeroFormFn ps ""
   where zeroFormFn = id  -- We expect input already in zero form
 
 -------------------------------------------------------------------------------
--- Movement (Bass Motion)
+-- Movement
 -------------------------------------------------------------------------------
 
--- |Movement represents bass motion by a musical interval
+-- |Movement is the motion between two chords by a musical interval, along
+-- the shorter way round. What moves (the harmonic root or the bass) is
+-- the graph's 'MovementFrame'.
 data Movement 
   = Asc PitchClass   -- ^ Ascending by n semitones (1-5)
   | Desc PitchClass  -- ^ Descending by n semitones (1-5)
@@ -690,8 +630,7 @@ instance Read Movement where
     | s == "desc 1"  = [(Desc (P 1), "")]
     | otherwise      = [(Empty, "")]
 
--- |Convert two pitch classes to a Movement (bass motion direction\/distance)
--- Ported from legacy MusicData.hs toMovement
+-- |Convert two pitch classes to a Movement (direction\/distance)
 -- 
 -- Movement direction is determined by the shorter path around the pitch class circle.
 -- Example: C(0) to G(7) = descending by 5 (shorter path is 5 semitones down via P 12)
@@ -779,12 +718,15 @@ instance Show CadenceState where
     show root ++ "_" ++ cadenceFunctionality cadence ++ " )"
 
 -------------------------------------------------------------------------------
--- nameFuncTriad: VERBATIM PORT from legacy MusicData.hs (lines 443-479)
--- This function implements the TRIAD naming conventions exactly.
+-- nameFuncTriad: ported from legacy MusicData.hs (lines 443-479)
+-- This function implements the TRIAD naming conventions, with modernised
+-- rules that name some forms differently from the legacy namer the corpus
+-- was ingested under (see corpusFunctionality).
 -- Used for exactly 3-pitch structures with inversion detection.
 -------------------------------------------------------------------------------
 
--- |Triad naming function ported VERBATIM from legacy MusicData.hs
+-- |Triad naming function ported from legacy MusicData.hs, modernised: the
+-- corpus's graph keys come from 'corpusFunctionality', not from here.
 -- Takes a form function, pitch classes, and accumulator string.
 -- Returns the functionality string (e.g., "maj", "min", "dim", etc.)
 nameFuncTriad :: ([PitchClass] -> [PitchClass]) -> [PitchClass] -> String -> String
@@ -921,33 +863,6 @@ flatTriad = toTriad flat
 sharpTriad :: [Int] -> Chord
 sharpTriad = toTriad sharp
 
--------------------------------------------------------------------------------
--- Chord Construction Functions (preserves all pitch classes)
--- Does NOT reduce to triads - names the full pitch content
--------------------------------------------------------------------------------
-
--- |Build a Chord from an enharmonic function and integer list
--- CHORDS: preserves all pitches, uses chord-specific naming for extended harmonies
--- Ported from legacy MusicData.hs toChord (lines 896-941)
-toChord :: (PitchClass -> NoteName) -> [Int] -> Chord
-toChord enharm (fund:tones) = 
-  let chord = (+fund) <$> (sortedZeroForm $ fund : (reverse $ sort tones))
-      functionality = nameFuncChord zeroFormPC (map mkPitchClass chord) ""
-  in Chord (enharm $ mkPitchClass (firstOr fund chord)) functionality (map fromIntegral $ map (`mod` 12) chord)
-  where
-    sortedZeroForm xs = 
-      let m = minimum xs 
-      in sort $ map (\n -> (n - m) `mod` 12) xs
-toChord enharm [] = Chord (enharm (P 0)) "N/A" []
-
--- |Shortcut with flat spelling for chords
-flatChord :: [Int] -> Chord
-flatChord = toChord flat
-
--- |Shortcut with sharp spelling for chords
-sharpChord :: [Int] -> Chord
-sharpChord = toChord sharp
-
 -- |Convert a pair of Chords to a Cadence
 toCadence :: (Chord, Chord) -> Cadence
 toCadence (fromChord, toChord') =
@@ -960,10 +875,6 @@ toCadence (fromChord, toChord') =
 -------------------------------------------------------------------------------
 -- State Conversion
 -------------------------------------------------------------------------------
-
--- |Convert ChordState to the underlying Chord
-fromChordState :: ChordState -> Chord
-fromChordState = stateChord
 
 -- |Convert CadenceState back to a Chord (applying the root and spelling)
 fromCadenceState :: CadenceState -> Chord
@@ -998,7 +909,11 @@ initCadenceState movement note quality =
         Nothing       -> inferredSpelling
   in CadenceState cad root spelling
   where
-    zeroFormInts xs = let m = minimum xs in sort $ map (\n -> (n - m) `mod` 12) xs
+    -- One entry per pitch class: a doubled tone would otherwise take a
+    -- chord tone's place among the three the cadence keeps. No tones at
+    -- all is a bar with nothing in it, which every consumer rests on.
+    zeroFormInts [] = []
+    zeroFormInts xs = let m = minimum xs in List.nub $ sort $ map (\n -> (n - m) `mod` 12) xs
 
 -- |Build a CadenceState from a root, movement, and root-relative intervals,
 -- preserving full cardinality. The non-truncating counterpart to
@@ -1026,11 +941,14 @@ mkCadenceStatePCs root movement intervals =
 -- Walk projection (corpus-shaped shadow)
 -------------------------------------------------------------------------------
 
--- |Project a Cadence onto its most consonant ROOTED embedded triad.
--- Identity for <=3 intervals (every corpus-generated cadence). For >3:
--- enumerates the 3-subsets that keep the root ([0,a,b] over the nonzero
--- intervals), picks the least dissonant via the Layer-B @mostConsonant@
--- replica, and renames with the triad namer. Root, movement, and (via
+-- |Project a Cadence onto the form the classical graph keys it by: its
+-- most consonant ROOTED embedded triad, under the name the corpus stores.
+-- Three tones or fewer keep their tones and take the corpus name, so a
+-- triad named by another namer (a hand-typed cue, a jazz bar, the eight
+-- forms the modern triad namer spells differently) still shows as the
+-- node the graph holds. For >3: enumerates the 3-subsets that keep the
+-- root ([0,a,b] over the nonzero intervals) and picks the least dissonant
+-- via the Layer-B @mostConsonant@ replica. Root, movement, and (via
 -- 'walkTriadState') spelling are preserved, so the projected cadence's
 -- 'show' is always a corpus-shaped graph key. This is the walk shadow for
 -- >3-note material (regen over hand-built extended progressions, the genJ
@@ -1039,7 +957,7 @@ mkCadenceStatePCs root movement intervals =
 -- step.
 walkTriadCadence :: Cadence -> Cadence
 walkTriadCadence cad
-  | length ivs <= 3 = cad
+  | length ivs <= 3 = cad { cadenceFunctionality = corpusFunctionality ivs }
   | null triads     = cad
   | otherwise       =
       let best = mostConsonant triads
@@ -1051,10 +969,65 @@ walkTriadCadence cad
     triads = [ [0, a, b] | a <- uppers, b <- uppers, a < b ]
 
 -- |State-level walk projection: 'walkTriadCadence' on the cadence, root
--- and spelling untouched. Identity for triad states.
+-- and spelling untouched.
 walkTriadState :: CadenceState -> CadenceState
 walkTriadState (CadenceState cad root spelling) =
   CadenceState (walkTriadCadence cad) root spelling
+
+-------------------------------------------------------------------------------
+-- Movement frames
+-------------------------------------------------------------------------------
+
+-- |What a cadence's movement measures. The classical graph was built from
+-- chords named by their harmonic root ('toCadence'), so its movements are
+-- root motion: an inverted triad keeps its bass-relative zero form, and
+-- its bass sits below the root the movement arrives on. The jazz graph is
+-- keyed on the notated bass of each change, so its movements are bass
+-- motion.
+data MovementFrame
+  = RootMotion   -- ^ Harmonic root to harmonic root (the classical graph).
+  | BassMotion   -- ^ Bass to bass (the jazz graph).
+  deriving (Eq, Show)
+
+-- |Semitones from a triad's bass up to its harmonic root: nonzero for the
+-- six inversion forms, the same forms @detectInversion@ reads. Only a triad
+-- of thirds inverts. The graph names @[0,2,7]@ and @[0,5,10]@ as inversions
+-- of the suspended fourth, yet measures their movement from the bass like
+-- any other shape, so they read as chords on their own bass.
+inversionOffset :: [PitchClass] -> PitchClass
+inversionOffset ivs = case ivs of
+  [P 0, P 3, P 8] -> P 8   -- major, first inversion
+  [P 0, P 4, P 9] -> P 9   -- minor, first inversion
+  [P 0, P 5, P 9] -> P 5   -- major, second inversion
+  [P 0, P 5, P 8] -> P 5   -- minor, second inversion
+  [P 0, P 6, P 9] -> P 6   -- diminished, second inversion
+  [P 0, P 3, P 9] -> P 9   -- diminished, first inversion
+  _               -> P 0
+
+-- The offset a frame reads on a cadence: none in the bass frame, the
+-- inversion offset of its walk triad in the root frame.
+frameOffset :: MovementFrame -> Cadence -> PitchClass
+frameOffset BassMotion _   = P 0
+frameOffset RootMotion cad = inversionOffset (cadenceIntervals (walkTriadCadence cad))
+
+-- |The pitch class a frame measures movement from and to: the bass in the
+-- bass frame, the harmonic root in the root frame.
+frameRoot :: MovementFrame -> CadenceState -> PitchClass
+frameRoot frame cs =
+  pitchClass (stateCadenceRoot cs) + frameOffset frame (stateCadence cs)
+
+-- |The bass a cadence arrives on when it follows a state. In the root
+-- frame the movement carries the harmonic root, and the new bass lies
+-- the new chord's inversion offset below it: C major followed by
+-- @( pedal -> maj_1stInv )@ keeps the root C and puts E in the bass.
+arrivalBass :: MovementFrame -> CadenceState -> Cadence -> PitchClass
+arrivalBass frame current next =
+  frameRoot frame current + fromMovement (cadenceMovement next) - frameOffset frame next
+
+-- |The movement that carries one state to the next in a frame: the
+-- inverse of 'arrivalBass'.
+movementBetween :: MovementFrame -> CadenceState -> CadenceState -> Movement
+movementBetween frame from to = toMovement (frameRoot frame from) (frameRoot frame to)
 
 -------------------------------------------------------------------------------
 -- Tracing (for maximum verbosity diagnostics)
@@ -1168,7 +1141,7 @@ constructCadence (movementStr, chordStr) =
 -- LEGACY naming rules the database was ingested under — including the
 -- forms where the modernised @nameFuncTriad@ deliberately diverges
 -- (@[0,2,7]@ is stored @sus4_1stInv@, modern says @sus2@; @[0,5,10]@ is
--- stored @sus4_2ndInv@, modern says @7sus4@) — so it cannot be derived
+-- stored @sus4_2ndInv@, modern says @7sus4no5@) — so it cannot be derived
 -- from the current namers. If the corpus is ever re-ingested, regenerate
 -- this table from the same query.
 --
@@ -1238,7 +1211,6 @@ inversions ps = map (zeroFormPC . map (P . fromIntegral)) $ simpleRotations (map
     rotate (y : ys) = ys ++ [y]
 
 -- |Normalize a pitch set to its most compact form
--- Ported from legacy MusicData.hs normalForm
 normalForm :: [PitchClass] -> [PitchClass]
 normalForm xs
   | length pitches == 1 = [P 0]
@@ -1256,7 +1228,6 @@ normalForm xs
       in filter (\x -> penultimate x == minimum (map penultimate xss)) xss
 
 -- |Compute prime form (transposition and inversion invariant)
--- Ported from legacy MusicData.hs primeForm
 primeForm :: [PitchClass] -> [PitchClass]
 primeForm xs = map P $ primeInts
   where
@@ -1293,14 +1264,11 @@ readNoteName "Bb" = Bb
 readNoteName "B"  = B
 readNoteName s    = error $ "readNoteName: unknown note name: " ++ show s
 
--- Note: enharmFromNoteName is imported from Harmonic.Core.Pitch
-
--- |Zero-form for pitch classes
--- Subtracts the FIRST element (not minimum) then sorts, matching legacy behavior
--- |Normalize pitch class set to zero form by subtracting first element then sorting.
+-- |Normalize a pitch class set to zero form: subtract the FIRST element
+-- (not the minimum) mod 12, then sort, matching legacy behavior.
 -- Examples:
---   [P 4, P 7, P 11] → [P 0, P 3, P 7]  (maj7 in root position)
---   [P 8, P 11, P 3] → [P 0, P 3, P 7]  (maj7 in 2nd inversion)
+--   [P 4, P 7, P 11] → [P 0, P 3, P 7]  (E minor, root position)
+--   [P 7, P 0, P 4]  → [P 0, P 5, P 9]  (C major over G, 2nd inversion)
 -- Used by all Cadence construction paths (DB, toCadence, fallback) for semantic consistency.
 zeroFormPC :: [PitchClass] -> [PitchClass]
 zeroFormPC [] = []
@@ -1331,8 +1299,10 @@ firstOr _ (x : _) = x
 -- |Select most consonant option from a list of pitch sets.
 -- Inline replica of Dissonance.mostConsonant (Layer B cannot import Layer C).
 -- Includes perfect fifth bonus (-1) and degenerate set penalty (27).
--- Exported ONLY so DissonanceSpec can pin the two copies to identical
--- behaviour (standing ruling); production callers use the Layer-C one.
+-- Triad reduction ('toTriad' and the cadence-state reductions) runs
+-- through this copy; it is exported so DissonanceSpec can pin the two
+-- copies to identical behaviour, and "Harmonic.Lib" exports the
+-- Dissonance one.
 mostConsonant :: [[Int]] -> [Int]
 mostConsonant [] = [0, 4, 7]  -- Default to major triad
 mostConsonant xs = snd $ List.minimumBy (compare `on` fst) $ map dissonanceLevel xs
@@ -1389,13 +1359,5 @@ detectInversion enharm xs
       _ -> (rootFromOffset 0, "")
 
 -- |Check if a cadence is an inversion (1st or 2nd) based on zero-form intervals.
--- Patterns match those in @detectInversion@.
 isInversion :: Cadence -> Bool
-isInversion cad = case cadenceIntervals cad of
-  [P 0, P 3, P 8]  -> True  -- 1st inversion major
-  [P 0, P 4, P 9]  -> True  -- 1st inversion minor
-  [P 0, P 5, P 9]  -> True  -- 2nd inversion major
-  [P 0, P 5, P 8]  -> True  -- 2nd inversion minor
-  [P 0, P 6, P 9]  -> True  -- 2nd inversion dim
-  [P 0, P 3, P 9]  -> True  -- 1st inversion dim
-  _                 -> False
+isInversion cad = inversionOffset (cadenceIntervals cad) /= P 0

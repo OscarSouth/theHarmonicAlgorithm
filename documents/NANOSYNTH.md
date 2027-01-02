@@ -75,7 +75,7 @@ answering General MIDI numbers — on the channel the MPC's service lane also
 uses (sub, kit, click, count, display). The two coexist by note band: the MPC's
 pads take 0–32 and the `kmap` notes 108–119 (the sub, kick and count sit below the
 kit: [LIVE_ENVIRONMENT.md](LIVE_ENVIRONMENT.md)), so the kit's voices are chosen
-above that — crash 49, ride 51, tambourine 54, woodblock 76, triangle 81, wind
+between the two — crash 49, ride 51, tambourine 54, woodblock 76, triangle 81, wind
 chimes 84 (`crashcymbal`, `ridecymbal`, `tambourine`, `woodblock`, `triangle`,
 `chimes` in the orchestra) — and a sub-bass note never lands on
 a kit pad; the kit's own kick, snare and hats (35–48) are free of the lane
@@ -113,7 +113,8 @@ with the JV-1010 rig (Tidal note space, MIDI − 60):
 | bassoon | −28 … 15 | | double bass | −36 … 0 |
 | horn | −29 … 17 | | harp | −29 … 42 |
 | trombone | −28 … 17 | | timpani | −22 … 0 |
-| bass trombone | −39 … −5 | | | |
+| bass trombone | −39 … −5 | | piccolo | 14 … 48 |
+| harpsichord (continuo, ch 7) | −31 … 29 | | | |
 
 #### Patch zones probed in 2021
 
@@ -168,6 +169,11 @@ one block at a time so a wrong patch is found by ear.
 - **Drum kits are programs.** In GM bank the Drums/Perc rows are GM percussion
   instruments; in the other banks rows 112–119 are kits (D4 Pwr Kit, Real Rock,
   15ips Kit …), and a kit answers to General MIDI note numbers (`gmKick` …).
+  The kit's voices, each a boolean rhythm on channel 10: `gmKick2` 35, `gmKick` 36,
+  `gmSidestick` 37, `gmSnare2` 38, `gmSnare` 40, `gmHatClosed` 42, `gmHatPed` 44,
+  `gmHatOpen` 46, `gmCrash` 49, `gmRide` 51, `gmChina` 52, `gmRideBell` 53, `gmTamb` 54,
+  `gmSplash` 55, `gmCrash2` 57, `gmRide2` 59, `gmClave` 75, `gmTriMute` 80, `gmTriOpen` 81,
+  `gmChimes` 84, `gmClave2` 87.
 
 ## Program list
 

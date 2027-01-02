@@ -8,7 +8,7 @@
 --
 -- @
 -- BAR 2  | ♩ 52 | kin 1.00 → | dyn 1.00 →
--- NOW    | D maj | D penta . A penta . D penta . // | D Ionian . D Lydian . D Ionian . //
+-- NOW    | D maj | D penta . A penta . D penta . \/\/ | D Ionian . D Lydian . D Ionian . \/\/
 -- NEXT   | E min | G penta                           | E Harm_Min
 -- || grnd mp–p → ||
 -- @
@@ -32,23 +32,35 @@
 -- removed, its arrow or NEXT row reads @·@.
 --
 -- The same thread sends the editor its cues ('cuesAt', 'sendCues'): where the
--- piece is, for the ha-cues Pulsar package to light in the code.
+-- piece is, for the ha-cues Pulsar package to light in the code. 'layersAt'
+-- and 'kineticsAt' give it the harmony in play and where the kinetics stand,
+-- for a controller that follows them.
 module Harmonic.Interface.Tidal.Info
   ( infoLines
   , postPanel
+  , monitorPort
   , Cues(..)
   , cuesAt
   , soundingStreams
   , sendCues
+  , cueMessage
   , clearCues
+  , followCues
+  , layersAt
+  , barAt
+  , signalAt
+  , kineticsAt
   ) where
 
 import Control.Exception (SomeException, try)
+import Data.Fixed (mod')
 import Data.Aeson (encode, object, (.=))
 import Data.List (dropWhileEnd, intercalate, nub, sortOn, transpose)
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import Network.HTTP.Client
 import qualified Sound.Osc.Fd as Osc
 import qualified Sound.Osc.Transport.Fd.Udp as Osc
@@ -84,11 +96,14 @@ infoLines k gf loop streams st cps c =
       ++ formBar
       ++ [ level "kin" (kSignal kin), level "dyn" (kDynamic kin) ]
       ++ [ "loop " ++ showBar a ++ "–" ++ showBar b | Just (a, b) <- [loop] ]
+    -- the bar of the form's current pass, read from the form's exact length
+    -- as 'kineticsAt' reads it, so a form that ends inside a bar keeps count
     formBar
-      | Just t <- here, kLoopSecs kin > 0
-      , let n = max 1 (round (kLoopSecs kin * kCps kin / 4)) :: Int
-      , let fb = (barOf t - 1) `mod` n + 1
-      , barOf t >= 1, fb /= barOf t = ["form " ++ show fb ++ "/" ++ show n]
+      | Just t <- here, t >= 0, kLoopCycles kin > 0
+      , let loopC = kLoopCycles kin
+            n     = ceiling (loopC / 4) :: Int
+            fb    = floor ((t `mod'` loopC) / 4) + 1 :: Int
+      , fb /= barOf t = ["form " ++ show fb ++ "/" ++ show n]
       | otherwise = []
     level name sigP = case here of
       Nothing -> name ++ " —"
@@ -222,7 +237,10 @@ chordName pcx i = case stateOf PC.triadLayer pcx i of
   Just cs
     | length (pcsOf cs) == 12 -> "chromatic"
     | null (H.cadenceFunctionality (H.stateCadence cs)) -> "complex"
-    | otherwise -> show (H.stateCadenceRoot cs) ++ " " ++ H.cadenceFunctionality (H.stateCadence cs)
+    -- named on the root its family measures from: an inverted triad on
+    -- its root (C maj_1stInv over E), a jazz bar on its bass
+    | otherwise -> show (H.enharmonicFunc (H.stateSpelling cs) (H.frameRoot (PC.movementFrame pcx) cs))
+                     ++ " " ++ H.cadenceFunctionality (H.stateCadence cs)
 pentaName pcx i = case (PC.pcProvenance pcx, stateOf PC.strataLayer pcx i) of
   (Just sq, _) | not (Seq.null sq) ->
     map (\ch -> if ch == ' ' then '·' else ch) (renderProv (Seq.index sq (i `mod` Seq.length sq)))
@@ -286,32 +304,85 @@ cuesAt (kin, chordPat) gf st sections now = case pieceTime gf now of
              ++ " · dyn " ++ levelAt st (kDynamic kin) t after
       | otherwise = ""
 
+-- | The chord, pentatonic (or tristrata) and mode states selected at cycle
+-- @now@, each Nothing where its layer is empty; Nothing outside the piece.
+layersAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time
+         -> Maybe (Maybe H.CadenceState, Maybe H.CadenceState, Maybe H.CadenceState)
+layersAt k gf st now = do
+  (pcx, i) <- barAt k gf st now
+  pure (stateOf PC.triadLayer pcx i, stateOf PC.strataLayer pcx i, stateOf PC.modeLayer pcx i)
+
+-- | The context in force at cycle @now@ and the bar of it selected, counted
+-- from 0; Nothing outside the piece.
+barAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time -> Maybe (PC.ProgressionContext, Int)
+barAt (kin, chordPat) gf st now = do
+  t   <- pieceTime gf now
+  pcx <- at st (kProg kin) t
+  w   <- at st chordPat t
+  pure (pcx, w - 1)   -- selections count from 1, as in 'warp'
+
+-- | The kinetics level at cycle @now@, read with the stream's controller
+-- state: what a line's band is held against.
+signalAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time -> Maybe Double
+signalAt (kin, _) gf st now = pieceTime gf now >>= at st (kSignal kin)
+
+-- | Where the kinetics stand at cycle @now@. A form with a length is read as
+-- its position, 0 at the start and 1 at the end ('Left'); a form with none (a
+-- single node, or live kinetics) as the kinetics level itself ('Right'), read
+-- with the stream's controller state so it follows a control that feeds it.
+kineticsAt :: IK -> (ControlPattern -> ControlPattern) -> ValueMap -> Time -> Maybe (Either Double Double)
+kineticsAt (kin, _) gf st now = do
+  t <- pieceTime gf now
+  let loopC = kLoopCycles kin
+  if loopC > 0
+    then pure (Left (if t < 0 then 0 else fromRational ((t `mod'` loopC) / loopC)))
+    else Right <$> at st (kSignal kin) t
+
 -- | Send the cues to the ha-cues package, on UDP 6014 as one @/ha/cues@
 -- message. Nothing listening is not an error.
 sendCues :: Cues -> IO ()
-sendCues c = sendCueMessage $ Osc.message "/ha/cues"
-  [ Osc.int32 (cueBar c), Osc.int32 (cueRow c), Osc.string (cueLabel c), Osc.int32 (cueState c)
-  , Osc.string (unwords (map show (cueWarp c)))
-  , Osc.string (unwords [ show o ++ ":" ++ show l | (o, l) <- cueOrder c ])
-  , Osc.string (unwords (cueSections c)) ]
+sendCues = sendCueMessage . cueMessage
+
+-- | The cues as the @/ha\/cues@ message the ha-cues package reads. Its
+-- strings are UTF-8, which is how the package decodes them: the label
+-- carries @·@ and the arrows, and a section may be named in any script.
+-- The OSC library's own string keeps one byte of each character.
+cueMessage :: Cues -> Osc.Message
+cueMessage c = Osc.message "/ha/cues"
+  [ Osc.int32 (cueBar c), Osc.int32 (cueRow c), utf8 (cueLabel c), Osc.int32 (cueState c)
+  , utf8 (unwords (map show (cueWarp c)))
+  , utf8 (unwords [ show o ++ ":" ++ show l | (o, l) <- cueOrder c ])
+  , utf8 (unwords (cueSections c)) ]
+  where utf8 = Osc.AsciiString . TE.encodeUtf8 . T.pack
 
 -- | Clear every cue the ha-cues package shows.
 clearCues :: IO ()
 clearCues = sendCueMessage (Osc.message "/ha/clear" [])
+
+-- | Have the editor's score and surface panes keep to the line in play
+-- ('True') or leave them where the reader puts them ('False'): one
+-- @/ha\/follow@ message to the ha-cues package.
+followCues :: Bool -> IO ()
+followCues on = sendCueMessage (Osc.message "/ha/follow" [Osc.int32 (if on then 1 else 0 :: Int)])
 
 sendCueMessage :: Osc.Message -> IO ()
 sendCueMessage m = do
   r <- try (Osc.withTransport (Osc.openUdp "127.0.0.1" 6014) (\u -> Osc.sendMessage u m))
   either (\(_ :: SomeException) -> pure ()) pure r
 
+-- | The tidal-monitor's port, as @scripts\/tidal-monitor\/listener.py@ binds it.
+monitorPort :: Int
+monitorPort = 5151
+
 -- | Repaint the tidal-monitor window with these lines: the listener on
--- 127.0.0.1:5000 clears its screen and prints them in place. False when no
--- listener answers within half a second.
+-- 127.0.0.1 at 'monitorPort' clears its screen and prints them in place.
+-- False when no listener takes them within half a second: none answers,
+-- or what answers on the port is some other server and refuses the post.
 postPanel :: [String] -> IO Bool
 postPanel ls = do
   r <- try $ do
     mgr <- newManager defaultManagerSettings { managerResponseTimeout = responseTimeoutMicro 500000 }
-    req <- parseRequest "http://127.0.0.1:5000/tidalcycles"
+    req <- parseUrlThrow ("http://127.0.0.1:" ++ show monitorPort ++ "/tidalcycles")
     let body = encode (object ["output" .= ("\ESC[H\ESC[2J" ++ intercalate "\n" ls), "panel" .= True])
     _ <- httpNoBody req { method = "POST", requestHeaders = [("Content-Type", "application/json")]
                         , requestBody = RequestBodyLBS body } mgr

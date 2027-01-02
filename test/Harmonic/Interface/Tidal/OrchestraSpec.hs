@@ -156,6 +156,10 @@ spec = do
       voiceTier Bass8vb' `shouldBe` 1
       patsEqual (vlGet Bass8vb' voiceLines) (bass' voiceLines) `shouldBe` True
 
+    it "a continuo voice reads the bass line, at its own octave" $ do
+      patsEqual (vlGet Basso8vb voiceLines) (bass voiceLines) `shouldBe` True
+      voiceOct Basso8vb `shouldBe` (-1)
+
     it "voiceBase / voiceTier decompose a primed voice" $ do
       voiceBase Soprano8va'' `shouldBe` Soprano8va
       voiceTier Soprano8va'' `shouldBe` 2
@@ -182,16 +186,24 @@ spec = do
           amps = [ a | ev <- run pat, Just a <- [extractAmp (value ev)] ]
       amps `shouldSatisfy` all (\a -> abs (a - 1 / sqrt 3) < 1e-9)
 
-    it "clamps the tier for N past the top (divisi 4 doubles the top desk, no crash)" $ do
+    it "caps the desks at the tiers there are (divisi 4 is three parts at 1/sqrt 3, no crash)" $ do
       let pat = divisi 4 fakeInstr T (0,1) undefined voiceLines undefined Soprano
-          notes = [ n | ev <- run pat, Just n <- [extractNote (value ev)] ]
-      -- Soprano=0, Soprano'=20, Soprano''=40, 4th desk clamps to Soprano''
-      notes `shouldMatchList` [0, 20, 40, 40]
+          evs = run pat
+      [ n | ev <- evs, Just n <- [extractNote (value ev)] ] `shouldMatchList` [0, 20, 40]
+      [ a | ev <- evs, Just a <- [extractAmp (value ev)] ]
+        `shouldSatisfy` all (\a -> abs (a - 1 / sqrt 3) < 1e-9)
 
-    it "clamps starting from an already-primed voice (divisi 2 on Soprano'')" $ do
-      let pat = divisi 2 fakeInstr T (0,1) undefined voiceLines undefined Soprano''
-          notes = [ n | ev <- run pat, Just n <- [extractNote (value ev)] ]
-      notes `shouldMatchList` [40, 40]
+    it "counts only the tiers above an already-primed voice" $ do
+      let desks v = [ (n, a) | ev <- run (divisi 3 fakeInstr T (0,1) undefined voiceLines undefined v)
+                             , Just n <- [extractNote (value ev)], Just a <- [extractAmp (value ev)] ]
+      map fst (desks Soprano') `shouldMatchList` [20, 40]
+      map snd (desks Soprano') `shouldSatisfy` all (\a -> abs (a - 1 / sqrt 2) < 1e-9)
+      desks Soprano'' `shouldBe` [(40, 1)]
+
+    it "plays a continuo voice as the plain line at full level" $ do
+      let pat = divisi 2 fakeInstr T (0,1) undefined voiceLines undefined Basso
+      [ (n, a) | ev <- run pat, Just n <- [extractNote (value ev)], Just a <- [extractAmp (value ev)] ]
+        `shouldBe` [(fromIntegral (fromEnum Basso), 1)]
 
     it "divisi 1 is the plain instrument (no vel scaling)" $ do
       let pat = divisi 1 fakeInstr T (0,1) undefined voiceLines undefined Soprano
@@ -199,15 +211,22 @@ spec = do
       notes `shouldMatchList` [0]
 
   describe "divisi volume tags" $ do
-    it "divisi2 sets amp to 1/sqrt 2" $ do
-      let pat = note 60 # divisi2 :: ControlPattern
-          amps = [ a | ev <- queryArc pat (Arc 0 1), Just a <- [extractAmp (value ev)] ]
-      amps `shouldSatisfy` all (\a -> abs (a - 1 / sqrt 2) < 1e-9)
+    -- An instrument line arrives with its amp set (the form dynamic, the
+    -- score's marks); the tag scales that amp, it does not replace it.
+    let ampsOf pat = [ a | ev <- queryArc pat (Arc 0 1), Just a <- [extractAmp (value ev)] ]
+        line = note 60 # pF "amp" 0.2 :: ControlPattern
 
-    it "divisi3 sets amp to 1/sqrt 3" $ do
-      let pat = note 60 # divisi3 :: ControlPattern
-          amps = [ a | ev <- queryArc pat (Arc 0 1), Just a <- [extractAmp (value ev)] ]
-      amps `shouldSatisfy` all (\a -> abs (a - 1 / sqrt 3) < 1e-9)
+    it "divisi2 scales the line's amp by 1/sqrt 2" $
+      ampsOf (line |* divisi2) `shouldSatisfy`
+        (\as -> not (null as) && all (\a -> abs (a - 0.2 / sqrt 2) < 1e-9) as)
+
+    it "divisi3 scales the line's amp by 1/sqrt 3" $
+      ampsOf (line |* divisi3) `shouldSatisfy`
+        (\as -> not (null as) && all (\a -> abs (a - 0.2 / sqrt 3) < 1e-9) as)
+
+    it "two desks under divisi2 weigh what the one line did" $ do
+      let desk = ampsOf (line |* divisi2)
+      sum (map (^ (2 :: Int)) (desk ++ desk)) `shouldSatisfy` (\p -> abs (p - 0.2 ^ (2 :: Int)) < 1e-9)
 
   describe "Unpitched percussion" $ do
     it "bassdrum produces events on struct true" $ do
@@ -222,7 +241,7 @@ spec = do
 
   describe "JV-1010 map (pinned)" $ do
     let pcx  = PC.fromProgression testProgA
-        kin  = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 (const True) (pure 0) (sig id) silence
+        kin  = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 0 0 (const True) (pure 0) (sig id) silence
         k    = (kin, parseBP_E "1" :: Pattern Int)
         num v = case v of { VF x -> Just x; VN x -> Just (realToFrac (unNote x)); VI x -> Just (fromIntegral x); _ -> Nothing }
         chans p = nub [ c | ev <- queryArc p (Arc 0 4), Just c <- [Map.lookup "midichan" (value ev) >>= num] ]
@@ -299,6 +318,15 @@ spec = do
       rigContinuo jv1010 `shouldBe` 7
       rigSetup jv1010 `shouldSatisfy` null
 
+    it "names each pitched instrument once, with its channel and its range as MIDI notes" $ do
+      map fst (rigChannels jv1010) `shouldBe`
+        words "flute piccolo oboe clarinet bassoon horn trombone basstrom harp timpani continuo violin1 violin2 viola cello contrabass"
+      rigChannel jv1010 "piccolo" `shouldBe` Just 1       -- the flautist doubling
+      rigChannel jv1010 "continuo" `shouldBe` Just 7
+      [ n | (n, _) <- rigChannels jv1010, instrumentRange n == Nothing ] `shouldBe` []
+      map instrumentRange ["piccolo", "continuo", "contrabass", "harpsichord"]
+        `shouldBe` [Just (74, 108), Just (29, 89), Just (24, 60), Nothing]
+
   describe "noArt" $
     it "is the identity under #" $ do
       let base = note 1 # amp 0.5 :: ControlPattern
@@ -343,7 +371,7 @@ spec = do
 
     it "T and T' agree on where degree 0 sits (the bar root at the bass anchor)" $ do
       let pcx = PC.fromProgression testProgA
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 (const True) (pure 0) (sig id) silence
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcx) [pcx] 0 0 0 0 (const True) (pure 0) (sig id) silence
           k   = (kin, pure 1 :: Pattern Int)
           plain  = queryNotes (cello jv1010 T (0,1) k voiceLines { bass = "0" } A.grid Bass) (Arc 0 1)
           primed = queryNotes (cello' jv1010 T 0 "p" k "0") (Arc 0 1)

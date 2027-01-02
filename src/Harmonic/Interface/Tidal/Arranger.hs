@@ -10,8 +10,11 @@
 -- "Harmonic.Rules.Types.Progression" functions:
 --
 -- [Rearranging] 'rotate', 'excerpt', 'insert', 'switch', 'clone', 'extract',
--- 'transposeP', 'reverse', 'fuse', 'fuse2', 'interleave', 'expandP',
--- 'progOverlap', 'progOverlapF', 'progOverlapB'.
+-- 'transposeP', 'reverseP', 'fuse', 'fuse2', 'interleave', 'expandP' take
+-- and return a 'ProgressionContext'. 'progOverlap', 'progOverlapF' and
+-- 'progOverlapB' take a 'Progression' instead: they belong in the modifier
+-- slot of @arrange@, as @overlapF 1@ there (the same function under the name
+-- "Harmonic.Interface.Tidal.Bridge" gives it).
 --
 -- [Voicing] five strategies that turn a progression into concrete pitches —
 -- 'grid', 'flow', 'lite', 'literal' and 'root'. 'grid' and 'flow' solve a
@@ -21,7 +24,7 @@
 --
 -- @
 -- s  \<- seek \"*\" $ len 8 $ entropy 0.4 $ gen
--- s' = fuse (excerpt 0 4 s) (rotate 2 s)
+-- s' = fuse (excerpt 1 4 s) (rotate 2 s)
 -- @
 --
 -- The voicing is then chosen per instrument at the point of play, so two
@@ -43,6 +46,7 @@ module Harmonic.Interface.Tidal.Arranger
 
     -- * Transformation Operations
   , transposeP
+  , reverseP
   , Harmonic.Interface.Tidal.Arranger.reverse
   , fuse
   , fuse2
@@ -67,8 +71,6 @@ module Harmonic.Interface.Tidal.Arranger
   , prog            -- Legacy alias for fromChords
 
     -- * Scale Source (Switch Mechanism)
-  , ScaleSource(..)
-  , melodyStateFrom
 
     -- * Starting State Construction
   , lead
@@ -79,9 +81,8 @@ module Harmonic.Interface.Tidal.Arranger
   ) where
 
 import qualified Data.Sequence as Seq
-import Data.Sequence ((><))
 import Data.Foldable (toList)
-import Data.List (sort, nub, sortBy)
+import Data.List (stripPrefix, sort, nub, sortBy)
 import Data.Maybe (listToMaybe)
 import Data.Char (toLower)
 import Data.Ord (comparing)
@@ -116,7 +117,15 @@ rotate n = PC.liftPCAligned (rotateSeq n)
 excerpt :: Int -> Int -> ProgressionContext -> ProgressionContext
 excerpt s e = PC.liftPCAligned (excerptSeq s e)
 
--- |Insert a CadenceState at position (1-indexed), replacing the existing one.
+-- Bar numbers wrap, as 'excerpt' and chord lookup read them: bar n of a
+-- len-bar progression is bar ((n - 1) mod len) + 1 for any integer n, so
+-- bar len + 1 is bar 1 and bar 0 is bar len. The result is the 0-based
+-- index. Precondition: @len > 0@.
+barIndex :: Int -> Int -> Int
+barIndex len n = (n - 1) `mod` len
+
+-- |Replace bar @pos@ (1-indexed, wrapping) with a CadenceState; the length
+-- never changes, and an empty progression becomes that one bar.
 -- Bar substitution: the foreign bar breaks strata\/polytonal invariants, so
 -- provenance drops and those families downgrade.
 insert :: CadenceState -> Int -> ProgressionContext -> ProgressionContext
@@ -125,15 +134,9 @@ insert cs pos = PC.liftPCSubst (insertProg cs pos)
     insertProg :: CadenceState -> Int -> Progression -> Progression
     insertProg c p (Progression s)
       | Seq.null s = singleton c
-      | p < 1 = Progression (c Seq.<| s)
-      | p > Seq.length s = Progression (s Seq.|> c)
-      | otherwise =
-        let (before, rest) = Seq.splitAt (p - 1) s
-        in case Seq.viewl rest of
-             Seq.EmptyL -> Progression (before Seq.|> c)
-             _ Seq.:< after -> Progression (before >< (c Seq.<| after))
+      | otherwise  = Progression (Seq.update (barIndex (Seq.length s) p) c s)
 
--- |Switch two bars at positions m and n (1-indexed).
+-- |Switch bars m and n (1-indexed, wrapping).
 -- Treated as substitution (drops provenance, downgrades strata\/polytonal
 -- families); promotable to the aligned tier via a lockstep 'Seq.update'
 -- pair if per-bar identity is ever wanted here.
@@ -142,45 +145,29 @@ switch m n = PC.liftPCSubst (switchProg m n)
   where
     switchProg :: Int -> Int -> Progression -> Progression
     switchProg a b progIn@(Progression s)
-      | a == b = progIn
       | Seq.null s = progIn
       | otherwise =
-        let len = Seq.length s
-            m' = max 0 (min (len - 1) (a - 1))
-            n' = max 0 (min (len - 1) (b - 1))
-            csM = Seq.index s m'
-            csN = Seq.index s n'
-            s'  = Seq.update m' csN $ Seq.update n' csM s
-        in Progression s'
+        let m' = barIndex (Seq.length s) a
+            n' = barIndex (Seq.length s) b
+        in Progression (Seq.update m' (Seq.index s n') $ Seq.update n' (Seq.index s m') s)
 
--- |Clone bar m to position n (overwrites n with contents of m).
+-- |Clone bar m over bar n (1-indexed, wrapping).
 -- Treated as substitution — see 'switch'.
 clone :: Int -> Int -> ProgressionContext -> ProgressionContext
 clone m n = PC.liftPCSubst (cloneProg m n)
   where
     cloneProg :: Int -> Int -> Progression -> Progression
     cloneProg a b progIn@(Progression s)
-      | a == b = progIn
       | Seq.null s = progIn
-      | otherwise =
-        let len = Seq.length s
-            m' = max 0 (min (len - 1) (a - 1))
-            n' = max 0 (min (len - 1) (b - 1))
-            csM = Seq.index s m'
-            s'  = Seq.update n' csM s
-        in Progression s'
+      | otherwise  = Progression (Seq.update (barIndex (Seq.length s) b) (Seq.index s (barIndex (Seq.length s) a)) s)
 
--- |Extract a single CadenceState at index (1-indexed, modulo wrap) from the triad layer
+-- |The CadenceState of bar n (1-indexed, wrapping) of the triad layer.
 extract :: Int -> ProgressionContext -> CadenceState
 extract n pc
-  | len == 0  = error "extract: empty progression"
-  | otherwise = case getCadenceState progArg idx of
-      Just cs -> cs
-      Nothing -> error "extract: internal error"
+  | Seq.null s = error "extract: empty progression"
+  | otherwise  = Seq.index s (barIndex (Seq.length s) n)
   where
-    progArg = PC.triadLayer pc
-    len  = progLength progArg
-    idx  = ((n - 1) `mod` len) + 1  -- 1-indexed with modulo wrap
+    s = unProgression (PC.triadLayer pc)
 
 -------------------------------------------------------------------------------
 -- Transformation Operations
@@ -199,8 +186,13 @@ transposeP n pc
   | otherwise = liftPC (transposeProgression n) pc
 
 -- |Reverse a progression. Bar-aligned: provenance and family travel.
+reverseP :: ProgressionContext -> ProgressionContext
+reverseP = PC.liftPCAligned Seq.reverse
+
+-- |'reverseP', for this module imported qualified. Unqualified the name
+-- is the Prelude's, so "Harmonic.Lib" exports 'reverseP' alone.
 reverse :: ProgressionContext -> ProgressionContext
-reverse = PC.liftPCAligned Seq.reverse
+reverse = reverseP
 
 -- |Fuse multiple progressions into one (concatenation)
 fuse :: [ProgressionContext] -> ProgressionContext
@@ -213,7 +205,10 @@ fuse2 a b = a <> b
 -- |Interleave two progressions (alternating chords)
 -- Example: interleave [A,B,C] [X,Y,Z] = [A,X,B,Y,C,Z]
 interleave :: ProgressionContext -> ProgressionContext -> ProgressionContext
-interleave a b = PC.normalizeFamily PC.ProgressionContext
+interleave a b
+  | PC.pcLength a == 0 = b
+  | PC.pcLength b == 0 = a
+  | otherwise = PC.normalizeFamily PC.ProgressionContext
   { PC.triadLayer   = fuseProgression (PC.triadLayer a)  (PC.triadLayer b)
   , PC.strataLayer  = fuseProgression (PC.strataLayer a) (PC.strataLayer b)
   , PC.modeLayer    = fuseProgression (PC.modeLayer a)   (PC.modeLayer b)
@@ -563,22 +558,6 @@ prog = fromChords
 -- Scale Source (Switch Mechanism)
 -------------------------------------------------------------------------------
 
--- |Scale source for melody mapping.
--- Enables flexible melody construction by allowing harmony (with optional
--- overlap) to serve as the scale source instead of explicit scale definitions.
-data ScaleSource
-  = ExplicitScale [[Int]]           -- ^ User-defined scale per chord
-  | HarmonyAsScale Progression      -- ^ Use harmony chords as scales
-  | HarmonyWithOverlap Progression (Int -> Progression -> Progression)
-    -- ^ Use harmony with overlap function applied
-
--- |Create melody state from scale source.
--- Converts a ScaleSource into a Progression suitable for melody arrangement.
-melodyStateFrom :: ScaleSource -> Progression
-melodyStateFrom (ExplicitScale scales) = fromChordsRaw scales
-melodyStateFrom (HarmonyAsScale progArg) = progArg  -- Direct passthrough
-melodyStateFrom (HarmonyWithOverlap progArg overlapFn) = overlapFn 1 progArg
-
 -------------------------------------------------------------------------------
 -- Starting State Construction
 -------------------------------------------------------------------------------
@@ -646,6 +625,9 @@ parseMovement _ = Nothing
 classifyToken :: String -> LeadToken
 classifyToken tok
   | Just canonical <- lookup (map toLower tok) noteNameTable = RootTok canonical
+  -- A note spelled outside the seventeen names (Cb, E#, a double accidental)
+  -- is the root it sounds as, the same notes 'lead'' reads.
+  | Just pc <- Filter.noteNameToPitchClass (T.pack tok)       = RootTok (chromaticRoots !! pc)
   | Just n         <- parseMovement tok                       = MoveTok n
   | otherwise                                                 = QualTok tok
 
@@ -669,7 +651,17 @@ resolveQuality gen (Just q) = do
     Just vs -> pickVariant gen q vs
     Nothing -> case Map.lookup qLower qualityMap of
       Just vs -> pickVariant gen q vs
-      Nothing -> randomQuality gen
+      Nothing -> do
+        -- The printed result reads as an answer, so a word that was not
+        -- understood has to be said: a chord symbol typed as one word
+        -- ("Am") is neither a root nor a quality here.
+        let known r = r == "m" || Map.member r qualityAliases || Map.member r qualityMap
+            glued = or [ known rest | (n, _) <- noteNameTable
+                                    , Just rest <- [stripPrefix n qLower] ]
+        putStrLn $ "⚠ lead: '" ++ q ++ "' is not a quality it knows"
+                   ++ (if glued then " (a root and a quality are two words, as in \"A min\")" else "")
+                   ++ " — chosen at random"
+        randomQuality gen
 
 -- Select a random quality, biased toward consonant (low entropy gamma)
 randomQuality :: GenIO -> IO (String, [Int])
@@ -682,9 +674,12 @@ randomQuality gen = do
 -- Select a random root from the 12 chromatic notes (uniform)
 randomRoot :: GenIO -> IO String
 randomRoot gen = do
-  let roots = ["C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"]
-  idx <- uniformRM (0, length roots - 1) gen
-  pure (roots !! idx)
+  idx <- uniformRM (0, length chromaticRoots - 1) gen
+  pure (chromaticRoots !! idx)
+
+-- The twelve roots by pitch class, in the names 'lead' prints.
+chromaticRoots :: [String]
+chromaticRoots = ["C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"]
 
 -- |Construct a 'CadenceState' from a human-readable string.
 --

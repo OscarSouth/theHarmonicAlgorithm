@@ -77,17 +77,13 @@ dependencies:
   - bytestring
   - containers
   - vector
-  - array
   - mtl
-  - stm
   - cassava
-  - statistics
   - split
   - time            # save: date stamp on the emitted chart
   - tidal
   - hosc
   - tidal-core
-  - tidal-link
   # Phase C: Interactive Behaviour
   - aeson           # JSON: r.weights parsing and the Neo4j HTTP Query API
   - scientific      # aeson's number type, unwrapped in query results
@@ -154,6 +150,8 @@ library:
     - Harmonic.Interface.Tidal.Devices.P6
     - Harmonic.Interface.Tidal.Devices.JV1010
     - Harmonic.Interface.Tidal.Devices.NanoSynth
+    - Harmonic.Interface.Tidal.Devices.Symphonic
+    - Harmonic.Interface.Tidal.Devices.MPCStudio
     - Harmonic.Interface.Tidal.Devices.RC10R
     - Harmonic.Interface.Tidal.OctatripentatonicT
     - Harmonic.Interface.Tidal.PolytonalT
@@ -174,8 +172,6 @@ executables:
     dependencies:
       - theHarmonicAlgorithm
       - text
-      - cassava
-      - statistics
       - containers
       - directory
       - filepath
@@ -194,3 +190,5 @@ tests:
       - containers
       - text
       - tidal
+      - directory
+      - filepath

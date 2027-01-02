@@ -2,1889 +2,2349 @@
 -- The Harmonic Algorithm — Interactive User Guide
 -- ══════════════════════════════════════════════════════════
 --
--- This file is a hands-on walkthrough. Scroll from top to bottom
--- and execute each block as you go. Every section introduces one
--- concept and leaves its bindings available for the sections
--- after it; each section's "Uses:" line names what it needs from
--- earlier ones. Try the prompts: change a value, re-execute,
--- listen.
+-- Run down this file a block at a time, from the top. Every example
+-- ends on a launcher. Coming back to one later, run Section 0 and the
+-- piano of 1.1 first. s is always the progression you generated last;
+-- where an example needs anything else from an earlier one, it says
+-- which. Lines left in comments are there to be switched in: change
+-- one, run the block again, listen.
+-- USER_GUIDE.md is the same guide to read, with a video of each
+-- example as they are recorded.
 --
--- ── MIDI OUTPUT ──
--- This system outputs MIDI on TidalCycles channels 1–16 (d01–d16).
--- Everything in this guide transmits on the piano channel,
--- pianoChannel (set in Section 0; 7 on the reference rig, where
--- it reaches the MPC's `grnd` track), except the groove sections
--- (channel 10, drums). Route that channel in your MIDI setup to a
--- polyphonic sound: piano, Rhodes, pad, polysynth. That's your
--- instrument for the whole walkthrough. The full map is in
--- documents/LIVE_ENVIRONMENT.md.
+-- WHAT HAS TO BE LISTENING
+-- The piano of this guide plays on one MIDI channel, pianoChannel
+-- (Section 0): point it at any polyphonic sound. Drums and the sub
+-- are on channel 10. The orchestra of Section 28 plays on the
+-- channels of the rig the boot file declares: flute 1, oboe 2,
+-- clarinet 3, bassoon 4, horn 5, trombone 6, harp and continuo 7,
+-- timpani 8, percussion 9 and 11, and the strings on 16, with
+-- pizzicato 12, spiccato 13, marcato 14 and legato 15.
 --
--- ── THE GRAPH ──
--- Generation draws on a Neo4j graph of harmonic transitions
--- learned from over 10,000 compositions by over 1,000 classical
--- and jazz composers (the Yale Classical Archives Corpus and the
--- Jazz-Chord-Progressions-Corpus): 8,441 classical pieces by
--- 488 composers, most of all Mozart, Bach, Scarlatti and
--- Beethoven, and 2,614 jazz tunes by 679 composers, led by
--- Richard Rodgers, Thelonious Monk, Harold Arlen and Duke
--- Ellington. documents/COMPOSERS.md has the full breakdown and
--- every composer key. Load the graph once from the release dump
--- (README.md, "Add the composer graph"), then start it before
--- you begin:
+-- THE GRAPH
+-- Generation draws on a graph of harmonic transitions learned from
+-- 8,441 classical pieces and 2,614 jazz tunes. Load it once from
+-- the release (README.md, "Add the composer graph") and start it:
 --
 --     docker compose up -d neo4j
 --
--- Confirm: curl -s http://localhost:7474 responds. If you can't
--- run Docker right now, `seek "none"` (Section 5) runs the
--- classical examples on the built-in consonance fallback instead.
--- Jazz generation (Section 21) needs the graph.
+-- Without it, seek "none" runs every classical example on the
+-- built-in fallback. Jazz generation (Section 26) needs the graph.
 --
--- ── SETUP ──
--- Requires live/BootTidal.hs loaded with Harmonic.Lib. It carries the
--- d01–d16 MIDI streams and hush/panic; the helpers themselves are
--- library modules: ch/vel in Instruments, oct in Utils, the drum
--- map in Devices.JV1010.
---
--- ── KNOWN EXCEPTIONS ──
--- Two areas are deliberately out of scope here:
---   * The Algorithmic Orchestration system (16-instrument virtual
---     orchestra), which depends on a specific hardware/MIDI rig. See
---     documents/ALGORITHMIC_ORCHESTRATION.md and ORCHESTRAL_CATALOGUE.tidal.
---   * Hardware-bound helpers: the AIRA program's four layers
---     (s101, smpl, auto, gnlr), the Q-Link controller bridge,
---     the LED display rig, and the MPC programs (subk, hmnx, slce).
---     The rig is documented in documents/LIVE_ENVIRONMENT.md.
---     They're documented in Devices.S1 / .P6 / .JV1010; this guide
---     stays on the single piano channel plus generic drums.
---
--- ── SOURCE REFERENCES ──
--- Section headers include paths into src/ for every concept
--- introduced. Dig in whenever curious.
+-- NOT IN THIS GUIDE
+-- Controllers (the MPC pads and strip, Q-Link), the AIRA layers and
+-- the modules themselves: documents/LIVE_ENVIRONMENT.md,
+-- documents/ALGORITHMIC_ORCHESTRATION.md, documents/NANOSYNTH.md.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 0 — Setup & sound check
+-- SECTION 0 — Setup and sound check
 -- ══════════════════════════════════════════════════════════
---
--- GOAL: Confirm the three moving parts (MIDI, the library and
--- the graph) before anything musical.
+-- Three things have to be there: the MIDI channel, the library and
+-- the graph. The boot banner ("theHarmonicAlgorithm V3 boot
+-- complete.") is the library.
 
--- The MIDI channel every piano line in this guide plays on:
--- 7 reaches the MPC's grnd track (and the JV's continuo voice). Set it to your own instrument's channel.
-pianoChannel = 7
-
--- 1. MIDI: you should hear one middle C on the piano channel.
-once $ note "0" # ch pianoChannel # legato 0.9
-
--- 2. Library: the boot banner said "theHarmonicAlgorithm V3 boot
---    complete." If not, re-boot with live/BootTidal.hs.
-
--- 3. Graph: this generation should print a progression header
---    within a few seconds. If it errors with a connection
---    failure, Neo4j isn't up (docker compose up -d neo4j).
+ -- 0.1 A NOTE AND A PROGRESSION
 tempo = 90
+pianoChannel = 7       -- the MIDI channel of your piano sound
 
-start <- lead "C maj"
+once $ note "0" # ch pianoChannel # legato 0.9   -- one middle C: the channel is right
 
-s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen
-
-print s
-
-hush
-
-
--- ══════════════════════════════════════════════════════════
--- SECTION 1 — First generation
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Arranger.hs   (lead)
--- src/Harmonic/Framework/Builder.hs          (seek, cue, len, entropy, gen)
---
--- GOAL: Understand the generation chain you just ran.
--- No sound yet, just the progression printed to the REPL.
-
--- `lead` builds a starting chord from a readable string.
--- Format: "<root> <quality> (<movement>)", all optional.
-start <- lead "C maj"
-
--- `seek` is the terminal that runs the whole modifier chain.
--- "*" aggregates the full composer corpus. The modifiers:
---   cue      the starting state
---   len      how many chords
---   entropy  0.0–1.0+: how far down the ranked candidate pool
---            the traversal is willing to reach. The value times
---            ten is the rank it aims at: 0.2 reaches for about
---            the second-ranked continuation, 0.9 for the ninth.
---            It's a target; the draw is a distribution around it.
--- Omit cue entirely and the opening chord is drawn to fit: inside
--- the tonal context for gen/genE (uncued under hcKey "3b" opens in
--- three flats), from inside the stratum for genP, and from the jazz
--- graph's own most-travelled structures for genJ.
-s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen
-
--- Print the progression: header, harmonic context, chord grid.
-print s
-
--- ── TRY THIS ──
--- Change "C maj" to "E min" or "Bb 7 (7)" and re-execute.
--- Change `len 4` to `len 8`. Try `entropy 0.2` (conventional,
--- cadence-hungry) vs `entropy 0.9` (adventurous, distant
--- modulations). Regenerate a few times at each.
+s <- lead "C maj" >>= -- start on C major
+  \start
+  -> seek "*"   -- "none" if the graph is not running
+  $ cue start
+  $ len 4
+  $ entropy 0.5
+  $ gen         -- four bars printed: the graph answered
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 2 — Diagnostic output (gen' and gen'')
+-- SECTION 1 — A first progression
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Framework/Builder.hs             (gen', gen'')
--- src/Harmonic/Framework/Builder/Diagnostics.hs (formatting)
---
--- GOAL: See what the algorithm is actually doing.
--- Swap `gen` for `gen'` to get a compact bar-by-bar diagnostic.
--- Uses: start (Section 1).
+-- A starting chord, a length and an entropy value are all it takes
+-- to generate a progression. A piano and a launcher play it.
+-- The progression is kept in s, which takes the name from Tidal's
+-- own s: in these sessions the sample parameter is written sound.
 
-s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen'
+ -- 1.1 FOUR BARS, AND PLAY THEM
 
--- Sample gen' output (the opening of one run):
---
---   Generation: C ( tritone -> maj ) → 4 chords (ent 0.5)
---   Mode: online (composers: all)
---   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
---     1: C ( tritone -> maj ) [starting state]
---
---     2: C → C  [467G/660F]  pedal → C 7no5  [graph] γ=5
---        Candidates: C maj | C min_1stInv | C 7no3 | ...
---
---     3: C → A  [639G/660F]  desc 3 → F# min_1stInv  [graph] γ=5
---      …
---
--- The Mode line says whether the graph was reached and which
--- composers were drawn on. Fields, left to right:
---   1, 2, 3        bar number
---   C → A          root movement (prior → posterior)
---   [NG/MF]        candidate pool: N graph, M fallback
---   desc 3         movement class (descending 3 semitones;
---                  pedal keeps the root)
---   F# min_1stInv  selected chord at the posterior root (first
---                  inversion, so A is in the bass)
---   [graph/fallback] which pool the selection came from
---   γ=N            index chosen by gamma-entropy sampling
---                  (lower = safer, higher = more exploratory)
---   Candidates     top alternatives at the same root
-
--- gen'' adds verbose transform and advance traces: pitch-class
--- arithmetic, DB-stored vs computed functionality, every step of
--- the render pipeline. Try it once:
-s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen''
-
--- ── OVERTONE ANNOTATION ──
--- When the context declares a tuning (Section 4), gen' annotates
--- each palette tone with its string/overtone sources:
---
---   {B: E2/G3, D: A3}
---
--- means B is producible as string E overtone 2 or string G
--- overtone 3. Overtones cover the playable harmonic domain:
--- OT1 root, OT2 perfect fifth, OT3 major third. "/" separates
--- alternative sources; "+" joins several node positions on one
--- string.
-
--- ── WHEN TO USE ──
---   gen    fast, just the progression
---   gen'   understand selection, see the candidate pool
---   gen''  debug rendering, see every computation step
-
-hush
-
-
--- ══════════════════════════════════════════════════════════
--- SECTION 3 — Play the progression (iK, form, launcher)
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Form.hs      (at, iK)
--- src/Harmonic/Interface/Tidal/Bridge.hs    (arrange, rep)
---
--- GOAL: Turn a progression into sound.
--- This is the first audible generation. Make sure the piano
--- channel (pianoChannel, Section 0) is routed. Uses: tempo (Section 0), start (Section 1).
-
-s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen
-
--- A single-node form: constant kinetics and dynamics, one
--- progression. `at time kinetics dynamics progression` defines a
--- form node; with one node the signals are constant. (Section 13
--- builds real multi-node forms.)
-form = [ at 0 1 1 s ]
-
--- `iK tempo formNodes chordSelectionPattern` bundles everything a
--- launcher needs. `rep s 1` derives "one chord per bar".
-k = iK tempo form (rep s 1)
-
--- A minimal launcher. `p01` is pattern 01, a stream playing on
--- the piano channel. `f` is a transformation (id here), `k` the IK
--- context, `d` a dynamics scalar. Later sections reuse this
--- launcher.
-p01 f k d = d01 $ do
+ -- PIANO INTERFACE
+grnd f k d = p "piano" $ do
   let o = ch pianoChannel
   f
     $ stack [silence
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
-        , "[0 1 2 3]/4"
-      ] # o |* vel 0.8 |= legato 0.95
-    ] |* vel d
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"    -- THE RIGHT HAND
+        ,"[0 1 2 3]/2"                                    -- chord arpeggiation
+      ]# o |* vel 0.8 |+ oct 1
+       -- --
+      ,arrange (0,1) k (-9,9) T grid (overlapF 0) ["~"    -- THE LEFT HAND
+        ,"[0]/4"                                          -- bass tone
+      ]# o |* vel 0.6 |- oct 1
+       -- --
+      ,ped "[1@7 0]/4" # o                                -- sustain pedal, released at end of bar
+       -- --
+    ]# legato 0.99 |* vel d
 
--- Launch it.
+ -- GENERATE A PROGRESSION
+s <- lead "C maj" >>= -- start on C major
+  \start
+  -> seek "*"   -- use combined graph of all composers
+  $ cue start
+  $ len 4       -- generate a 4 bar progression
+  $ entropy 0.4 -- entropy set to moderate
+  $ gen
+
+ -- LAUNCHER
 do
-  let k = iK tempo form (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
+  let
+    f = id                                     -- done to every line: here, nothing
+    -- f = id . swing8 0.62                    -- the eighths swung
+    d = (* 1)                                  -- the level of everything
+    k = iK tempo [at 0 1 1 s] (rep s 1)        -- the progression in time: a bar to a chord
+    -- k = iK tempo [at 0 1 1 s] (rep s 0.5)   -- half a bar to a chord
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo               -- launch quiets what was playing
+    ,display "" k                              -- the bar and its harmony, in the monitor window (Section 15)
+    ,grnd f k $ d 0.9                          -- the piano, at its own level
     ]
 
--- Anatomy of the arrange call:
---   (0, 1)       kinetics range: play when kinetics is inside
---   k            the IK context
---   (-9, 9)      register bounds (semitones around centre)
---   T            progression layer (T = triads; S/M in Section 19)
---   flow         voicing function (Section 7)
---   (overlapF 0) progression modifier (Section 9)
---   ["~", pat]   patterns of voicing degrees (0 = lowest voice)
-
--- Transport. `runSync tempo` starts the session clock: it hushes,
--- sets the tempo and opens on bar 0, the four beats before bar 1.
--- MIDI clock runs from bar 0 and one Start lands on bar 1, so
--- hardware locks before the music begins. Evaluate it once, then
--- re-run the launcher freely: forms and chord selection sit on
--- cycle positions, so a relaunch stays in phase with the hardware.
--- `hush` leaves the clock running; `stopSync` sends Stop and ends it.
-runSync tempo
-
-stopSync
-
--- ── TRY THIS ──
--- Change the pattern to "[0 1 2 3 4 5 6 7]/8" for twice the
--- density. Try "[0 2 1 3]/4" for a different contour. One cycle
--- is one beat; a bar-length pattern carries /4.
+ -- further: run the generation again for another four bars, then the launcher. Change the
+ -- right hand to "[0 1 2 3 4 5 6 7]/2" for twice the notes, or "[0 2 1 3]/2" for another shape.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 4 — Shape the generation (HarmonicContext)
+-- SECTION 2 — The chain
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Framework/Builder/Types.hs   (HarmonicContext, modifiers)
--- src/Harmonic/Rules/Constraints/Filter.hs  (filter string syntax)
---
--- GOAL: Constrain what the generator can choose from.
--- Modifiers compose right to left with `$`. Comment lines out to
--- fall back to defaults. Everything builds on `hContext`, the
--- chromatic default. Uses: tempo, start, p01 (Sections 0–3).
---
---   hcOvertones "E A D G"  pitch palette: each named fundamental
---                          expands to {root, P5, M3}, its
---                          playable overtone set
---   hcKey       "0#"       key signature (0#=C, 1#=G, 2b=Bb)
---   hcRoots     "C E G"    allowed bass notes
---   hcPedal     "C"        required tone in every chord
---   hcPedal     "C G?"     C required, G preferred
---   consonant              drift toward calmer harmony
---   dissonant              drift toward increasing tension
---   invSkip N              min non-inversions between inversions
+-- Each line of the chain is one decision about the progression:
+-- where it starts, how long it is, how far it strays.
 
--- Start with everything chromatic
-ctx0 = hContext
+ -- 2.1 THE STARTING CHORD
+s <- lead "C maj" >>=         -- a root and a quality
+-- s <- lead "E min" >>=
+-- s <- lead "Bb 7 (7)" >>=   -- a dominant, arrived at by a rising fifth
+  \start
+  -> seek "*"
+  $ cue start                 -- take this line out and the first chord is chosen for you
+  $ len 4
+  $ entropy 0.4
+  $ gen
 
--- Layer a key filter
-ctxKey = hcKey "0#" $ hContext
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
 
--- A rich, composable context (the kind you'd use in performance)
+ -- further: start a second progression on the last chord of the first and play one after the
+ -- other (Section 14). lead' takes the notes themselves: lead' "Eb Gb Bb Db".
+
+hush
+
+ -- 2.2 LENGTH AND ENTROPY
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ len 4          -- bars
+  -- $ len 8
+  $ entropy 0.1    -- low: stays near the most travelled continuations
+  -- $ entropy 0.9 -- high: ten times the value is the rank it aims at among the candidates
+  $ gen
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
+
+ -- further: generate several times at each setting, and go past 1: 1.5 aims at about the
+ -- fifteenth choice. Low entropy with a blend of two composers (Section 5) is a good place to start.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 3 — What the generator saw
+-- ══════════════════════════════════════════════════════════
+-- A prime on the generator prints how each bar was chosen.
+
+ -- 3.1 READING gen'
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ len 4
+  $ entropy 0.5
+  $ gen'           -- each bar as it is chosen
+  -- $ gen''       -- and the arithmetic behind it
+
+ -- A bar of what gen' prints:
+ --
+ --   3: C → A  [651G/660F]  desc 3 → D min_2ndInv  [graph] γ=7
+ --      Candidates: A maj_1stInv | A maj | A maj | A maj_2ndInv | A dim | A min
+ --
+ --   C → A            the root goes from C to A
+ --   [651G/660F]      651 candidates from the graph, 660 from the fallback
+ --   desc 3           down three semitones
+ --   D min_2ndInv     the chord chosen over that bass
+ --   [graph] γ=7      it came from the graph; 7 is its place in the ranked list, counting from 0
+ --   Candidates       the six best of the source it came from, shown on the root that was chosen
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
+
+ -- further: leave the prime on while you narrow the harmonic space in Section 4 and watch the
+ -- candidate count fall. genGrid in the place of gen repeats the starting chord for every bar.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 4 — Narrowing the harmonic space
+-- ══════════════════════════════════════════════════════════
+-- A context says what the harmony may be made of. It is built
+-- upward from hContext, which allows everything.
+
+ -- 4.1 KEY AND INVERSIONS
+ctx = invSkip 1         -- no consecutive inversions
+  $ hcKey "0#"          -- C major / A minor
+  -- $ hcKey "1#"       -- G major / E minor
+  $ hContext
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal ctx           -- only chords that fit the context
+  $ len 4
+  $ entropy 0.4
+  $ gen'
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
+
+ -- further: try the key of a piece you are playing along to, then add the falling roots of
+ -- 4.2 to it. A starting chord from outside the key is kept, and a warning is printed.
+
+hush
+
+ -- 4.2 ROOTS AND THEIR DIRECTION
 ctx = invSkip 1
-    $ consonant
-    $ hcPedal "C?"
-    $ hcKey "0#"
-    $ hContext
+  $ hcKey "0#"
+  $ hcRoots "0# fall1"       -- roots descend diatonically
+  -- $ hcRoots "0# rise1"    -- or climb
+  -- $ hcRoots "C F G"       -- or keep to these three
+  $ hContext
 
--- Regenerate with the new context; `tonal` passes it in
-s <- seek "*" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen'
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal ctx
+  $ len 4
+  $ entropy 0.4
+  $ gen'
 
--- Relaunch with the same launcher
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
     ]
 
--- ── FILTER STRING TRICKS ──
---   "*"            wildcard (match everything)
---   "-Bb'"         subtract a specific pitch (prime = exact pitch)
---   "E A D G"      overtone palettes of each fundamental
---   "E' A'"        prime notation = only the exact pitches
---   "key"          mirror the key filter (in hcRoots)
---   "rise"/"fall"  force stepwise ascending/descending bass
+ -- further: the number counts notes of the allowed set, so fall2 skips one. A list takes
+ -- turns: "0# fall<3 2 1>" is three down, two down, one down, and so on.
 
--- ── TRY THIS ──
--- Swap `consonant` for `dissonant` and re-run: the tension rises
--- bar over bar. Remove `hcPedal "C?"` and the held C lets go.
--- Add `hcOvertones "E A D G"` and watch gen' annotate every
--- palette tone with its string/overtone sources.
+hush
+
+ -- 4.3 PEDAL AND DRIFT
+ctx = invSkip 1
+  $ hcPedal "C"         -- a C in every chord
+  -- $ hcPedal "C?"     -- a C wherever one fits
+  $ consonant           -- settling as it goes
+  -- $ dissonant        -- or tightening
+  $ hContext
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal ctx
+  $ len 8
+  $ entropy 0.4
+  $ gen
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
+
+ -- further: put a pedal under falling roots (4.2) for a line that moves against a held note.
+ -- Under the form of Section 14 the held note shows most where the texture is thin.
+
+hush
+
+ -- 4.4 OVERTONES AND A TUNING
+ctx = invSkip 1
+  $ hcOvertones "E A D G"          -- the notes these four strings sound as harmonics: root, fifth, third
+  -- $ hcOvertones "E' A' D' G'"   -- a prime is the string alone
+  $ hContext
+
+s <- lead "G maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal ctx
+  $ len 4
+  $ entropy 0.4
+  $ gen'               -- each chord tone with the strings that sound it. B: E2/G3 is the fifth over
+                       -- the E string or the third over the G: 1 the string's own note, 2 its fifth, 3 its third
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
+
+ -- further: try a dropped tuning, hcOvertones "D A D G", or add hcKey to keep the harmonics in
+ -- one key. Section 21 plays a progression as the harmonics themselves.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 5 — The composer graph
+-- SECTION 5 — Composers
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Evaluation/Database/Query.hs  (composer weight parsing)
---
--- GOAL: Channel the harmonic style of individual composers, or
--- weighted blends of several. Uses: tempo, start, p01, ctx
--- (Sections 0–4).
---
--- The `seek` string selects the corpus view:
---   "*"                    aggregate across all composers
---   "bach"                 one composer's transition edges
---   "bach:25 debussy:75"   weighted blend; the gen' header shows
---                          a portmanteau ("Bachdebussy")
---   "none"                 offline: bypass the graph entirely and
---                          use the consonance fallback. Every
---                          classical example in this guide still
---                          runs this way.
--- Names are case-insensitive; documents/COMPOSERS.md lists every
--- composer key.
+-- The graph knows who wrote what. seek chooses whose harmony
+-- the progression is drawn from.
 
--- Single composer
-s <- seek "bach" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen'
+ -- 5.1 ONE, A BLEND, ALL, NONE
+ctx = hContext                    -- no harmonic filters
 
--- Different composer: compare the harmonic character
-s <- seek "debussy" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen'
+s <- lead "C maj" >>=
+  \start
+  -> seek "bach"
+  -- -> seek "debussy"
+  -- -> seek "bach:3 debussy:2"   -- a blend, in proportion
+  -- -> seek "*"                  -- everyone
+  -- -> seek "none"               -- no graph: the fallback alone
+  $ cue start
+  $ tonal ctx
+  $ len 4
+  $ entropy 0.2
+  $ gen'
 
--- Weighted blend
-s <- seek "bach:25 debussy:75" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen'
-
--- Offline fallback: no graph, still musical
-s <- seek "none" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen'
-
--- Play any of them:
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
     ]
 
--- ── TRY THIS ──
--- Compare Bach's cadential pull with Debussy's modal inflections
--- on the same seed and context. Blend a composer you know with
--- one you don't and hear what they share. Then run the same chain
--- with "none" and hear what the corpus was adding.
+ -- further: keep the start and the context and change only the name, and the same C major
+ -- goes somewhere else. documents/COMPOSERS.md lists every composer in the graph.
 
 hush
 
 
+
 -- ══════════════════════════════════════════════════════════
--- SECTION 6 — Rank and select (attempt, viability)
+-- SECTION 6 — The best of several
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Framework/Builder.hs           (attempt, viability)
--- src/Harmonic/Evaluation/Scoring/Progression.hs (the scoring)
---
--- GOAL: Generate several candidate progressions and keep the
--- best, instead of accepting the first. Uses: tempo, start, p01,
--- ctx (Sections 0–4).
---
---   attempt N K  up to K attempts; stop early once N viable ones
---                are collected; return the single highest-scoring
---                progression
---   viability T  the score floor an attempt must clear to count
---                as viable (default 0.5; 0.0 = structural only)
---
--- Scoring weights cadence favourability at half, root motion and
--- voice leading at a quarter each; mode validity is a gate, not a
--- weight. `attempt` wraps any generation chain (gen, genFrom,
--- genP) in the same way.
+-- attempt generates a progression several times over and keeps
+-- the one that scores best.
 
--- Best of up to 12, stop at 3 viable:
-s <- seek "*" $ attempt 3 12 $ cue start $ tonal ctx $ len 8 $ entropy 0.6 $ gen
+ -- 6.1 ATTEMPT AND THE SCOREBOARD
+ctx = invSkip 1
+  $ hcKey "0#"
+  $ hContext
 
--- With Verbose verbosity a full scoreboard prints after the run:
--- one row per attempt with per-term scores, a viability marker,
--- the truncated chord sequence, and "← PICK" on the winner. It
--- shows what the evaluator rewards:
-s <- seek "*" $ attempt 3 12 $ cue start $ tonal ctx $ len 8 $ entropy 0.6 $ gen''
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ attempt 3 12        -- up to twelve tries, stopping at three good ones
+  -- $ viability 0.7    -- a higher bar for "good": 0.5 as it comes, 0 lets everything through
+  $ cue start
+  $ tonal ctx
+  $ len 8
+  $ entropy 0.6
+  $ gen''               -- two primes print the scoreboard: a row a try, the one kept marked
 
--- Stricter search / structural-only:
-s <- seek "*" $ viability 0.7 $ attempt 5 24 $ cue start $ len 8 $ entropy 0.6 $ gen
-s <- seek "*" $ viability 0.0 $ attempt 3 12 $ cue start $ len 8 $ entropy 0.6 $ gen
-
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
     ]
 
--- ── TRY THIS ──
--- Raise entropy to 0.9 and watch the scoreboard: more attempts
--- fail viability, and the spread between best and worst widens.
--- `attempt 1 1` is a no-op, so the scoreboard stays quiet.
+ -- further: raise the entropy and watch more tries fall short. attempt goes in front of any
+ -- generator in this guide, genFrom included.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 7 — Voicing strategies
+-- SECTION 7 — Changing a few bars
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Arranger.hs  (flow, grid, lite,
---                                            literal, root)
--- src/Harmonic/Interface/Tidal/Groove.hs    (fund)
---
--- GOAL: Change the vertical texture without changing the harmony.
--- Same progression, same pattern, swap the voicing function.
--- Uses: tempo, start, ctx (Sections 0–4).
---
---   flow     smoothest voice leading (cyclic DP, any inversion)
---   grid     root locked in bass, smooth upper voices
---   lite     raw intervals, no voice leading
---   literal  as written, register-normalised only
---   root     root note only (bass line)
---   fund     harmonic fundamental always (sub bass, kick)
+-- genFrom keeps a progression and generates a run of its bars
+-- again.
 
-s <- seek "*" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen
+ -- 7.1 genFrom
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)
+  $ len 8
+  $ entropy 0.5
+  $ gen
 
--- Full voicing with smooth flow
+s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ entropy 0.5 $ genFrom s 3 4                     -- bars 3 and 4 again, the rest as they were
+-- s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ entropy 0.5 $ genFrom s 7 2                  -- round the end: bars 7, 8, 1 and 2
+-- s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ attempt 3 12 $ entropy 0.5 $ genFrom s 3 4   -- the best of several patches
+
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.8)
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
     ]
 
-hush
-
--- Now grid: listen to the bass locking down
-do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.8)
-    ]
+ -- further: the new bars carry on from the bar before them, so listen to the join into the bar
+ -- after and run the line again until it is right. attempt in front picks the best of several.
 
 hush
-
--- Just the root line
-do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch pianoChannel |- oct 2 |* vel 0.9)
-    ]
-
-hush
-
--- ── TRY THIS ──
--- Stack two arrange calls with different voicings in a single
--- launcher (flow for chords, root for bass). Section 17 builds a
--- full four-voice texture this way.
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 8 — Chord selection (rep vs warp)
+-- SECTION 8 — By hand
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Bridge.hs   (warp, rep)
---
--- GOAL: Control which chord plays when.
--- Uses: tempo, start, p01, ctx (Sections 0–4).
---
---   rep s N     one chord per bar × N (length derived)
---   warp "..."  explicit 1-indexed selection in mininotation;
---               the divisor is the physical bars to step over
+-- A progression can be written out, and a generated one kept.
 
-s <- seek "*" $ cue start $ tonal ctx $ len 4 $ entropy 0.5 $ gen
-
--- Default: one chord per bar
-do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- Explicit selection: chords 1, 2, 3, 4 over 4 bars (identical)
-do
-  let k = iK tempo [at 0 1 1 s] (warp "[1 2 3 4]/4")
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- AABA-like cycle across 4 bars
-do
-  let k = iK tempo [at 0 1 1 s] (warp "[1 1 2 1]/4")
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- TidalCycles operators work inside warp
-do
-  let k = iK tempo [at 0 1 1 s] (warp "[1 <2 3> 1 4]/4")
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- ── TRY THIS ──
--- warp "[1 2 3 4 3 2 1 4]/4"   8 chord events over 4 bars
--- warp "[1 2 3 4]/8"           slower: 4 chords over 8 bars
--- warp "[1(3,8) 2]/4"          euclidean rhythm on chord 1
--- warp "[1 . [2 3]]/4"         nested rhythm
--- Indices wrap modulo the progression length.
-
-
--- ══════════════════════════════════════════════════════════
--- SECTION 9 — arrange vs arrange' (across vs within)
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Bridge.hs  (arrange, arrange')
---
--- GOAL: Understand how patterns interact with progression
--- changes. Uses: tempo, start, ctx (Sections 0–4).
---
---   arrange   the pattern runs at its own speed; pitches map to
---             whichever chord is active at each onset
---   arrange'  the pattern is redistributed within each chord
---             slot; every chord gets the full pattern, compressed
---
--- Notes that cross a harmony boundary sustain naturally (a new
--- onset is only generated within the chord that started the
--- note). `overlapF N` merges pitches from N bars ahead into each
--- chord's pitch set for smoother legato; `progOverlapB` and
--- `progOverlap` (Section 10) are the backward and bidirectional
--- forms at the progression level.
-
-s <- seek "*" $ cue start $ tonal ctx $ len 4 $ entropy 0.5 $ gen
-
--- arrange: pattern flows across the whole progression
-do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 1) ["~"
-        , "[0 1 2 3 4 5 6 7]/2"
-      ] # ch pianoChannel |* vel 0.8)
-    ]
-
-hush
-
--- arrange' (squeeze): the same pattern repeats in every slot
-do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange' (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
-        , "[0 1 2 3 4 5 6 7]/2"
-      ] # ch pianoChannel |* vel 0.8)
-    ]
-
-hush
-
--- ── TRY THIS ──
--- arrange feels like a melody flowing over changing chords.
--- arrange' feels like an arpeggiator locked to each chord.
--- Change `overlapF 0` to `overlapF 2`: neighbouring chords'
--- pitches merge into the current set (smoother legato).
-
-
--- ══════════════════════════════════════════════════════════
--- SECTION 10 — Progression manipulation (arranger suite)
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Arranger.hs
---
--- GOAL: Transform harmony in real time with pure functions.
--- All return a new progression. Chain them freely.
--- Uses: tempo, start, p01, ctx (Sections 0–4).
---
---   rotate N           rotate by N bars
---   excerpt start end  extract a range (1-indexed, inclusive)
---   transposeP N       transpose by N semitones
---   reverse            reverse the order
---   fuse [a, b, c]     concatenate progressions
---   fuse2 a b          binary fuse
---   interleave a b     alternating chords
---   expandP N          each chord repeated N times
---   insert cs N p      replace bar N with a CadenceState
---   switch M N         swap bars M and N
---   clone M N          copy bar M to position N
---   extract N p        pull out a single CadenceState
---   progOverlapF N     merge pitches from N bars ahead
---   progOverlapB N     merge pitches from N bars behind
---   progOverlap N      merge in both directions
-
-s <- seek "*" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen
-
--- Rotate by 2 bars (progression starts from chord 3)
-do
-  let s' = rotate 2 s
-      k = iK tempo [at 0 1 1 s'] (rep s' 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- Extract the first 4 bars and play them
-do
-  let s' = excerpt 1 4 s
-      k = iK tempo [at 0 1 1 s'] (rep s' 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- Transpose up a fourth (5 semitones)
-do
-  let s' = transposeP 5 s
-      k = iK tempo [at 0 1 1 s'] (rep s' 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- Fuse the original with its reverse (palindromic motion)
-do
-  let s' = fuse2 s (Harmonic.Interface.Tidal.Arranger.reverse s)
-      k = iK tempo [at 0 1 1 s'] (rep s' 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- Interleave with a transposed copy (harmonic alternation)
-do
-  let s' = interleave s (transposeP 5 s)
-      k = iK tempo [at 0 1 1 s'] (rep s' 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    ]
-
-hush
-
--- ── TRY THIS ──
--- Chain transformations: `transposeP 7 $ rotate 3 $ s`
--- `expandP 2 s` slows the harmonic rhythm (each chord twice)
--- `progOverlapF 1 s` merges each chord with its neighbour
--- (natural sustain across transitions)
--- `genGrid` in a seek chain skips traversal entirely and prints
--- the candidate grid, a raw view of the R component.
-
-
--- ══════════════════════════════════════════════════════════
--- SECTION 11 — Explicit composition (non-generation path)
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Arranger.hs  (fromChords, prog)
--- src/Harmonic/Interface/Tidal/Recall.hs    (save, recall)
--- src/Harmonic/Rules/Types/Pitch.hs         (notesToPCs, NoteName)
---
--- GOAL: Build progressions by hand when you have specific
--- changes in mind. Use generation when you want suggestions.
--- Generated and explicit progressions are interchangeable:
--- every voicing, arrangement, form and manipulation applies to
--- both. Uses: tempo, p01 (Sections 0–3).
-
--- Pitch-class list construction: explicit intervals per bar
-sExplicit = fromChords
-  [ [0, 4, 7]    -- C maj
-  , [5, 9, 0]    -- F maj
-  , [7, 11, 2]   -- G maj
-  , [9, 0, 4]    -- A min
-  ]
-
--- Note-name syntax, more readable. `notesToPCs` maps NoteName
--- lists to pitch classes. Accidentals: prime = sharp (C' is C#,
--- F' is F#), and flat names exist too (Db, Eb, …).
-sNamed = prog (notesToPCs <$>
-  [ [C, E, G]    -- C maj
-  , [F, A, C]    -- F maj
-  , [G, B, D]    -- G maj
-  , [A, C, E]    -- A min
+ -- 8.1 A PROGRESSION WRITTEN OUT
+s = prog (notesToPCs <$> -- Neapolitan cadence in C minor
+  [ [C, Eb, G]           -- i   C minor
+  , [Ab, C, Eb]          -- VI  Ab major
+  , [Db, F, Ab]          -- bII Db major, the Neapolitan
+  , [G, B, D, F]         -- V7  G dominant seventh
   ])
+-- s = fromChords [[0,3,7], [8,0,3], [1,5,8], [7,11,2,5]]   -- the same four, as pitch classes
 
--- Full CadenceState construction with explicit root movement
-sStates = fromCadenceStates
-  [ initCadenceState 0 "C" [0, 4, 7]   -- C maj, unison start
-  , initCadenceState 5 "F" [0, 4, 7]   -- F maj, asc 5
-  , initCadenceState 2 "G" [0, 4, 7]   -- G maj, asc 2
-  , initCadenceState 2 "A" [0, 3, 7]   -- A min, asc 2
-  ]
-
--- Keep a progression across sessions, generated or explicit.
--- `save` prints the whole context as a chart: one bar per line,
--- the T | S | M layers side by side (plus a strata column for
--- genP material), shaped as a complete `name = recall …`
--- statement. Copy the printed block into this file; evaluating
--- it next session binds the identical context: every note,
--- chord name (the graph key), movement, spelling and provenance.
-save "verse" sNamed
-
--- What `save` prints (and what you paste back). `recall` is pure,
--- so the binding re-evaluates freely. Hand-writing is fine too:
--- a bar like "C E G | C E G | C E G" names itself through the
--- corpus namer and reads as a pedal.
-verse = recall "triad"
-  [ "C E G maj (pedal) | C E G maj (pedal) | C E G maj (pedal)"
-  , "F A C maj (pedal) | F A C maj (pedal) | F A C maj (pedal)"
-  , "G B D maj (pedal) | G B D maj (pedal) | G B D maj (pedal)"
-  , "A C E min (pedal) | A C E min (pedal) | A C E min (pedal)"
-  ]
-
--- Play the note-named version
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 sNamed] (rep sNamed 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
     ]
+
+ -- further: a sharp is a prime (F' is F sharp). Change one chord and launch again, then try
+ -- rotate and transposeP on it (Section 9): they take a written progression like any other.
 
 hush
 
--- ── TRY THIS ──
--- Build your own 8-bar progression with note names. Apply a
--- Section 10 manipulation: `transposeP 2 sNamed`. Interleave it
--- with a generated progression, so hand-written and generated
--- harmony share one form. Then `save "keeper" s` on a generation
--- you like, and paste the block under a heading of its own: a
--- repertoire file grows.
+ -- 8.2 SAVE AND RECALL
+save "cadence" s      -- prints the block below, ready to paste into a file
 
+ -- saved 2026-12-27 · 4 bars · triad
+cadence = recall "triad"
+  [ "C Eb G               | = | ="   -- C min
+  , "Ab C Eb (pedal)      | = | ="   -- Ab maj
+  , "Db F Ab (pedal)      | = | ="   -- Db maj
+  , "G B D F (pedal) flat | = | ="   -- G 7
+  ]
 
--- ══════════════════════════════════════════════════════════
--- SECTION 12 — Regenerate in place (genFrom)
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Framework/Builder.hs  (genFrom, genFrom', genFrom'')
---
--- GOAL: Keep the progression you like; regenerate only the bars
--- you don't. Uses: tempo, start, p01, ctx (Sections 0–4).
---
---   genFrom s a b  regenerate bars a..b of s (1-indexed and
---                  wrap-aware: on a 5-bar progression,
---                  genFrom s 4 2 walks 4,5,1,2 and keeps 3).
---
--- The cue is inferred from the bar before `a` so the new
--- material connects; override it with `cue`. The printed grid is
--- always the full spliced progression: you see the source with
--- the new bars in place. Composes with the whole modifier chain,
--- including `attempt`.
-
-s8 <- seek "*" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen
-
--- The piece is right except bars 3–4:
-s8' <- seek "*" $ entropy 0.5 $ genFrom s8 3 4
-
-print s8
-print s8'      -- diff bars 3–4 by eye
-
--- With rank-and-select on the patch:
-s8'' <- seek "*" $ attempt 3 12 $ entropy 0.5 $ genFrom s8 3 4
-
--- Diagnostic variants mirror gen:
---   genFrom'   standard per-bar trace
---   genFrom''  verbose, plus the scoreboard under attempt
-
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 s8''] (rep s8'' 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 cadence] (rep cadence 1)
+  putStrLn "LAUNCH ¬¬"
+  print cadence
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
     ]
 
--- ── TRY THIS ──
--- Regenerate the final bars (genFrom s8 7 8); the seam back to
--- bar 1 is handled, since the progression cycles. Then a wrapping
--- range (genFrom s8 7 2). A/B each patch against the original.
+ -- further: save a generation you like and paste what it prints under its own name. A bar is
+ -- a line: its notes, and % for the bar before again. A generation saves as notes alone; the
+ -- block can be edited by hand, or written from nothing.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 13 — Kinetics form (programmed arc)
+-- SECTION 9 — Reshaping a progression
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Form.hs
---
--- GOAL: Program a macro-level arc in wall-clock time.
--- A form is a list of `at time kinetics dynamics progression`
--- nodes. Between nodes the kinetics and dynamics interpolate
--- linearly; the progression switches at each node.
--- Uses: tempo (Section 0), start (Section 1).
---
--- The kinetics signal (0–1) drives range gating on `arrange`:
--- patterns with kinetics range `(lo, hi)` only play when the
--- current value is inside that window. The dynamics signal (0–1)
--- drives the amplitude envelope.
+-- Each of these takes a progression and gives back another.
 
--- Two progressions: one calm, one adventurous
-sA <- seek "*" $ cue start $ tonal (consonant $ hcKey "0#" $ hContext) $ len 4 $ entropy 0.3 $ gen
-sB <- seek "*" $ cue start $ tonal (dissonant $ hcKey "0#" $ hContext) $ len 4 $ entropy 0.85 $ gen
+ -- 9.1 ROTATE, EXCERPT, TRANSPOSE, FUSE
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)
+  $ len 8
+  $ entropy 0.4
+  $ gen
 
--- A 60-second arc with progression switching at the peak
-arcForm =
-  [ at   0   0.0  0.0  sA   -- silence
-  , at   5   0.3  0.4  sA   -- fade in on calm
-  , at  20   0.5  0.6  sA   -- calm sustains
-  , at  30   0.8  0.8  sB   -- switch to adventurous at the rise
-  , at  40   1.0  1.0  sB   -- peak
-  , at  50   0.5  0.65 sA   -- return to calm
-  , at  60   0.0  0.0  sA   -- fade out
-  , at  70   0.0  0.0  sA   -- silence gap
-  ]
+t = rotate 2 s                      -- begin on its third bar
+-- t = excerpt 1 4 s                -- the first four bars alone
+-- t = transposeP 5 s               -- the whole of it up a fourth
+-- t = fuse2 s (transposeP 7 s)     -- all of it, then all of it again a fifth up
+-- t = transposeP 7 $ rotate 2 $ s  -- they chain
 
--- A launcher with two patterns gated at different ranges
-p01arc f k d = d01 $ do
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 t] (rep t 1)
+  putStrLn "LAUNCH ¬¬"
+  print t
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
+
+ -- further: fuse takes a list of any number. A progression made this way is a progression
+ -- like any other, so it can be saved, patched with genFrom, or reshaped again.
+
+hush
+
+ -- 9.2 INTERLEAVE, REPEAT, MOVE BARS ABOUT
+ -- (s is from 9.1)
+t = interleave s (transposeP 5 s)       -- alternate bars with a copy a fourth up
+-- t = expandP 2 s                      -- the whole of it, twice over
+-- t = switch 2 3 s                     -- bars 2 and 3 change places
+-- t = clone 1 4 s                      -- bar 1 again at bar 4
+-- t = insert (extract 1 s) 4 s         -- the same in two steps: take a bar out, put it in
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 t] (rep t 1)
+  putStrLn "LAUNCH ¬¬"
+  print t
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ]
+
+ -- further: insert takes a bar from anywhere, so it borrows from another progression:
+ -- insert (extract 5 other) 5 s.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 10 — Voicings
+-- ══════════════════════════════════════════════════════════
+-- The fifth word of an arrange line says how each chord is laid
+-- out and how it moves to the next.
+
+ -- 10.1 FLOW, GRID AND THE REST
+chrd f k d = p "piano" $ do
   let o = ch pianoChannel
   f
     $ stack [silence
-      -- Chord pad throughout
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
-        , "[0 1 2 3]/4"
-      ] # o |* vel 0.75
-      -- Upper line only in the high-kinetics middle section
-      , arrange (0.7, 1) k (-9, 9) T flow (overlapF 0) ["~"
-        , "[0 2 4 7 4 2]/4"
-      ] # o |+ oct 1 |* vel 0.6
-    ] |* vel d
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"       -- flow: the smoothest path, any inversion
+      -- ,arrange (0,1) k (-9,9) T grid (overlapF 0) ["~"    -- grid: the chord's own bass kept at the bottom
+      -- ,arrange (0,1) k (-9,9) T lite (overlapF 0) ["~"    -- lite: each chord as it comes, nothing smoothed
+        ,"[0,1,2]/2"                                         -- the chord, twice a bar
+      ]# o |* vel 0.8
+       -- --
+      ,arrange (0,1) k (-9,9) T root (overlapF 0) ["~"       -- root: the bass alone (in an inversion, not the root)
+      -- ,arrange (0,1) k (-9,9) T fund (overlapF 0) ["~"    -- fund: the chord's root, whatever the inversion
+        ,"[0]/4"
+      ]# o |* vel 0.6 |- oct 2
+       -- --
+    ]# legato 0.99 |* vel d
 
--- Launch the arc
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ len 8
+  $ entropy 0.5
+  $ gen
+
+ -- LAUNCHER
 do
-  let k = iK tempo arcForm (rep sA 1)
-  mapM_ id [hush, setbpm tempo
-    , p01arc id k 0.85
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,chrd f k $ d 0.9
     ]
 
--- ── SNAP TRANSITIONS & BAR-BASED NODES ──
--- `at` is the seconds/smooth constructor. Three siblings vary
--- two independent things, the time unit and the transition:
---
---   at   seconds   smooth (ramp between nodes)
---   at'  seconds   snap   (hold, then jump on the exact time)
---   rh   bars      smooth (rh = "rehearsal mark"; bar = 4 beats; bar 1 = the start)
---   rh'  bars      snap
---
--- Snap suits hard cuts; bars align nodes to the metre. Mix them:
-cutForm =
-  [ rh   1   0.0  0.0  sA   -- bar 1: silence
-  , rh   5   0.5  0.6  sA   -- bar 5: smooth fade-in
-  , rh'  9   1.0  1.0  sB   -- bar 9: snap to full
-  , rh  17   0.4  0.5  sB   -- bar 17: ramp back down
-  , at' 40   0.0  0.0  sA   -- 40s: snap to silence (mixing units is fine)
-  ]
-
-do
-  let k = iK tempo cutForm (rep sA 1)
-  mapM_ id [hush, setbpm tempo
-    , p01arc id k 0.85
-    ]
-
--- ── FORM TEMPLATES ──
--- Reusable arc shapes, scaled to taste (multiply the node times):
---
--- Spectral narrative (~7m24s at these times; the classic slow arc):
-narrative sA sB =
-  [ at    0  0.0  0.0  sA
-  , at   20  0.2  0.3  sA
-  , at  100  0.4  0.5  sA
-  , at  180  0.6  0.7  sA
-  , at  260  0.8  0.85 sB
-  , at  320  1.0  1.0  sB
-  , at  360  0.7  0.8  sB
-  , at  400  0.4  0.5  sA
-  , at  440  0.1  0.2  sA
-  , at  454  0.0  0.0  sA
-  ]
---
--- Pop form (~3m at 112 BPM; verse-chorus-bridge in bars):
-popForm sV sC sBr =
-  [ rh   1  0.3  0.5  sV    -- verse
-  , rh  17  0.7  0.8  sC    -- chorus
-  , rh  33  0.35 0.5  sV    -- verse 2
-  , rh  49  0.75 0.85 sC    -- chorus 2
-  , rh  65  0.5  0.6  sBr   -- bridge
-  , rh  81  0.9  1.0  sC    -- final chorus
-  , rh  97  0.0  0.0  sV    -- out
-  ]
-
--- ── TRY THIS ──
--- Stretch arcForm to 5 minutes or compress it to 20s. Change the
--- upper line's gate `(0.7, 1)` to `(0, 0.3)` and it becomes the
--- lead-in instead. In cutForm, flip `rh' 9` to `rh 9` and the
--- hard cut becomes a ramp.
+ -- further: flow and grid look at the whole progression, round the loop, before they place
+ -- a note. Write a progression out by hand (Section 8) and lite plays it as you spelled it.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 14 — Live kinetics & gating (lK, ki, slate)
+-- SECTION 11 — Which chord, when
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Form.hs  (lK, ki, slate, withForm)
---
--- GOAL: Drive kinetics from a live signal instead of a keyframed
--- form, so the arc becomes a control you perform.
--- Uses: tempo, start, p01, ctx (Sections 0–4), p01arc (Section 13).
---
---   lK kinSig dynSig s chordSel  build an IK from any two
---     `Pattern Double` signals (0–1). Everything downstream
---     (range gating, dynamics) behaves exactly as with iK.
---
--- Any signal works: an LFO, a random walk, a MIDI CC. (The
--- Q-Link controller bridge in BootTidal.hs, qlink1..4, xyX/xyY
--- and exP, supplies hardware CC signals on this interface; see
--- the source comments. The LED display feed `display "" k` is
--- likewise hardware-specific. Both are pointers, outside this
--- walkthrough.)
+-- The last word of k is a pattern of bar numbers: the chord in
+-- play at each moment.
 
-s <- seek "*" $ cue start $ tonal ctx $ len 8 $ entropy 0.5 $ gen
+ -- 11.1 rep AND warp
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)
+  $ len 4
+  $ entropy 0.4
+  $ gen
 
--- A slow LFO performing the arc for you:
+ -- LAUNCHER
 do
-  let kin = slow 64 $ lfo tri 0 1        -- 64-beat triangle sweep
-      k   = lK kin kin s (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01arc id k 0.85
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)                     -- in order, a bar each
+    -- k = iK tempo [at 0 1 1 s] (rep s 2)                  -- two bars each
+    -- k = iK tempo [at 0 1 1 s] (warp "[1 1 2 1]/4")       -- by number: A A B A over four bars
+    -- k = iK tempo [at 0 1 1 s] (warp "[1 <2 3> 1 4]/4")   -- any pattern: bars 2 and 3 take turns
+    -- k = iK tempo [at 0 1 1 s] (warp "[1 2 3 4]/8")       -- the four of them over eight bars
+    -- k = iK tempo [at 0 1 1 s] (warp "[1 % 4 ~]/4")       -- as a chart writes it: % the bar before again, ~ a bar of silence
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
     ]
+
+ -- further: the number after the slash is the bars the pattern lasts. Everything a Tidal
+ -- pattern can do works here: "[1(3,8) 2]/4" gives the first chord a euclidean rhythm.
 
 hush
 
--- ── GATING HELPERS ──
--- The range gating that arrange applies is available on any
--- pattern:
---
---   ki (lo, hi) k pat      mask pat to the kinetics window
---   slate (lo, hi) k pats  stack pats, gated as one
---
--- A window includes its lower edge and excludes its upper one,
--- except that a window reaching 1 includes 1. Windows that meet,
--- such as (0, 0.35) and (0.35, 0.7), hand over at the shared
--- value without both playing.
---
--- slate builds kinetics-layered drum kits and texture stacks
--- without arrange:
 
+-- ══════════════════════════════════════════════════════════
+-- SECTION 12 — A pattern over the changes
+-- ══════════════════════════════════════════════════════════
+-- A pattern longer than a chord can run on through the change,
+-- or start again in each chord.
+
+ -- 12.1 arrange, arrange' AND OVERLAP
+arpg f k d = p "piano" $ do
+  let o = ch pianoChannel
+  f
+    $ stack [silence
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"       -- arrange: the pattern runs on over the changes
+      -- ,arrange' (0,1) k (-9,9) T flow (overlapF 0) ["~"   -- arrange': the whole pattern inside each chord
+      -- ,arrange (0,1) k (-9,9) T flow (overlapF 1) ["~"    -- overlapF 1: each chord with the next one's notes too
+        ,"[0 1 2 3 4 5 6 7]/8"                               -- eight notes over two bars
+      ]# o |* vel 0.8
+       -- --
+    ]# legato 0.99 |* vel d
+
+ -- LAUNCHER
 do
-  let kin = slow 32 $ lfo tri 0 1
-      k   = lK kin kin s (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.85
-    , d10 $ stack
-      [ slate (0.2, 1)   k [ kick "[1 0 0 0]/4" ]        -- kick from 0.2
-      , slate (0.5, 1)   k [ hhcl "[0 1 0 1]/4" ]        -- hats join at 0.5
-      , slate (0.8, 1)   k [ snare "[0 0 1 0]/4" ]       -- snare only at the top
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,arpg f k $ d 0.9
+    ]
+
+ -- further: put arrange' on the right hand and an arrange line over it as a tune, then try
+ -- overlapF 1 on the line that crosses the bar. The (-9,9) is how far the degrees may reach.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 13 — Two hands, pedal and feel
+-- ══════════════════════════════════════════════════════════
+-- What goes round the arrange lines: levels, octaves, the pedal,
+-- controllers, and the f of the launcher.
+
+ -- 13.1 PEDAL, CONTROLLERS, SWING AND TOUCH
+hand f k d = p "piano" $ do
+  let o = ch pianoChannel
+  f
+    $ stack [silence
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"    -- THE RIGHT HAND: every pattern in the list sounds
+        ,"[0 1 [2,3]@6]/4"                                -- chord arpeggiation
+        ,"[8@3 9?]/4" |- "[0 1 2 3]/4"                    -- top line melody
+      ]# o |* vel 0.8 |+ humanise 0.5                     -- a little unevenness of touch
+       -- --
+      ,arrange (0,1) k (-9,9) T grid (overlapF 0) ["~"    -- THE LEFT HAND
+        ,"[0]/4"                                          -- bass tone
+      ]# o |* vel 0.6 |- oct 1                            -- oct moves a line by octaves
+       -- --
+      ,ped "[1@7 0]/4" # o                                -- sustain pedal, released at end of bar
+      -- ,cc 1 (slow 8 $ lfo saw 0 1) # o                 -- any controller: the mod wheel, rising over two bars
+       -- --
+    ]# legato 0.99 |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id . swing8 0.62        -- the eighths swung: 0.5 is straight, 0.667 a triplet
+    -- f = id . swing16 0.57    -- the sixteenths
+    -- f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,hand f k $ d 0.9
+    ]
+
+ -- further: f is a function on patterns, so anything of Tidal's goes there: (# legato 0.5),
+ -- (0.25 ~>), every 4 rev. pullBy and pushBy lean a line ahead of the beat or behind it.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 14 — Form and kinetics
+-- ══════════════════════════════════════════════════════════
+-- A form is a list of nodes in time. Each has a kinetics value,
+-- which says how much is playing, a dynamic, and a progression.
+
+ -- 14.1 A FORM IN BARS
+tier f k d = p "piano" $ do
+  let o = ch pianoChannel
+  f
+    $ stack [silence
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"
+        ,"[0 1 [2,3]@6]/4"                                -- chord arpeggiation, always
+      ]# o |* vel 0.8
+       -- --
+      ,arrange (0.6,1) k (-9,9) T flow (overlapF 0) ["~"
+        ,"[8@3 9?]/4" |- "[0 1 2 3]/4"                    -- top line melody, above 0.6
+      ]# o |* vel 0.8
+       -- --
+      ,arrange (0.3,1) k (-9,9) T grid (overlapF 0) ["~"
+        ,"[0 3]/4"                                        -- bass tone, above 0.3
+      ]# o |* vel 0.7 |- oct 1
+       -- --
+      ,ki (0.7,1) k $ ped "[1@7 ~]/4" # o                 -- sustain pedal down, at high kinetics only
+      ,ped "[~@7 0]/4" # o                                -- lifted on the last 8th of every bar
+       -- --
+    ]# legato 0.99 |* vel d
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)
+  $ len 4
+  $ entropy 0.4
+  $ gen
+
+form = --    ki    dyn
+  [ rh   1   0.2   0.3   s   -- arpeggio alone, quiet
+  , rh   5   0.5   0.6   s   -- the bass is in; ramps towards the melody
+  , rh'  9   1.0   1.0   s   -- held at full: the melody is in
+  , rh  17   0.3   0.4   s   -- ramp back down
+  , rh  21   0.0   0.0   s   -- out, and the form begins again
+  ]
+
+ -- LAUNCHER
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo form (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,tier f k $ d 0.9
+    ]
+
+ -- further: move a node to another bar or change its level and launch again; add a sixth for
+ -- a second peak. Then give the sub of Section 18 the same form, and the drums of Section 19.
+
+hush
+
+ -- 14.2 SECONDS, AND A SECOND PROGRESSION
+sA <- seek "*" $ tonal (consonant $ hcKey "0#" $ hContext) $ len 4 $ entropy 0.3 $ gen   -- calm
+
+sB <- seek "*" $ tonal (dissonant $ hcKey "0#" $ hContext) $ len 4 $ entropy 0.8 $ gen   -- restless
+
+form = --    ki    dyn
+  [ at   0   0.2   0.4   sA   -- at counts seconds where rh counts bars
+  , at  20   0.6   0.7   sA
+  , at' 30   1.0   1.0   sB   -- the other progression, at full, held
+  , at  45   0.5   0.6   sA   -- home again
+  , at  60   0.0   0.0   sA
+  ]
+
+ -- LAUNCHER
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo form (rep sA 1)
+  putStrLn "LAUNCH ¬¬"
+  print sA
+  print sB
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,tier f k $ d 0.9
+    ]
+
+ -- further: bars and seconds can be mixed in one form. Stretch the times and the same five
+ -- nodes are a piece of five minutes.
+
+hush
+
+ -- 14.3 A CUE ON THE BAR
+form = --    ki    dyn
+  [ rh   1   0.2   0.3   s
+  , rh   5   0.5   0.6   s
+  , rh'  9   1.0   1.0   s
+  , rh  17   0.3   0.4   s
+  , rh  21   0.0   0.0   s
+  ]
+
+ -- LAUNCHER
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo form (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,tier f k $ d 0.9
+    ,p "cue" $ mark 9 k [silence                                        -- at bar 9, each time round the form
+      ,note "[-24,-12]" # ch pianoChannel # vel 0.9 # legato 8          -- a low octave under the arrival
       ]
     ]
 
--- ── TRY THIS ──
--- Replace the LFO with `slow 16 $ lfo sine 0 1`, or a random
--- walk (`segment 8 $ perlin`). `withForm k f` passes f the active
--- progression as the form moves, for custom pattern functions
--- that follow form switches.
+ -- further: mark' counts seconds. A cue is not gated by the kinetics, so it lands whatever
+ -- else is or is not playing: a cymbal, a sample, a program change.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 15 — Groove (subKick)
+-- SECTION 15 — Seeing where you are
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Groove.hs
---
--- GOAL: Kick and sub bass that follow the harmonic root.
--- subKick combines a kick pattern and a sub held by note
--- duration to the next kill boundary. It locks to the root of
--- whichever chord is active at each onset.
--- Uses: tempo, start, p01, ctx (Sections 0–4).
---
--- `subKick d k voiceFunc (maxDur, subOn, subOff, kickPat)`
--- routes to MIDI channel 10. (A companion MPC kit program
--- renders the full-range sub and kick; any drum sound on ch 10
--- works for the walkthrough.)
+-- Two lines in a launcher show the piece as it plays.
 
-subk f k d = p "subKick"
-  $ f
-    $ subKick d k root ( 1/4
-      , "[1(3,8) . ~]"    -- sub bass on: euclidean 3-of-8 with rest
-      , "[0 1 0 0]"       -- sub bass off: control
-      , "1*4"              -- kick: four on the floor
-    )
-
--- The primed form takes a list in each slot and walks every list
--- across the kinetics range on its own grid (N items, N equal
--- windows, as kinPick does for lineHarmony; a one-item list means
--- "always"). The sub grows and relaxes with the form.
-subk' f k d = p "subKick"
-  $ f
-    $ subKick' d k root
-      ( [ 1, 1/2, 1/4 ]                                  -- held -> 2 beats -> 1 beat
-      , [ "[1]/2", "[1(3,8)]/2", "[1(3,8,<0 2>)]" ]      -- onsets, sparse to busy
-      , [ "[~]", "[~ ~ ~ 1]/2" ]                         -- manual offs
-      , [ "1*4", "[1*4, 1(3,8,<0 2>)]" ]                 -- kick
-      )
-
-s <- seek "*" $ cue start $ tonal ctx $ len 4 $ entropy 0.5 $ gen
-
+ -- 15.1 display AND follow
+ -- (tier and form are from 14.1)
 do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01 id k 0.9
-    , subk id k 0.8
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo form (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k         -- the bar, the form's levels, this bar's harmony and the next, what is sounding
+    -- ,display' "" k     -- the same, counting seconds
+    ,follow               -- the editor keeps the line in play in view
+    ,tier f k $ d 0.9
     ]
 
+ -- further: leave display in every launcher from here on, and add follow when a file is
+ -- longer than the screen. Both stop at the next launch.
+
 hush
 
--- ── TRY THIS ──
--- Change the kick to "[1 0 0 1]" (pushed) or a clave
--- (`son32` gates work anywhere: kick son32). Swap `root` for
--- `fund` and the sub follows the harmonic fundamental instead of
--- the chord root, which keeps the low end steady through
--- inversions.
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 16 — Kinetics by hand
+-- ══════════════════════════════════════════════════════════
+-- The kinetics need not come from a form. Any signal from 0 to 1
+-- will do, and its bands can gate anything.
+
+ -- 16.1 A SIGNAL FOR THE ARC
+ -- (tier is from 14.1)
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    arc = slow 64 $ lfo tri 0.1 1            -- a triangle: sixteen bars from the bottom and back
+    -- arc = slow 32 $ lfo sine 0.1 1        -- a sine, eight bars round
+    k = lK arc arc s (rep s 1)               -- a signal for the kinetics, a signal for the dynamics
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,tier f k $ d 0.9
+    ]
+
+ -- further: the signal can be a fader or a pedal as easily as an LFO; then the arc is
+ -- something you play. Everything that reads k behaves as it does under a form.
+
+hush
+
+ -- 16.2 GATES ON ANYTHING
+ -- (tier and form are from 14.1; the kit is in Section 19)
+drum f k d = p "drums" $ f $ stack [silence
+  ,slate (0.2, 1) k [silence
+    ,kick  "[1 0 1 0]/4"               -- kick on 1 and 3, from 0.2
+    ]
+  ,slate (0.5, 1) k [silence
+    ,hhcl  "[0 1]"                     -- off-beat hats, from 0.5
+    ]
+  ,ki (0.8, 1) k $ snare "[0 1 0 1]/4" -- snare on 2 and 4, at the top only
+  ] |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    arc = slow 64 $ lfo tri 0.1 1
+    k = lK arc arc s (rep s 1)
+    -- k = iK tempo form (rep s 1)             -- the same gates under the form of Section 14
+    -- k = isolate (-4,2) $ lK arc arc s (rep s 1)   -- every line kept to its degrees from -4 to 2
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,tier f k $ d 0.9
+    ,drum f k $ d 0.8
+    ]
+
+ -- further: a band takes in its lower edge and leaves out its upper one, so (0, 0.5) and (0.5, 1)
+ -- hand over cleanly. kinPick k [a, b, c] plays one of a list, by where the kinetics stand,
+ -- and its windows hand over the same way: at 0.5, [a, b] plays b.
+
+hush
 
 
--- ── 15.1 — Natural harmonics (hmnx) ──
--- src/Harmonic/Interface/Tidal/Bridge.hs (composite, harmonics,
--- overtoneMap, ecbc), Utils.hs (mono')
---
--- GOAL: play the harmony as natural harmonics of the cittern strings,
--- through the MPC harmonics keygroup on ch 11. The instrument is fixed
--- on the backend (`ecbc`: A2 E3 G3, top string as B3 and C4, which is
--- what the keymap holds). The pattern indexes its COMPOSITE OVERTONE SERIES
--- (thesis §2.2) filtered to the bar's voiced tones and compressed to
--- 0 1 2 … ascending. Ints loop, so "[0,1,2]" is the three lowest
--- available tones and "[-1,-2,-3]" the three highest, whatever the
--- chord's size. T or S picks the harmonic state; nothing else limits the
--- space. `harmonics A` is the same mapping restricted to the A string:
--- isolate, mute, sustain. Sustain is the outer legato; CC64 is one
--- global damper for accumulation.
+-- ══════════════════════════════════════════════════════════
+-- SECTION 17 — Transport
+-- ══════════════════════════════════════════════════════════
+-- runSync starts a clock that a piece and any hardware can
+-- follow: bar 0 counts in, bar 1 is the start.
 
+ -- 17.1 runSync AND stopSync
+ -- (tier and form are from 14.1)
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo form (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  runSync tempo            -- from the top: a bar of count-in, then bar 1
+  -- runSyncFrom 9 tempo   -- from bar 9
+  -- runWith tempo         -- leave the clock running and change what plays, in place
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5     -- clicks in the count-in
+    -- ,metronome 4 $ d 0.3
+    ,tier f k $ d 0.9
+    ]
+
+stopSync >> hush
+
+ -- further: MIDI clock runs from the count-in and Start lands on bar 1, so a drum machine or
+ -- a looper locks before the music begins. Section 27 rehearses a passage with the same clock.
+
+hush
+
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 18 — Sub and kick
+-- ══════════════════════════════════════════════════════════
+-- A kick drum and a sub bass in one line, the sub on the bass note
+-- of whichever chord is sounding. Both go out on channel 10.
+
+ -- 18.1 A SUB THAT FOLLOWS THE ROOT
+subk f k d = p "subKick"
+  $ f
+    $ subKick d k root ( 1/4      -- the longest a sub note is held: a beat
+    -- $ subKick d k fund ( 1/4   -- fund: the chord's root, where root is its bass
+      ,"[1(3,8) . ~]"             -- sub on: three in eight, then a rest
+      ,"[0 1 0 0]"                -- sub off: cut on the second beat
+      ,"1*4"                      -- kick: four on the floor
+    )
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)
+  $ len 4
+  $ entropy 0.4
+  $ gen
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ,subk f k $ d 0.8
+    ]
+
+ -- further: the three patterns are a bar long each. Make the kick "[1 0 0 1]" for a push. The
+ -- sub is notes 12 to 23 and the kick note 24, for a sampler with a sub octave and a kick above it.
+
+hush
+
+ -- 18.2 A SUB THAT GROWS WITH THE FORM
+subk f k d = p "subKick"
+  $ f
+    $ subKick' d k root
+      ( [ 1, 1/2, 1/4 ]                                -- held: until it is cut off, two beats, a beat
+      , [ "[1]/2", "[1(3,8)]/2", "[1(3,8,<0 2>)]" ]    -- sub on: sparse to busy
+      , [ "[~]", "[~ ~ ~ 1]/2" ]                       -- sub off
+      , [ "1*4", "[1*4, 1(3,8,<0 2>)]" ]               -- kick
+      )
+
+form = --    ki    dyn
+  [ rh   1   0.2   0.5   s
+  , rh   9   1.0   1.0   s
+  , rh  17   0.2   0.5   s
+  ]
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo form (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ,subk f k $ d 0.8
+    ]
+
+ -- further: each list is spread over the kinetics on its own, so three lengths and two kicks
+ -- change at different moments. Put it under the signal of 16.1 and ride the arc by hand.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 19 — Drums
+-- ══════════════════════════════════════════════════════════
+-- Each drum has a name that takes a rhythm: kick, snare, hhcl. The
+-- folder live/drumpats holds two hundred grooves written that way.
+
+ -- 19.1 A KIT AND A GROOVE
+(kickseq, snareseq, hhseq) =
+  ( "[[1 0 0 0] [0 0 0 0] [1 0 0 0] [0 0 0 0]]/4"   -- kick on 1 and 3
+  , "[[0 0 0 0] [0 0 0 0] [1 0 0 0] [0 0 0 0]]/4"   -- snare on 3
+  , "[[1 0 1 0] [1 0 1 0] [1 0 1 0] [1 0 1 0]]/4"   -- hats in eighths
+  ) :: (Pattern Bool, Pattern Bool, Pattern Bool)
+
+drum f k d = p "drums" $ f $ stack [silence
+  ,kick  kickseq  |* vel 1.0
+  ,snare snareseq |* vel 0.9 |+ humanise 0.08
+  ,hhcl  hhseq    |* vel (lfo tri 0.4 0.7)          -- the hats breathe
+  -- ,ride  "[1 [1 1] 1 [1 1]]/4" |* vel 0.4        -- a ride, spang-a-lang
+  ] |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id . swing16 0.54
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,grnd f k $ d 0.9
+    ,drum f k $ d 0.8
+    ]
+
+ -- further: this is "rockers" from live/drumpats/dub. Open any file there, run its blocks and
+ -- add ,kgrv f k $ d 0.8 to the launcher (its last line says ch 9, the author's drum machine:
+ -- make it ch 10). The names send the notes of the author's kit on channel 10 (kick 0, hat 2,
+ -- snare 7): for another kit write the note, struct kickseq $ midinote 36 # ch 10.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 20 — A walking bass
+-- ══════════════════════════════════════════════════════════
+-- lineHarmony writes a bass line through the changes: chord tones
+-- on the strong beats, steps and approach notes between them.
+
+ -- 20.1 FOUR TO THE BAR
+walk f k d = p "lineHarmony"
+  $ f
+    $ lineHarmony d k root ["~"    -- the list is spread over the kinetics: nothing at the bottom
+      ,"[1 ~ 3 ~]/4"               -- beats 1 and 3 of the line in the middle
+      ,"[1 2 3 4]/4"               -- all four beats at the top
+      -- ,"[1 2 3 [4 4]]/4"        -- and above that, a skip into the next bar
+    ]# ch pianoChannel # legato 0.95
+
+keys f k d = p "piano" $ f
+  $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"
+    ,"[0,1,2]/4"                   -- the chord, held
+  ]# ch pianoChannel |* vel 0.5 |+ oct 1 # legato 0.99 |* vel d
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)
+  $ len 8
+  $ entropy 0.4
+  $ gen
+
+ -- LAUNCHER
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)             -- kinetics at 1: four to the bar
+    -- k = iK tempo [at 0 0.5 1 s] (rep s 1)        -- at a half: two to the bar
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,keys f k $ d 0.9
+    ,walk f k $ d 0.9
+    ]
+
+ -- further: the numbers choose which beats of the line sound, so the half-time version is
+ -- the same line thinned. Under a form (Section 14) the bass thickens as the piece does.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 21 — Natural harmonics
+-- ══════════════════════════════════════════════════════════
+-- The harmony played as the natural harmonics of an instrument's
+-- open strings: A, E, G, and a top string that is B or C.
+
+ -- 21.1 THE STRINGS' OWN NOTES
 hmnx f k d = p "hmnx" $ do
-  let o   = ch 11
-      pat = "[0,1,2]/4"                     -- ints into the composite series: bottom-up; "[-1,-2,-3]/4" top-down
+  let o = ch pianoChannel
   f
     $ stack [silence
        -- --
-      ,composite (0,1) k T ["~"
-        ,pat
+      ,composite (0,1) k T ["~"       -- every string at once
+      -- ,harmonics E (0,1) k T ["~"  -- the E string alone: what it cannot sound is a rest
+        ,"[0,1,2]/4"                  -- the three lowest harmonics the chord allows
+        -- ,"[-1,-2,-3]/4"            -- the three highest
+        -- ,"[0 1 2 3 4 5 6 7]/2"     -- up through them
       ]# o |* vel 0.8
-       -- -- per string (A E G B C): same ints, only that string's tones sound (isolate / mute / intra-string sustain)
-      -- ,harmonics A (0,1) k T ["~"
-      --   ,pat
-      -- ]# o |* vel 0.8
-       -- --
-      -- ,cc 64 "[1@63 0]" #o                 -- damper: accumulation
        -- --
     ]# legato 1 |* vel d
 
--- What do my ints hit? Give it the progression and the pattern. Per
--- chord: int / top-down alias, pitch, MIDI, sources in thesis notation
--- (A2 / E1 = A string overtone 2 or E string overtone 1).
-overtoneMap s T ["[0,1,2]/4"]
+s <- lead "A min" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcOvertones "A E G C" $ hContext)     -- only what those strings can sound
+  $ len 4
+  $ entropy 0.4
+  $ gen
 
+overtoneMap s T ["[0,1,2]/4"]                    -- which string and which harmonic each number is, bar by bar
+
+ -- LAUNCHER
 do
-  let k = iK tempo form (warp "[1 2 3 4]/4")
-  mapM_ id [hush, setbpm tempo
-    , hmnx id k 0.8
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,hmnx f k $ d 0.9
     ]
 
-hush
-
--- ── FORM-RELATIVE CUES (mark / mark') ──
--- Place a one-shot at a bar of the form, once per loop, not gated by
--- kinetics: `mark 33 k [pad 1]` fires MPC pad 1 (ch 12) at bar 32 as
--- written for `rh` (the 12-step shows bar 33). `mark'` takes seconds;
--- `padbank n b` is pad n of bank b, banks being the MPC's sets of 16.
--- Unprimed = bars, primed = seconds, the same rule as display / display'.
-
--- ── TRY THIS ──
--- Flip the contour to "[-1,-2,-3]/4" and hear the same harmony from the
--- top down. Add a string block with the same `pat` and mute the
--- composite: only that string's tones remain. `harmonics C` isolates
--- the lever position. Generate with `hcOvertones "E A e G B"` and nothing
--- is ever omitted.
-
--- ══════════════════════════════════════════════════════════
--- SECTION 16 — Walking lines (walk / lineHarmony)
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/LineHarmony.hs
--- src/Harmonic/Traversal/WalkingBass.hs
---
--- GOAL: A walking bass line built from the progression. The
--- strong beats carry consonant anchors (root on 1; P5, root or a
--- third on 3). Beats 2 and 4 are weighted connectors preferring
--- sandwich motion and approach tones, with a soft bias towards
--- keeping the beat-1 contour's direction. The line sits in the
--- double-bass register (E1–C3).
--- Uses: tempo (Section 0), start (Section 1).
---
--- The walk follows the bars in the order they're performed:
--- warp / rep selections are resolved as the pattern plays, a
--- repeated bar walks root to fifth, and approach tones aim at the
--- bar that actually comes next. Selections that don't repeat
--- cleanly (`?`, euclidean, sub-bar values) fall back to stored
--- order with a printed notice. Connector tones come from the same
--- key-area analysis as the chordscale layers (Section 19); when a
--- selection reorders the bars, the walk re-analyses what's
--- actually played.
---
---   lineHarmony d k voiceFn patterns
---     d        dynamics, applied once inside lineHarmony (don't
---              also |* vel d outside, which squares it). Bars
---              quieter than the piece's own mean push the
---              register up, louder bars push it down, and a
---              sudden drop (0.25+ between bars) resets the line
---              to its lowest note. Only the d argument and
---              form-node dynamics steer the walk; live control
---              signals and a downstream |* vel don't.
---     voiceFn  beat-1 anchor voicing: `root` or `fund`
---     patterns 1-indexed beat positions (1 2 3 4), not degrees:
---              which beats of each bar the line sounds on. A
---              list of N patterns splits the kinetics signal
---              into N windows and plays only the pattern whose
---              window holds the current value, so a leading "~"
---              silences the low-kinetics half.
-
-walk f k d = p "lineHarmony"
-  $ f
-    $ lineHarmony d k root [ "~"
-      , "[1 2 3 4]/4"          -- full quarters
-    ] # ch pianoChannel # legato 0.95
-
-s <- seek "*" $ cue start $ tonal (hcKey "0#" $ hContext) $ len 8 $ entropy 0.4 $ gen
-
-do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0,1,2]/1"] # ch pianoChannel |+ oct 1 |* vel 0.4 |= legato 3.6)
-    , walk id k 0.9
-    ]
+ -- further: the numbers count up through whatever the bar allows, so one pattern fits every
+ -- chord. Put a harmonics line for each string on its own channel and the progression is
+ -- spread across the instrument.
 
 hush
 
--- ── THE SAME WALK, A DIFFERENT FAMILY ──
--- Nothing in the block changes; the family the progression came
--- from is what changes the line. genJ reads each chord symbol's
--- bass vocabulary: the fifth a 13th chord omits is restored, an
--- altered dominant's #5 stands in for the natural 5, and the
--- notated colours (b9 #9 #11 b13) stay off the strong beats while
--- remaining available as weak-beat tension.
-
-sJ16 <- seek "*" $ len 8 $ entropy 0.4 $ genJ
-
-do
-  let k = iK tempo [at 0 1 1 sJ16] (rep sJ16 1)
-  mapM_ id [hush, setbpm tempo, walk id k 0.9]
-
-hush
-
--- genP walks its strata chroma, and for octatripentatonic
--- progressions (Section 19) the connector pool reweights towards
--- the 5-PC strata set. genE walks its foundation (T) layer, the
--- one that owns the bass.
-
--- Sparser walks: the beat-position patterns compose like any
--- Tidal pattern:
---   ["~", "[1 3]/4"]         two-feel (beats 1 and 3)
---   ["~", "[1 2 ~ 4]/4"]     skip beat 3
---   ["~", "[1 [2 2] 3 4]/4"] an eighth-note fill on beat 2
-
--- ── TRY THIS ──
--- Mute the pad and listen to the line alone: the strong beats
--- carry the changes by themselves. Swap `root` for `fund` on an
--- inversion-heavy progression and hear beat 1 stabilise.
-
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 17 — Voice lines & the instrument paradigm
+-- SECTION 22 — Voices
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Orchestra.hs
--- live/docs/ORCHESTRAL_CATALOGUE.tidal     (instrument catalogue)
--- documents/ALGORITHMIC_ORCHESTRATION.md        (full orchestration system)
---
--- GOAL: Address stacked voices as independent patterns, each
--- with its own kinetics range, voicing function and register.
--- Uses: tempo (Section 0), start (Section 1).
---
--- The core idea: stack several `arrange` calls in one launcher,
--- each reading a different voicing degree in a different octave.
+-- A progression is voices as well as chords: each degree of the
+-- voicing is a line that can be given to a player.
 
-s <- seek "*" $ cue start $ tonal (hcKey "0#" $ hContext) $ len 4 $ entropy 0.5 $ gen
-
-p01satb f k d = d01 $ do
-  let o = ch pianoChannel
-  f
-    $ stack [silence
-      -- Soprano: top voice
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
-        , "[3]/1"
-      ] # o |+ oct 1 |* vel 0.7
-      -- Alto: upper middle
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
-        , "[2]/1"
-      ] # o |* vel 0.6
-      -- Tenor: lower middle
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~"
-        , "[1]/1"
-      ] # o |* vel 0.6
-      -- Bass
-      , arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~"
-        , "[0]/1"
-      ] # o |- oct 1 |* vel 0.8
-    ] |* vel d
-
-do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01satb id k 0.9
-    ]
-
-hush
-
--- ── DIVISI ──
--- When a voice splits into desks, each desk is quieter than the
--- undivided line. Divisi handles the split and the equal-power
--- (1/sqrt n) compensation. Each voice carries three tiers in one
--- voiceLines record (base, ', ''), all ordinary degree patterns;
--- unset tiers default to one and two degrees up.
-p01div f k d = d01 $ do
+ -- 22.1 FOUR VOICES
+satb f k d = p "piano" $ do
   let o  = ch pianoChannel
       vl = voiceLines {_vl = "~"
-        , soprano = "[3 2 1 0]/4"    -- desk 1
-        , soprano' = "[5 4 3 2]/4"   -- desk 2 (a third up)
+        ,soprano = "[3]/4"               -- the top of the chord, a note a bar
+        -- ,soprano = "[3 4 3 2]/4"      -- moving
+        ,alto    = "[2]/4"
+        ,tenor   = "[1]/4"
+        ,bass    = "[0]/4"
         }
   f
     $ stack [silence
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", vlGet Soprano  vl] # o # divisi2
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", vlGet Soprano' vl] # o # divisi2 |+ oct 1
-    ] |* vel d
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", vlGet Soprano vl] # o |+ oct 1 |* vel 0.8
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", vlGet Alto    vl] # o          |* vel 0.6
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", vlGet Tenor   vl] # o          |* vel 0.6
+      ,arrange (0,1) k (-9,9) T root (overlapF 0) ["~", vlGet Bass    vl] # o |- oct 1 |* vel 0.8
+    ]# legato 0.99 |* vel d
 
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)
+  $ len 8
+  $ entropy 0.4
+  $ gen
+
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01div id k 0.9
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,satb f k $ d 0.9
     ]
+
+ -- further: the voice lines are written once and read by name, so a block of ten instruments
+ -- shares one set. The orchestra of Section 28 takes the name where arrange takes the pattern.
 
 hush
 
--- With the orchestral instrument functions the same split is one
--- line, `divisi 2 violin1 T (0, 1) k vl grid Soprano`, and primed
--- voices (Soprano', Bass8vb') pick desks by hand. The full system
--- (16 instruments, 14 pitched and 2 unpitched, with articulations,
--- section blocks and timbral blends) is in
--- documents/ALGORITHMIC_ORCHESTRATION.md; it plays on whichever
--- orchestral module the boot file declares as `rig`, so this guide
--- stops at the principle.
+ -- 22.2 DIVISI
+ -- (s is from 22.1)
+divs f k d = p "piano" $ do
+  let o  = ch pianoChannel
+      vl = voiceLines {_vl = "~"
+        ,soprano  = "[3 2 1 0]/4"        -- first desk
+        ,soprano' = "[5 4 3 2]/4"        -- second desk: the same shape, two chord tones up
+        }
+  f
+    $ stack [silence
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", vlGet Soprano  vl] # o |* divisi2
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", vlGet Soprano' vl] # o |* divisi2
+    ]# legato 0.99 |* vel d
 
--- ── THE LAYER ARGUMENT IS WHERE THE FAMILIES COME IN ──
--- On a genP context the S layer is that bar's five-note strata
--- and M its seven-note mode, so the same call becomes pentatonic
--- or modal material over the same harmony, in degrees rather than
--- chord tones. Swap S for M, or TS / TSM for the unions.
-
-sP17 <- seek "*" $ len 8 $ entropy 0.4 $ genVI
-
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 sP17] (rep sP17 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T grid (overlapF 0) ["~", "[0]/1"]       # ch pianoChannel |- oct 1 |* vel 0.8)
-    , (d02 $ arrange (0, 1) k (-9, 9) S flow (overlapF 0) ["~", "[0 2 4 6]/2"] # ch 02 |+ oct 1 |* vel 0.5)
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,divs f k $ d 0.9
     ]
+
+ -- further: give the second desk a rhythm of its own. soprano'' and divisi3 make three desks;
+ -- divisi2 and divisi3 bring each part down so that together they weigh what one line did.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 18 — Motifs (motivic development)
+-- SECTION 23 — Motifs
 -- ══════════════════════════════════════════════════════════
--- Interface.Tidal.Motif (>:<, mirror, retro) + .Groove (claves)
---
--- GOAL: Name the recurring material a piece is built from, and
--- develop it with the classic tools instead of retyping strings.
--- Uses: tempo (Section 0), start (Section 1).
---
--- Motifs are plain patterns: a `Pattern Bool` rhythm and a
--- `Pattern Int` contour (voicing degrees, realised against the
--- harmony by `arrange`, so a contour tracks the chords).
+-- Write a motif as a rhythm and a contour, separately, and either
+-- one can be changed while the other is kept.
 
-s <- seek "*" $ cue start $ tonal (hcKey "0#" $ hContext) $ len 4 $ entropy 0.5 $ gen
-
--- One statement binds all three names; `motif = rhythm >:< contour`
--- (>:< gates the contour with the rhythm's onsets). Primed tiers
--- (rhythm'/contour''/…) fall back to BootTidal defaults.
+ -- 23.1 A RHYTHM AND A CONTOUR
 (rhythm, contour, motif) =
-  ( son32                 -- rhythm gate  (a son clave, from Groove)
-  , "[3 2 1 0]/4"         -- contour      (a descending figure)
-  , rhythm >:< contour
+  ( son32                    -- the rhythm: a son clave
+  -- ( "1(5,8)"              -- or any rhythm of your own
+  , "[3 2 1 0]/4"            -- the contour: four degrees, falling
+  , rhythm >:< contour       -- the contour's notes on the rhythm's beats
   ) :: (Pattern Bool, Pattern Int, Pattern Int)
 
--- The classic developments are just Tidal, plus mirror / >:< :
---   retro contour       retrograde      mirror 3 contour  inversion (axis 3)
---   slow 2 motif        augmentation    fast 2 motif      diminution
---   contour |+ 2        transposition   "<0 1>" <~ rhythm rotation
---
--- ── SCOPE: cycle vs bar ──
--- These transforms work on the cycle. One cycle is one beat here, so a
--- bar-length figure carries `/4` and spans four cycles, and Tidal's `rev`
--- then reverses each beat on its own rather than retrograding the phrase.
--- `retro` is provided for this (Motif, beside `mirror`):
---
---   rev    contour   -- each beat reversed; phrase order unchanged
---   retro  contour   -- true phrase retrograde  (retro . retro = id)
---   retroN 8 motif   -- retrograde over n cycles (here, two bars)
---
--- The same caveat applies to rotation. `~>` shifts in cycles, so shifting a
--- figure by a multiple of its own period does nothing: rotating
--- `"[3 2 0 1]*4"` (period 1/4 cycle) by 1/4 lands back on itself. Rotate
--- bar-scoped material, or shift by a fraction of the period:
---
---   0.5 ~> contour                      -- canon at the half-beat
---
--- Check a development before trusting it. `queryArc` returns events in
--- query order, not time order, so inspect with the start time attached
--- or sort first; otherwise a working `rev` looks like a no-op:
---
---   [ (wholeStart e, value e) | e <- queryArc (rev contour) (Arc 0 1) ]
-
-p01mot f k d = d01 $ do
+motf f k d = p "piano" $ do
   let o = ch pianoChannel
   f
     $ stack [silence
-      -- the contour as an upper voice
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", contour] # o |+ oct 1 |* vel 0.7
-      -- its inversion, underneath
-      , arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", mirror 3 contour] # o |* vel 0.5
-      -- the son clave gating the root
-      , struct rhythm $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "0"] # o |- oct 1 |* vel 0.8
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"
+        ,motif                                            -- the motif
+      ]# o |* vel 0.8 |+ oct 1
+       -- --
+      ,arrange (0,1) k (-9,9) T grid (overlapF 0) ["~"
+        ,"[0]/4"                                          -- bass tone
+      ]# o |* vel 0.6 |- oct 1
+       -- --
+    ]# legato 0.99 |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,motf f k $ d 0.9
+    ]
+
+ -- further: the contour is degrees of the chord, so the motif keeps its shape and takes its
+ -- notes from each bar. rumba32, bossa32 and bellpat32 are there beside son32.
+
+hush
+
+ -- 23.2 DEVELOPING IT
+ -- (rhythm, contour and motif are from 23.1)
+motf f k d = p "piano" $ do
+  let o = ch pianoChannel
+  f
+    $ stack [silence
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"
+        ,motif                                            -- as it was
+        -- ,rhythm >:< retro contour                      -- the contour backwards
+        -- ,rhythm >:< mirror 3 contour                   -- upside down, turned about degree 3
+        -- ,1 ~> motif                                    -- a beat late
+        -- ,inv rhythm >:< contour                        -- on the beats the rhythm left out
+      ]# o |* vel 0.8 |+ oct 1
+       -- --
+      ,arrange (0,1) k (-9,9) T grid (overlapF 0) ["~"
+        ,"[0]/4"                                          -- bass tone
+      ]# o |* vel 0.6 |- oct 1
+       -- --
+    ]# legato 0.99 |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,motf f k $ d 0.9
+    ]
+
+ -- further: leave two of these lines in and the motif answers itself. Under a form
+ -- (Section 14) put the plain motif in a low band and its developments in the higher ones.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 24 — Three layers
+-- ══════════════════════════════════════════════════════════
+-- Every progression has three layers, bar for bar: T the chords,
+-- S a pentatonic scale for each, M a seven-note mode.
+
+ -- 24.1 CHORD, PENTATONIC, MODE
+lyrs f k d = p "piano" $ do
+  let o = ch pianoChannel
+  f
+    $ stack [silence
+       -- --
+      ,arrange (0,1) k (-9,9) S flow (overlapF 0) ["~"    -- S: the bar's pentatonic
+      -- ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~" -- T: the chord
+      -- ,arrange (0,1) k (-9,9) M flow (overlapF 0) ["~" -- M: the bar's mode
+        ,"[0 1 2 3 4 3 2 1]/4"                            -- up five and back: a scale where there is one
+      ]# o |* vel 0.8 |+ oct 1
+       -- --
+      ,arrange (0,1) k (-9,9) T grid (overlapF 0) ["~"
+        ,"[0,1,2]/4"                                      -- the chord under it
+      ]# o |* vel 0.5
+       -- --
+    ]# legato 0.99 |* vel d
+
+s <- lead "E min" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ len 8
+  $ entropy 0.5
+  $ genVI'       -- genP, begun on the sixth of its eleven pentatonics
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,lyrs f k $ d 0.9
+    ]
+
+ -- further: genI to genXI choose where the walk begins. The layers combine as well: TS, TM
+ -- and SM are two at once, TSM all three, and PT only the notes all three share.
+
+hush
+
+ -- 24.2 STEERING THE SCALES
+s <- lead "E min" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (hcTristrata "5" $ hContext)        -- keep to one family of three pentatonics: eight notes in all
+  -- $ relStrata "1 1 2 2 3 3 1 1"            -- and say which of the three each bar takes (this sets the length)
+  $ len 8
+  $ entropy 0.5
+  $ genVI'
+
+genPReport s                             -- which pentatonic each bar took, and the family it belongs to
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,lyrs f k $ d 0.9
+    ]
+
+ -- further: play along on the S layer's five notes while the harmony moves under them.
+ -- seek "*" $ absStrata "I V X I" $ genI names the pentatonics themselves, a bar each.
+
+hush
+
+ -- 24.3 THE SAME LAYERS ON ANY PROGRESSION
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ len 8
+  $ entropy 0.5
+  $ gen          -- an ordinary progression: its scales are worked out from its keys
+
+-- s = chordscale (fromChords [[0,4,7], [9,0,4], [2,5,9], [7,11,2]])   -- one written by hand asks for them
+
+chordscaleReport s                       -- key, mode and pentatonic for every bar
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,lyrs f k $ d 0.9
+    ]
+
+ -- further: the walking bass of Section 20 reads the same keys: a third beat can take a note
+ -- of the key, and a passing note that fills a minor third is favoured when it belongs to it.
+ -- documents/CHORDSCALE.md has how the keys are found.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 25 — Polytonal harmony
+-- ══════════════════════════════════════════════════════════
+-- genE generates three progressions of triads at once, made so
+-- that the first with either of the others sounds a four-note
+-- chord, and all three together five.
+
+ -- 25.1 THREE PROGRESSIONS AT ONCE
+poly f k d = p "piano" $ do
+  let o = ch pianoChannel
+  f
+    $ stack [silence
+       -- --
+      ,arrange (0,1) k (-9,9) TS flow (overlapF 0) ["~"       -- two of them together: four notes
+      -- ,arrange (0,1) k (-9,9) S flow (overlapF 0) ["~"     -- the second progression alone
+      -- ,arrange (0,1) k (-9,9) M flow (overlapF 0) ["~"     -- the third
+      -- ,arrange (0,1) k (-9,9) TSM flow (overlapF 0) ["~"   -- all three: five notes
+        ,"[0 1 2 3]/4"
+      ]# o |* vel 0.7 |+ oct 1
+       -- --
+      ,arrange (0,1) k (-9,9) T root (overlapF 0) ["~"        -- the first progression's bass
+        ,"[0]/4"
+      ]# o |* vel 0.7 |- oct 1
+       -- --
+    ]# legato 0.99 |* vel d
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ len 8
+  $ entropy 0.3
+  $ genE'        -- a table for each bar: the three triads and what they make together
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,poly f k $ d 0.9
+    ]
+
+ -- further: give T, S and M to three instruments (Section 28) for three progressions that
+ -- lock into one. genEReport s prints every layer as its own grid.
+
+hush
+
+ -- 25.2 THE BEST OF SEVERAL, AND A FEW BARS AGAIN
+ -- (poly is from 25.1)
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ attempt 3 12           -- ranked on all three progressions, and on how far apart they move
+  $ cue start
+  $ tonal (hcKey "0#" $ hContext)   -- a key holds all three progressions
+  $ len 8
+  $ entropy 0.4
+  $ genE''
+
+s <- seek "*" $ entropy 0.3 $ genFrom s 3 5       -- bars 3 to 5 again, all three progressions together
+
+genEReport s
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,poly f k $ d 0.9
+    ]
+
+ -- further: walk a bass (Section 20) under the first progression while a line reads PT, the
+ -- notes the three share. documents/POLYTONAL.md has the two ways the triads can sit.
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 26 — Jazz changes
+-- ══════════════════════════════════════════════════════════
+-- genJ generates leadsheet changes, learned from 2,614 jazz
+-- tunes: sevenths, altered dominants, slash chords.
+
+ -- 26.1 CHANGES FROM A LEADSHEET SYMBOL
+comp f k d = p "piano" $ do
+  let o = ch pianoChannel
+  f
+    $ stack [silence
+       -- --
+      ,arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"
+        ,"[~ [0,1,2,3] ~ [~ [0,1,2,3]]]/4"                -- comping: on two, and pushed into the next bar
+      ]# o |* vel 0.7 |+ oct 1 # legato 0.5
+       -- --
     ] |* vel d
 
+s <- leadJ "Cm7" >>=          -- a leadsheet symbol
+-- s <- leadJ "Dm7/G" >>=     -- a slash chord: the G is kept in the bass
+  \start
+  -> seek "*"
+  $ cue start
+  $ len 8
+  $ entropy 0.3
+  $ genJ'
+
+ -- LAUNCHER
 do
-  let k = iK tempo [at 0 1 1 s] (rep s 1)
-  mapM_ id [hush, setbpm tempo
-    , p01mot id k 0.9
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,comp f k $ d 0.9
     ]
 
--- ── TRY THIS ──
--- Re-execute the panel with `contour = "[0 1 2 3]/4"` or
--- `rhythm = bossa32` and p01mot changes in one step. Swap
--- `mirror 3` for `retro`. Claves in Groove: son32, rumba32,
--- bossa32, bellpat32 (+ 2-3 rotations: son23 etc).
+ -- further: the chords come with as many notes as the tunes gave them, three to six. tonal,
+ -- attempt and genFrom all work as before: add $ tonal (hcKey "0#" $ hContext) for changes in C.
 
 hush
 
+ -- 26.2 WHOSE CHANGES
+ -- (comp is from 26.1)
+s <- leadJ "Cm7" >>=
+  \start
+  -> seek "theloniousmonk:60 johncoltrane:40"   -- a blend of jazz composers
+  -- -> seek "monk"                              -- part of a name is enough
+  -- -> seek "debussy"                           -- a classical composer steers the jazz changes
+  -- $ steer 8                                   -- how hard: switch this in with a classical name
+  $ cue start
+  $ len 8
+  $ entropy 0.4
+  $ genJ'
 
--- ══════════════════════════════════════════════════════════
--- SECTION 19 — The three layers (T/S/M): genP & chordscale
--- ══════════════════════════════════════════════════════════
--- documents/OCTATRIPENTATONICS.md                       (the framework reference)
--- src/Harmonic/Rules/Types/Scale.hs           (strata vocabulary)
--- src/Harmonic/Framework/Builder/Strata.hs    (the walk)
--- src/Harmonic/Interface/Tidal/OctatripentatonicT.hs (genPReport)
---
--- GOAL: Every progression carries three bar-aligned layers:
---
---   T  triad layer   3 PCs   the chords
---   S  strata layer  5 PCs   a pentatonic per bar (genP)
---   M  mode layer    7 PCs   a diatonic mode per bar (genP)
---
--- The `arrange` layer argument selects which one patterns read.
--- Combined selectors are bar-by-bar unions: TS / TM / SM (pairs),
--- TSM (all three) and PT (the tones every layer shares), rooted
--- on the lowest layer in them, so the foundation owns a merged
--- bass. Uses: tempo (Section 0).
---
--- How each family fills the layers:
---   genP        walks eleven canonical pentatonic strata (I–XI),
---               grouped into twelve curated tristrata whose
---               pairwise unions are diatonic modes
---               (documents/OCTATRIPENTATONICS.md)
---   genE        S and M are partner triads, and the pairs are
---               4-note structures (Section 20)
---   gen, genJ   derive the layers by chordscale analysis: the
---               progression divides into key areas (major, or
---               composite minor); M = the key as the mode on each
---               bar's root, S = the pentatonic that best covers
---               the bar's guide tones with the fewest changes.
---               The walking bass reads the same analysis.
---
---   genP <label>  seed the walk at a strata; 33 aliases:
---   genI..genXI (+ ' standard / '' verbose diagnostics)
---
--- genP picks its own starting chord from inside the stratum it
--- names, so genI..genXI work uncued. Pass `cue` for a particular
--- way in; a chord that falls outside the stratum is reported with
--- the triads that would have fitted, never silently swapped.
-
-start <- lead "E min"
-
--- Standard verbosity prints per-bar triad + strata (5 PCs) +
--- mode (7 PCs) + tristrata identity, the full anatomy:
-pc19 <- seek "*" $ cue start $ len 8 $ entropy 0.5 $ genVI'
-
--- Hear three densities of the same harmony by swapping the layer:
-p19 layer = do
-  let k = iK tempo [at 0 1 1 pc19] (rep pc19 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) layer flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.7 |= legato 1.2)
-    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch pianoChannel |- oct 2 |* vel 0.7 |= legato 3.6)
+ -- LAUNCHER
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,comp f k $ d 0.9
     ]
 
-p19 T    -- triads: 3 tones cycle
-p19 S    -- strata: 5-tone pentatonic per bar
-p19 M    -- mode: 7-tone diatonic per bar
+ -- further: "monk debussy" does both at once. Jazz generation has no fallback, so seek "none"
+ -- is refused here. live/docs/JAZZ_DIAGNOSTIC.tidal looks inside the jazz graph step by step.
 
 hush
 
--- ── STEERING THE WALK ──
+ -- 26.3 WALKING THE CHANGES
+ -- (comp and s are from 26.1 or 26.2: s has to be a progression from genJ)
+walk f k d = p "lineHarmony"
+  $ f
+    $ lineHarmony d k root ["~"
+      ,"[1 2 3 4]/4"               -- four to the bar
+    ]# ch pianoChannel # legato 0.95
 
--- Lock to one tristrata (#5 = IV-VI-X): three strata, one
--- eight-tone world:
-pcLock <- seek "*" $ cue start $ tonal (hcTristrata "5" hContext) $ len 8 $ entropy 0.5 $ genVI'
+chordscaleReport s             -- the scale the bass reads in each bar
 
--- Per-bar relative position (1..3) inside the active tristrata
--- (length set from the list):
-pcRel <- seek "*" $ cue start $ relStrata "1 1 2 2 3 3" $ genVI'
-
--- Per-bar absolute strata labels:
-pcAbs <- seek "*" $ cue start $ absStrata "I V X" $ genI'
-
--- Provenance + triads in one report:
-genPReport pcAbs
-
--- ── CHORDSCALE LAYERS (gen / genJ) ──
-
--- The same p19 selectors work on gen/genJ results: S plays the
--- analysis pentatonics, M the detected modes. The report prints
--- key | form | mode | pentatonic per bar, with boundary (<),
--- override (!) and out-of-key (*) flags:
-pcCS <- seek "*" $ cue start $ len 8 $ entropy 0.5 $ gen
-chordscaleReport pcCS
-
--- Hand-built material opts in explicitly:
-handCS = chordscale (fromChords [[0,4,7], [9,0,4], [2,5,9], [7,11,2]])
-
--- ── CONTINUITY BOOSTS ──
--- The walk prefers staying put. Three multipliers bias it
--- (defaults 0.90 / 0.80 / 0.70; 1.0 disables that bias):
---   sameBoost  same strata as the previous bar
---   flipBoost  same strata as two bars ago (alternation)
---   triBoost   same tristrata as the previous bar
-pcFree <- seek "*" $ cue start $ sameBoost 1.0 $ triBoost 1.0 $ len 8 $ genVI'
-
--- ── TRY THIS ──
--- `p19 S` under a soloist (you) is pentatonic practice over
--- moving harmony. `attempt 3 12 $ ... $ genVI''` ranks whole
--- walks. The walking bass (Section 16) reweights automatically
--- over genP progressions: stack `walk` under `p19 M`.
-
-hush
-
-
--- ══════════════════════════════════════════════════════════
--- SECTION 20 — Polytonal generation (genE)
--- ══════════════════════════════════════════════════════════
--- src/Harmonic/Framework/Builder/PolyGen.hs      (the runner)
--- src/Harmonic/Interface/Tidal/PolytonalT.hs     (genEReport)
---
--- GOAL: Three simultaneous triad progressions from one walk.
--- The T layer is a foundation walk identical to gen; every R
--- constraint binds it alone, because the foundation owns the
--- bass. S and M are partner triad chains, each a corpus-valid
--- walk of its own, sharing exactly 2 pitch classes with that
--- bar's foundation triad for a union of exactly 5, so any pair of
--- layers sounds a 4-note structure and all three the pentad.
--- The walk chooses between two geometries bar by bar:
---   common-dyad    every pair of layers sounds 4 tones
---   base-anchored  T+S and T+M sound 4 tones, S+M the pentad
--- Uses: tempo (Section 0).
-
-start <- lead "C maj"
-
--- The unprimed form prints the foundation grid plus the combined
--- TSM grid; genE' adds a per-bar table (partners, pair
--- structures, pentad, pivot tones); genE'' adds the selection facts.
-pc20 <- seek "*" $ cue start $ len 8 $ entropy 0.3 $ genE'
-
--- Play the layers: T alone, a partner alone (its own roots and
--- bass), a 4-note pair, the full pentad, the pivot-tone line.
-p20 = do
-  let k = iK tempo [at 0 1 1 pc20] (rep pc20 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) TS flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.7 |= legato 1.2)
-    , (d01 $ arrange (0, 1) k (-9, 9) T root (overlapF 0) ["~", "[0]/1"] # ch pianoChannel |- oct 2 |* vel 0.7 |= legato 3.6)
+ -- LAUNCHER
+do
+  let
+    f = id . swing8 0.62
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,comp f k $ d 0.7
+    ,walk f k $ d 0.9
+    -- ,drum f k $ d 0.6       -- the kit of Section 19, with the ride switched in
     ]
 
-p20
-
--- Swap the TS above for S, M, TM, SM, TSM or PT and re-evaluate:
--- same progression, different vertical density. Every layer view
--- at the REPL:
-genEReport pc20
-
--- ── COMPOSES LIKE EVERYTHING ELSE ──
---
--- Two things work differently from the other three families.
---
--- Every layer is voiced as harmony: the caller's flow/grid
--- solves every layer, the SM and TSM pentads included. A genE
--- pentad is three stacked triads sounding at once, a polytonal
--- sonority rather than a scale, so vertical voice leading is the
--- right treatment; the pentatonic and modal layers of
--- gen/genP/genJ use the lattice instead.
---
--- attempt ranks all three layers: half the weight on the
--- foundation and a quarter on each partner, plus a divergence
--- score for how often the partners take the base-anchored
--- geometry and how widely the three roots spread. Divergence is
--- what this family is for, so it competes with quality rather
--- than breaking ties. Raising K raises both; genE'' shows the
--- trade-off in its own scoreboard columns.
-pc20'' <- seek "*" $ cue start $ len 8 $ attempt 3 12 $ entropy 0.4 $ genE''
-
--- Regeneration is family-aware: the partner chains regenerate
--- with the foundation range, seeded from the kept bars:
-pc20r <- seek "*" $ entropy 0.3 $ genFrom pc20 3 5
-
--- Partners respect the harmonic space (key / roots / overtones)
--- but ignore rise/fall direction specs and drift; those bind
--- the foundation alone, and the partner lines stay free:
-pc20k <- seek "*" $ cue start $ len 8 $ tonal (hcKey "0#" $ consonant hContext) $ genE'
-
--- Cues are triadic (a 4-note cue is refused, because the
--- combined structures come from the layers). Hand-built 4-note
--- material still enters via lead' and plays as written;
--- regenerating it produces triads with a printed notice:
-start' <- lead' "Eb Gb Bb Db"        -- Eb m7, hand-built, plays as-is
-pcHand <- seek "*" $ cue start' $ len 4 $ genGrid
-pcHandR <- seek "*" $ entropy 0.3 $ genFrom pcHand 2 3   -- prints the triad-downgrade notice
-
--- ── TRY THIS ──
--- Put T, S and M on three different instruments: three
--- independent progressions that lock into pentads. Then walk
--- the bass (§16) over T while a pattern reads PT.
+ -- further: mute the piano and listen to the bass alone. On a thirteenth chord it finds the
+ -- fifth the voicing leaves out, and it steps round the altered notes.
 
 hush
 
 
+
 -- ══════════════════════════════════════════════════════════
--- SECTION 21 — Jazz generation (genJ)
+-- SECTION 27 — Score mode
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Framework/Builder/JazzGen.hs   (the jazz walk)
--- src/Harmonic/Rules/Import/Jazz.hs           (parser + namer)
---
--- GOAL: leadsheet changes (m7, 7#9, 13b9#11, slash chords)
--- walked with the same modifier chain, trained on the
--- Jazz-Chord-Progressions-Corpus (Bunks et al., ISMIR 2023;
--- 2,614 tunes). The jazz graph (:Change) lives beside the
--- classical one; chords come out at corpus arity (3-6 tones)
--- and there is deliberately no consonance fallback: the corpus
--- is rich enough that the graph is the pool. Uses: tempo
--- (Section 0).
+-- Music written out note for note, on numbered bars, in the same
+-- blocks and under the same launcher as everything before.
 
--- Cue with leadJ: leadsheet symbols in their own quality
--- namespace (lead/lead' and the triadic tables are untouched).
--- A notated slash bass is honoured exactly: unioned into the
--- set and made the anchor.
-jstart <- leadJ "Cm7"                -- corpus workhorse
-jslash <- leadJ "Dm7/G"              -- G anchor, full Dm7 above (9sus4 set)
+ -- 27.1 A KEY AND A LINE
+key = inKey D "major"       -- a key is a progression of one bar
 
-pc21 <- seek "*" $ cue jstart $ len 8 $ entropy 0.3 $ genJ'
+ -- Beethoven, the Ode to Joy: the numbers are degrees of the key, 0 is D
+ode f k d = p "piano" $ f $ score
+   -- The tune, over a bass on the first of each bar.
+  [bars 1 4 $ stack [silence
+     ,note (degrees M 1 k "[[2 2 3 4] [4 3 2 1] [0 0 1 2] [2@3 1 1@4]]/16") # vel (dyn "mf")
+     ,note (degrees M 0 k "[0 -3 0 -3]/16")                                 # vel (dyn "p")
+     ]
+   -- The answer, closing on D.
+  ,bars 5 8 $ stack [silence
+     ,note (degrees M 1 k "[[2 2 3 4] [4 3 2 1] [0 0 1 2] [1@3 0 0@4]]/16") # vel (dyn "mf")
+     ,note (degrees M 0 k "[0 -3 0 [-3 0]]/16")                             # vel (dyn "p")
+     ]
+  ] # ch pianoChannel |* vel d
 
--- ── ONE SEEK SPEC, BOTH CORPORA ──
--- Jazz names blend by corpus weights (substring-matched:
--- "monk" finds theloniousmonk and the co-credits). A classical
--- name steers instead: each step, the chord's most consonant
--- embedded triad asks the classical graph what that composer
--- would do next, and jazz candidates containing a recommended
--- triad get a boost. steer sets the strength.
-pc21b <- seek "theloniousmonk:60 johncoltrane:40" $ cue jstart $ len 8 $ entropy 0.5 $ genJ'
-pc21s <- seek "debussy" $ steer 8 $ cue jstart $ len 8 $ entropy 0.3 $ genJ'
-pc21m <- seek "monk debussy" $ cue jstart $ len 8 $ entropy 0.3 $ genJ'
--- (seek "none" is refused: the jazz graph has no offline mode.)
-
--- ── THE USUAL MODIFIERS ──
--- tonal runs the same R filters over jazz candidates (key of C
--- pins the walk to diatonic corpus vocabulary: Am7, Dm7,
--- G7sus4, CM7...); genFrom regenerates as jazz; attempt ranks
--- against the jazz graph's own cadence statistics.
-pc21k <- seek "*" $ cue jstart $ tonal (hcKey "0#" hContext) $ len 8 $ entropy 0.4 $ genJ'
-pc21r <- seek "*" $ entropy 0.6 $ genFrom pc21 3 4
-pc21a <- seek "*" $ attempt 3 8 $ cue jstart $ len 8 $ entropy 0.4 $ genJ''
-
--- Play it: an ordinary ProgressionContext. Voicings, kinetics and
--- arrange all work unchanged on 3-6-tone chords, and the walking
--- bass reads the jazz vocabulary automatically (Section 16).
-p21 = do
-  let k = iK tempo [at 0 1 1 pc21] (rep pc21 1)
-  mapM_ id [hush, setbpm tempo
-    , (d01 $ arrange (0, 1) k (-9, 9) T flow (overlapF 0) ["~", "[0 1 2 3]/4"] # ch pianoChannel |* vel 0.7 |= legato 1.2)
-    , (p "lineHarmony" $ lineHarmony 0.9 k root ["~", "[1 2 3 4]/4"] # ch 08 # legato 0.95)
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 key] (rep key 1)
+  putStrLn "LAUNCH ¬¬"
+  print key
+  runSync tempo                  -- a score plays once, from bar 1, so the clock starts it
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5           -- the count-in, in bar 0
+    ,ode f k $ d 0.9
     ]
 
-p21
+stopSync >> hush
 
--- genJ results carry chordscale S/M layers like every gen
--- result (Section 19). The analysis view:
-chordscaleReport pc21
+ -- further: a number after @ is a length, so [2@3 1 1@4] is a dotted quarter, an eighth and a
+ -- half. The "mf" can be a pattern of marks, and vel (dyn "p" * (slow 16 $ ramp 1 1.3)) swells.
 
--- ── TRY THIS ──
--- The guided tour with live database probes is
--- live/docs/JAZZ_DIAGNOSTIC.tidal; work down it section by section.
--- Compare the pc21 and pc21s grids: the Debussy steer pulls the
--- walk into maj7 colour. Then mute the pad and listen to the
--- bass alone: on a 13th chord it reaches the fifth the voicing
--- never states, and it steps around the altered tones.
+hush
+
+ -- 27.2 KEY SIGNATURES AS STATES
+ -- (ode is from 27.1)
+key = fuse [inKey D "major", inKey D "minor", inKey G "major"]      -- three key signatures
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 key] (warp "1")              -- the first: D major
+    -- k = iK tempo [rh 1 1 1 key] (warp "2")           -- the same numbers in D minor
+    -- k = iK tempo [rh 1 1 1 key] (warp "[1 2]/8")     -- major for the first phrase, minor for the answer
+    -- k = iK tempo [rh 1 1 1 key] (warp "3")           -- from a new tonic: the tune in G
+  putStrLn "LAUNCH ¬¬"
+  print key
+  runSync tempo
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5
+    ,ode f k $ d 0.9
+    ]
+
+stopSync >> hush
+
+ -- further: two signatures on one tonic number their notes alike, so a change of mode is an
+ -- accidental. live/examples/04-SCORE.tidal writes the G sharps of Bach's Air that way.
+
+hush
+
+ -- 27.3 ORNAMENTS
+key = inKey D "major"
+
+ode f k d = p "piano" $ f $ score
+  [bars 1 4 $ stack [silence
+     ,note (degrees M 1 k $ orn "[[~ mor ~ ~] [turn ~ ~ ~] [~ ~ ~ ~] [tr@3 ~ ~@4]]/16"         -- the signs, over their notes
+                                "[[2 2 3 4] [4 3 2 1] [0 0 1 2] [2@3 1 1@4]]/16") # vel (dyn "mf")
+     ,note (degrees M 0 k "[0 -3 0 -3]/16")                                 # vel (dyn "p")
+     ]
+  ,bars 5 8 $ stack [silence
+     ,note (degrees M 1 k $ orn "[[~ ~ app ~] [~ ~ ~ ~] [sl ~ ~ ~] [tr@3 ~ ~@4]]/16"
+                                "[[2 2 3 4] [4 3 2 1] [0 0 1 2] [1@3 0 0@4]]/16") # vel (dyn "mf")
+     ,note (degrees M 0 k "[0 -3 0 [-3 0]]/16")                             # vel (dyn "p")
+     ]
+  ] # ch pianoChannel |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 key] (rep key 1)
+  putStrLn "LAUNCH ¬¬"
+  print key
+  runSync tempo
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5
+    ,ode f k $ d 0.9
+    ]
+
+stopSync >> hush
+
+ -- the signs: tr trt trm trills, mor a mordent, turn a turn, app pdv acc grace notes, sl sld
+ -- slides, arp arpd a rolled chord
+ --
+ -- further: swap one sign for another and hear the difference, then run it under the D minor
+ -- of 27.2: the trill takes its upper note from whichever key is in force.
+
+hush
+
+ -- 27.4 WRITTEN LINES OVER GENERATED HARMONY
+ -- (ode and key are from 27.3, grnd from 1.1)
+s <- lead "D maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (invSkip 1 $ hcKey "2#" $ hContext)
+  $ len 8          -- a bar of harmony to each bar of the tune
+  $ entropy 0.3
+  $ gen
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 s] (rep s 1)                 -- the generated eight in the place of the key
+    -- k = iK tempo [rh 1 1 1 key] (rep key 1)          -- Beethoven's
+  putStrLn "LAUNCH ¬¬"
+  print s
+  runSync tempo
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5
+    ,ode f k $ d 0.9
+    ,grnd f k $ d 0.5            -- the piano of 1.1, playing the chords the tune is now read from
+    ]
+
+stopSync >> hush
+
+ -- further: generate again for another harmonisation of the same tune, then raise the entropy
+ -- and hear how far the tune will bend.
+
+hush
+
+ -- 27.5 REHEARSING
+ -- (ode and key are from 27.3)
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 key] (rep key 1)
+  putStrLn "LAUNCH ¬¬"
+  print key
+  runSync tempo                          -- from the top
+  -- runSyncFrom 5 tempo                 -- from bar 5
+  -- runSyncBetween 5 8 tempo            -- bars 5 to 8, once
+  -- runSyncLoop 5 8 tempo               -- bars 5 to 8, on a loop
+  -- runWith tempo                       -- the clock left alone: what plays is changed in place
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5
+    ,ode f k $ d 0.9
+    ]
+
+stopSync >> hush
+
+ -- further: loop a passage, change a note in its block, run the block, then run the launcher
+ -- with runWith switched in: the music changes and the clock does not move.
+
+hush
+
+ -- 27.6 REPEATS AND TEMPO CHANGES
+order = "|: 1-4 :| 5-8"          -- the bars as played: the first phrase twice
+-- order = ""                    -- as written
+
+ode f k d = p "piano" $ f $ assemble order $ score
+  [bars 1 4 $ stack [silence
+     ,note (degrees M 1 k "[[2 2 3 4] [4 3 2 1] [0 0 1 2] [2@3 1 1@4]]/16") # vel (dyn "mf")
+     ,note (degrees M 0 k "[0 -3 0 -3]/16")                                 # vel (dyn "p")
+     ]
+  ,bars 5 8 $ stack [silence
+     ,note (degrees M 1 k "[[2 2 3 4] [4 3 2 1] [0 0 1 2] [1@3 0 0@4]]/16") # vel (dyn "mf")
+     ,note (degrees M 0 k "[0 -3 0 [-3 0]]/16")                             # vel (dyn "p")
+     ]
+  ] # ch pianoChannel |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 key] (rep key 1)
+  putStrLn "LAUNCH ¬¬"
+  print key
+  runSync tempo
+  mapM_ id [launch, setbpm tempo
+    -- ,tempi [bars 0 0 $ bpm (tempo / 2), bars 1 8 $ bpm tempo, bars 9 12 $ bpm (tempo * 0.8)]   -- the answer slower
+    ,display order k                     -- the panel counts the bars as played and shows the bar as written
+    ,preroll 4 $ d 0.5
+    ,ode f k $ d 0.9
+    ]
+
+stopSync >> hush
+
+ -- further: [1. 4] and [2. 8] in an order are first and second endings. With an order in force
+ -- the rehearsal bars of 27.5 count as played: runSyncLoop 9 12 tempo loops the answer.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 22 — Snippets & the liveness gradient
+-- SECTION 28 — The orchestra
 -- ══════════════════════════════════════════════════════════
--- live/system/pulsar/snippets.cson   (the snippet library, Pulsar format)
+-- The orchestral instruments each know their own range and channel.
+-- A line gives one a layer, a band, a voicing and a voice.
+
+ -- 28.1 INSTRUMENTS AND VOICE LINES
+orchestra f k d = p "orch" $ do
+  let vl = voiceLines {_vl = "~"
+        ,soprano = "[3 4 3 2]/4"                   -- the top line moves
+        ,alto    = "[1]/4"
+        ,tenor   = "[2]/4"
+        ,bass    = "[0 ~ 0 ~]/4"
+        }
+  f
+    $ stack [silence
+      ,flute      T (0,1) k vl flow Soprano        -- the flute has the soprano's line
+      -- ,oboe    T (0,1) k vl flow Soprano        -- doubled by the oboe
+      ,clarinet   T (0,1) k vl flow Alto
+      ,horn       T (0,1) k vl flow Tenor
+      ,cello      T (0,1) k vl grid Bass
+      ,contrabass T (0,1) k vl grid Bass8vb        -- the same line an octave down
+    ] |* vel d
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (invSkip 1 $ hcKey "0#" $ hContext)
+  $ len 8
+  $ entropy 0.3
+  $ gen
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,orchestra f k $ d 0.9
+    ]
+
+ -- further: a note outside an instrument's range is left out. Under a form (Section 14) the
+ -- (0,1) of each line is its band: bring the horn in at (0.5,1) and the flute at (0.7,1).
+
+hush
+
+ -- 28.2 ARTICULATIONS AND PERCUSSION
+ -- (s is from 28.1)
+strs f k d = p "strg" $ do
+  let vl = voiceLines {_vl = "~"
+        ,soprano = "[3 4 3 2]/4"
+        ,alto    = "[1 ~ 1 ~]/4"
+        ,bass    = "[0 ~ 0 ~]/4"
+        }
+  f
+    $ stack [silence
+      ,violin1    T (0,1) k vl flow Soprano # legg       -- a smooth bow
+      -- ,violin1 T (0,1) k vl flow Soprano # marc       -- marked
+      -- ,violin1 T (0,1) k vl flow Soprano # spicc      -- off the string
+      ,viola      T (0,1) k vl flow Alto    # pizz       -- plucked
+      ,cello      T (0,1) k vl grid Bass    # pizz
+    ] |* vel d
+
+perc f k d = p "perc" $ do
+  let vl = voiceLines {_vl = "~"
+        ,bass    = "[0 ~ ~ 0]/4"
+        }
+  f
+    $ stack [silence
+      ,timpani    T (0,1) k vl root Bass8vb              -- on the chord's bass note, in the drums' octave
+      ,bassdrum   "[1 0 0 0]/4"                          -- a rhythm, as the drums of Section 19
+      ,triangle   "[0 1 0 1]/4"
+      -- ,snaredrum "[x ~ x a r@2 ~ k]/4"                -- x a stroke, a an accent, r a roll, k the rim
+    ] |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,strs f k $ d 0.9
+    ,perc f k $ d 0.7
+    ]
+
+ -- further: the tags follow the form like anything else: kinPick k [pizz, legg, marc] plucks
+ -- at the bottom of the arc and digs in at the top.
+
+hush
+
+ -- 28.3 A CONTINUO
+ -- (s is from 28.1, strs from 28.2)
+ctuo f k d = p "ctuo" $ do
+  let vl = voiceLines {_vl = "~"
+        ,continuo = "2"              -- chords: 1 whole notes, 2 halves, 4 quarters, 8 eighths
+        ,basso    = "4"              -- the bass line, counted the same way
+        ,style    = "plain"          -- how the hands play: plain broken brise alberti sweep
+        -- ,style = "broken"
+        ,suspend  = 0                -- 1: a suspension wherever one fits
+        ,graces   = 0                -- 1: an ornament wherever one fits
+        }
+  f
+    $ stack [silence
+      ,harpsichord T (0,1) k vl grid Continuo            -- both hands
+      ,cello       T (0,1) k vl grid Basso               -- the bass line alone
+    ] |* vel d
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [at 0 1 1 s] (rep s 1)
+  putStrLn "LAUNCH ¬¬"
+  print s
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,ctuo f k $ d 0.9
+    -- ,strs f k $ d 0.7             -- the strings of 28.2 over it
+    ]
+
+ -- further: the continuo plays itself from the chords, so it goes under anything: a written
+ -- tune (Section 27), a motif, a generated top line. It is on channel 7, with the harp.
+
+hush
+
+ -- 28.4 THE ORCHESTRA IN SCORE FORM
+tempo = 76
+key = inKey C "major"
+
+ -- Schubert, Symphony in C major D.944, the opening: degrees of the key, 0 is C
+tune, under, ground :: Pattern Int
+tune   = "[[0@2 1 2] [-2@3 -1 0@4] [3@3 1 2@4] [4@2 1 2] [-2@3 -1 0@4] [1@3 2 0@4] [1@3 2] 0]/32"         -- eight bars
+under  = "[[2@2 3 4] [0@2 3@2 2@3 1] [3@3 1 2@4] [4@2 1 2] [0@2 3@2 2@3 0] [3 4 2@2] [1@3 2] 0]/32"       -- the first bassoon
+ground = "[[0 ~ ~ 0] [3 1 -2 ~] [1 4 0 ~] [2 3 4 [~ 2]] [3 1 -2 ~] [-1 -3 0 5] [3 ~ 4 ~] [0 ~ ~ 2]]/32"   -- the plucked bass
+
+great k = score
+   -- The two horns alone.
+  [bars 1 8 $ horn' M 1 "p" k tune
+   -- The winds have it, the strings plucked under them.
+  ,bars 9 16 $ stack [silence
+     ,oboe'       M 2    "p" k tune          -- an instrument, a layer, an octave, a dynamic, k, its notes
+     ,clarinet'   M 2    "p" k tune
+     ,bassoon'    M 1    "p" k under
+     ,cello'      M 0    "p" k ground # pizz
+     ,contrabass' M (-1) "p" k ground # pizz
+     ]
+  ]
+
+wind = section great "wind"      -- each family's lines of the score, as a launcher line
+brss = section great "brss"
+strg = section great "strg"
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo [rh 1 1 1 key] (rep key 1)
+  putStrLn "LAUNCH ¬¬"
+  print key
+  runSync tempo
+  -- runSyncLoop 9 16 tempo
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,follow
+    ,preroll 4 $ d 0.5
+    ,wind f k $ d 0.9
+    ,brss f k $ d 0.9
+    ,strg f k $ d 0.9
+    ]
+
+stopSync >> hush
+
+ -- further: balance the families on their launcher lines, or put one in a comment and launch
+ -- again. While it plays, mute "wind" takes the winds out and unmute "wind" brings them back.
+
+hush
+
+ -- 28.5 FROM SCORE TO KINETICS
+ -- (tune, under, ground and key are from 28.4; these three take the place of its sections)
+brss f k d = p "brss" $ f $ stack [silence
+  ,slate (0, 0.35) k [silence
+    ,horn'       M 1    "p"  k tune                -- the horns alone, at the bottom
+    ]
+  ,slate (0.7, 1) k [silence
+    ,trombone'   M 1    "ff" k tune                -- the trombones, at the top
+    ,basstrom'   M 0    "ff" k tune
+    ]
+  ] |* vel d
+
+wind f k d = p "wind" $ f $ stack [silence
+  ,slate (0.35, 1) k [silence
+    ,oboe'       M 2    "p"  k tune                -- the winds, from the middle up
+    ,clarinet'   M 2    "p"  k tune
+    ,bassoon'    M 1    "p"  k under
+    ]
+  ] |* vel d
+
+strg f k d = p "strg" $ f $ stack [silence
+  ,slate (0.35, 0.7) k [silence
+    ,cello'      M 0    "p"  k ground # pizz       -- plucked under the winds
+    ,contrabass' M (-1) "p"  k ground # pizz
+    ]
+  ,slate (0.7, 1) k [silence
+    ,violin1'    M 1    "ff" k tune                -- bowed, with the trombones
+    ,viola'      M 1    "ff" k tune # legg
+    ,cello'      M 0    "ff" k tune # legg
+    ]
+  ] |* vel d
+
+s <- lead "C maj" >>=
+  \start
+  -> seek "*"
+  $ cue start
+  $ tonal (invSkip 1 $ hcKey "0#" $ hContext)
+  $ len 8          -- a bar of harmony to each bar of the tune
+  $ entropy 0.3
+  $ gen
+
+form h = --   ki    dyn
+  [ rh'  1   0.2   0.6   h   -- the horns
+  , rh'  9   0.5   0.7   h   -- the winds over the plucked bass
+  , rh' 17   0.9   1.0   h   -- the winds, with the trombones and the bowed strings
+  , rh  25   0.2   0.6   h   -- and round again
+  ]
+
+ -- LAUNCHER
+do
+  let
+    f = id
+    d = (* 1)
+    k = iK tempo (form key) (rep key 1)       -- Schubert's harmony: the one key
+    -- k = iK tempo (form s) (rep s 1)        -- the generated eight: the tune bends with each bar
+  putStrLn "LAUNCH ¬¬"
+  print s
+  runSync tempo
+  mapM_ id [launch, setbpm tempo
+    ,display "" k
+    ,preroll 4 $ d 0.5
+    ,wind f k $ d 0.9
+    ,brss f k $ d 0.9
+    ,strg f k $ d 0.9
+    ]
+
+stopSync >> hush
+
+ -- further: give the horns sixteen bars by moving the form's nodes, or swap the form for the
+ -- signal of 16.1 and bring the orchestra in by hand.
+
+tempo = 90
+
+hush
+
+
+-- ══════════════════════════════════════════════════════════
+-- SECTION 29 — Snippets
+-- ══════════════════════════════════════════════════════════
+-- The editor's snippet library types the shapes of this guide
+-- for you: a prefix, Tab, and the stops to fill in.
 --
--- GOAL: Choose deliberately how much of a performance is
--- prepared and how much is made at the keyboard.
---
--- The snippet library (live/system/pulsar/snippets.cson, for Pulsar with the
--- TidalCycles grammar: type a prefix, press Tab, fill the
--- tab-stops) scaffolds every structure this guide has built.
--- Three working modes, on a gradient:
---
---   PREPARED STATE FILE: a complete launch block evaluated in
---     one gesture. Instant sound, everything decided in advance.
---     Fastest to music; least is decided live.
---
---   SNIPPET EXPANSION: structure arrives from the library, and
---     decisions (key, composer, entropy, patterns) are made live
---     at the tab-stops, in front of the audience.
---
---   BLANK PAGE: everything typed. Slowest to music; every
---     decision is visible and live.
---
--- None is more correct than another; each trades immediacy
--- against how much is decided in advance. A performance can move
--- along the gradient: open from a state file, develop by snippet,
--- end on a blank page.
---
--- ── WHAT EARNS A PREFIX ──
--- A snippet prepares a repeated, fiddly path of syntax around a
--- musical action, so the hands reach for music rather than
--- boilerplate; it isn't one block per feature. Fewer prefixes are
--- better: less to recall mid-performance. Short memorable things
--- live in this guide instead: switching generation family is
--- four characters ($ gen -> $ genJ), a verbosity prime is one.
--- If you'd type a line faster than you'd remember its prefix, it
--- shouldn't be a snippet.
---
--- ── THE PREFIX INDEX (live/system/pulsar/snippets.cson) ──
---   session      state (a full launch block, runSync first)
+--   session      state
 --   generation   ctx · gen · formless · dance
---   launcher     launch · p · rr · slate · cc · mark · harm · minimal · deeptech
---   groove/lines subk · walk
+--   launchers    launch · p · rr · slate · cc · mark · harm · minimal · deeptech
+--   groove       subk · walk
 --   motifs       motif
---   orchestra*   orchsec · tutti · instr
+--   orchestra    orchsec · tutti · instr · ctuo
 --   score        score · line
 --   hardware*    k909 · kmpc · m32 · mdf · rc10 · dkit
 --   studio rig*  grnd · mini · jura · hmnx · omap · slce · kgrv · s101 · smpl · auto · gnlr
---   (* rig-specific; see KNOWN EXCEPTIONS)
---
--- The `state` snippet is the standard prepared opening: tempo,
--- context, a generated progression under `attempt`, a one-node
--- form, and a launcher with commented instrument lines. It's the
--- same shape this guide builds by hand from Section 3 on, and a
--- quick way to set up the bindings any later section uses.
+--   (* the author's rig: documents/LIVE_ENVIRONMENT.md)
 
--- ── TRY THIS ──
--- Rebuild Section 3's launcher from memory on a blank page,
--- timing yourself. Then do it from the `state` snippet, and
--- compare.
+ -- 29.1 A PIECE FROM FOUR PREFIXES
+ -- On an empty line type each of these and press Tab, then fill in the stops as they come:
+ --
+ --   ctx       a context: the strings, the key (its roots follow), a pedal
+ --   gen       a generation chain: the start, the composer, the length, the entropy
+ --   formless  a form of one node, for the launcher to read
+ --   launch    a launcher, with every instrument as a line to switch in
+ --
+ -- further: then try state on a new file: the three in one, with a transport and a form.
 
 hush
 
 
 -- ══════════════════════════════════════════════════════════
--- SECTION 23 — Score mode (literal / linear)
+-- SECTION 30 — Going further
 -- ══════════════════════════════════════════════════════════
--- src/Harmonic/Interface/Tidal/Score.hs
--- live/examples/04-SCORE.tidal              (Bach, Air BWV 1068, bars 1-6)
+-- DOCUMENTS
+--   USER_GUIDE.md                             this guide to read, with the videos
+--   documents/COMPOSERS.md                    the corpora and every composer's name
+--   documents/CHORDSCALE.md                   key areas and the scale layers
+--   documents/OCTATRIPENTATONICS.md           the eleven pentatonics and their families
+--   documents/POLYTONAL.md                    three progressions at once
+--   documents/ALGORITHMIC_ORCHESTRATION.md    the orchestra: instruments, voices, score mode
+--   documents/LIVE_ENVIRONMENT.md             the author's studio and stage setup
+--   documents/ARCHITECTURE.md                 how generation works, and the graph
+-- FILES TO PLAY
+--   live/examples/                            six short pieces, 00 to 05
+--   live/drumpats/                            two hundred grooves, by genre
+--   live/docs/ORCHESTRAL_CATALOGUE.tidal      every instrument across its range
+--   live/docs/JAZZ_DIAGNOSTIC.tidal           inside the jazz graph
 --
--- GOAL: Write note for note on a bar timeline, in the same
--- blocks as the generated material.
--- Uses: tempo (Section 0), s (Section 17).
+-- QUICK REFERENCE
 --
--- Everything so far voices a progression. Score mode is the
--- other way of writing — a transcription, a fixed bass line, a
--- hook under a generated texture — on the same clock (one cycle
--- a beat, four a bar), the same form and the same progression
--- slot.
---
---   inKey D "major"      a one-bar progression: tonic triad on T,
---                        the key's pentatonic on S, the mode on M;
---                        goes where any progression goes
---   degrees M 1 k "…"    degrees against a layer of the chord
---                        current at each onset; 0 = the bar's root
---                        at the bass anchor (as arrange), 7 the
---                        octave; the octave argument lifts the line
---   bars b1 b2 $ pat     a block on score bar numbers (1-indexed,
---                        end inclusive); each block runs on its own
---                        clock, so "…/4" is one bar from the entry,
---                        while what it reads from k (chords, form)
---                        stays on the piece's
---   score blocks         the blocks as one stream (seqP); bar 1 is
---                        cycle 0, bar 0 the four beats before it,
---                        where runSync opens: silent in a piece,
---                        `preroll 4 $ d 0.5` counts in there
---   setbpm tempo         the tempo, on "t" as in every launcher;
---                        `tempi [bars 1 8 $ bpm 80, bars 9 12 $
---                        bpm 72]` when it changes
---   runSyncFrom 9 tempo  start at bar 9 (bar 0 still counts in);
---                        runSyncBetween 9 12 tempo plays 9-12 once,
---                        runSyncLoop 9 12 tempo repeats them; with
---                        the runSync line commented out the
---                        launcher re-sends in place, at the
---                        current bar
---   dyn "p"              the mark table, ffff 1.0 … p 0.40 … pppp 0.25
---   ramp lo hi           a 64-step line across one cycle
-
-key = inKey D "major"
-
-do
-  let k = iK tempo [rh 1 1 0.8 key] (rep key 1)
-  runSync tempo     -- or runSyncLoop 3 4 tempo
-  mapM_ id [launch, setbpm tempo, preroll 4 0.5
-    ,p "tutti" $ score
-      [bars 1 4 $ note (degrees M 0 k "[0 2 4 7]/4") # ch pianoChannel # vel (dyn "p")                 -- a bass line, degrees in D at the bass anchor
-      ,bars 3 4 $ note (degrees M 1 k "[7 9 11 . 12@3 ~]/2") # ch pianoChannel # vel (dyn "p mf")      -- the tune an octave up, marks per onset
-      ,bars 5 8 $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~", "[0,1,2]/4"] # ch pianoChannel # vel 0.6   -- the chords, same sequence
-      ]]
-
-stopSync >> hush
-
--- Swap the key for Section 17's progression and the same lines
--- follow its bars — T reads each chord, S its pentatonic, M its
--- key area:
-
-do
-  let k = iK tempo [rh 1 1 0.8 s] (rep s 1)
-  runSync tempo
-  mapM_ id [launch, setbpm tempo, preroll 4 0.5
-    ,p "tutti" $ score
-      [bars 1 4 $ note (degrees T 0 k "[0 1 2 1]/4") # ch pianoChannel # vel (dyn "p")
-      ,bars 1 4 $ note (degrees M 1 k "[0 2 4 . 3 2 1 0]/4") # ch pianoChannel # vel (dyn "mp")
-      ]]
-
-stopSync >> hush
-
--- The orchestra has a literal form of every instrument —
--- `flute' M 1 "p" k degrees` beside `flute T (0,1) k vl flow
--- Soprano` — with the same range, channel and articulation tags
--- (# pizz). A piece is written once, top to bottom in bar
--- order, and one equation unpacks a launcher function per
--- section: [wind, strg] = section piece <$> ["wind", "strg"],
--- the piece in its `where`. Instruments play in their family's
--- section, `staff "moog" $ …` labels a line for its own, and the
--- launcher is the kinetic one (,strg f k $ d 0.9). See documents/ALGORITHMIC_ORCHESTRATION.md
--- and the example file: Bach's Air (BWV 1068), tune and bass
--- as degrees of a key whose states act as key signatures.
--- States on one tonic number their degrees alike, so a mode
--- change is an accidental (D major / D lydian: degree 3 is G /
--- G#); `warp` picks the state on the piece's clock, constant
--- to swap the harmony, moving to run it on its own cycle.
-
--- ── TRY THIS ──
--- Change the tune's marks to "pp f"; then move the chords to
--- `bars 1 8` and hear the generated voicing under the written
--- line; then swap `key` for `s`.
-
-
--- ══════════════════════════════════════════════════════════
--- SECTION 24 — Going further
--- ══════════════════════════════════════════════════════════
---
--- INSTRUMENT CATALOGUE
---   live/docs/ORCHESTRAL_CATALOGUE.tidal   range tests per instrument
---
--- DOCUMENTATION
---   USER_GUIDE.md                          readable version of this guide
---   documents/COMPOSERS.md                 the corpora and every composer key
---   documents/CHORDSCALE.md                key areas & chordscale layers
---   documents/OCTATRIPENTATONICS.md        strata/tristrata reference
---   documents/POLYTONAL.md                 genE polytonal framework
---   documents/ALGORITHMIC_ORCHESTRATION.md virtual orchestra
---   documents/LIVE_ENVIRONMENT.md          the studio and stage rig
---   documents/ARCHITECTURE.md              R→E→T, layers, graph schema
---   CHANGELOG.md                           V3 feature summary
---
--- JAZZ
---   live/docs/JAZZ_DIAGNOSTIC.tidal        guided tour of the jazz graph
---
--- DRUM PATTERNS
---   live/drumpats/                         genre pattern library
---     (kick/snare/hh helpers in Devices.JV1010)
---
--- ── QUICK REFERENCE ──
---
--- Generation:
---   start <- lead "C maj"                          -- or initCadenceState
---   s <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen
---   s <- seek "bach:30 debussy:70" $ ... $ gen'    -- blend + diagnostics
---   s <- seek "none" $ ... $ gen                   -- offline fallback
---
--- Rank & select:
---   seek "*" $ attempt 3 12 $ ... $ gen            -- best of K
---   viability 0.7 $ attempt 5 24 $ ... $ gen       -- stricter floor
---
--- Regenerate in place:
---   s' <- seek "*" $ entropy 0.5 $ genFrom s 3 4   -- bars 3–4 only
---
--- Strata-first (T/S/M layers):
---   pc <- seek "*" $ cue start $ len 8 $ genVI'    -- genI..genXI ·'·''
---   hcTristrata "5" · relStrata "1 2 3" · absStrata "I V X"
---   sameBoost/flipBoost/triBoost N · genPReport pc
---
--- Chordscale (gen / genJ, automatic S/M layers):
---   chordscaleReport s        -- key | form | mode | penta per bar
---   chordscale ctx            -- opt a hand-built context in
---
--- Context modifiers (compose with $, right to left):
---   hContext, hcOvertones, hcKey, hcRoots, hcPedal,
---   consonant, dissonant, invSkip, hcTristrata
---
--- Voicing functions: flow, grid, lite, literal, root, fund
---
--- Chord selection: rep s 1, warp "[1 2 3 4]/4"
---
--- Arrangement:
---   arrange  (lo,hi) k (-9,9) LAYER voicing modifier [pats] # ch N
---   arrange' is the squeeze variant · LAYER = T | S | M | TS | TM | SM | TSM | PT
---
--- Form node: at time kinetics dynamics progression   (secs, smooth)
---   at' = secs+snap · rh = bars+smooth · rh' = bars+snap
---   iK tempo [nodes] chordSel · lK kinSig dynSig s chordSel (live)
---   ki (lo,hi) k pat · slate (lo,hi) k pats · withForm k f
---
--- Groove & lines:
---   subKick d k root (maxDur, subOn, subOff, kickPat)   -- ch 10
---   subKick' d k root ([..], [..], [..], [..])          -- lists walk the k range
---   lineHarmony d k root ["~", "[1 2 3 4]/4"]           -- walking bass
---
--- Motifs: (rhythm, contour, motif) = (.., .., rhythm >:< contour)
---   develop: retro, mirror axis, slow/fast, |+, <~, struct / >:<
---   claves (BootTidal): son32, rumba32, bossa32, bellpat32 (+ 2-3 rotations)
---
--- Manipulation: rotate, excerpt, transposeP, reverse, fuse, fuse2,
---               interleave, expandP, insert, switch, clone, extract,
---               progOverlap, progOverlapF, progOverlapB
---
--- Score mode: key = inKey D "major" (a one-bar progression) · degrees M 1 k "…"
---             bars b1 b2 $ pat (bar 0 the pre-roll) · score blocks
---             [wind, strg] = section piece <$> ["wind", "strg"] · staff "moog"
---             runSync tempo · runSyncFrom a · runSyncBetween a b
---             runSyncLoop a b · stopSync · preroll 4 d · tempi blocks
---             display order k (12 Step, and the bar · harmony · sections panel)
---             dyn "p" · ramp lo hi · flute' M 1 "p" k degrees
---
--- Explicit: fromChords [[0,4,7], ...] · prog (notesToPCs <$> [[C,E,G]])
---           fromCadenceStates [initCadenceState mov "Root" [ints], ...]
---           save "name" s · name = recall "triad" ["C E G | C E G | C E G", ...]
---
--- Snippets (Pulsar): the full index is in Section 22.
+-- Generate
+--   s <- lead "C maj" >>= \start -> seek "*" $ cue start $ len 4 $ entropy 0.4 $ gen
+--   lead "C maj" · lead "Bb 7 (7)" · lead' "Eb Gb Bb Db" · leadJ "Cm7"
+--   seek "*" · "bach" · "bach:3 debussy:2" · "none"
+--   gen · gen' · gen''        silent, each bar explained, the arithmetic
+--   genGrid                   the starting chord, repeated
+--   genP · genI .. genXI      pentatonic strata first
+--   genE                      three progressions of triads at once
+--   genJ                      jazz changes
+--   attempt 3 12 · viability 0.7             the best of several
+--   s <- seek "*" $ genFrom s 3 4            bars 3 and 4 again
+-- Contexts ($ tonal ctx)
+--   hContext · hcKey "0#" · hcRoots "0# fall1" · hcPedal "C" · hcOvertones "E A D G"
+--   invSkip 1 · consonant · dissonant · hcTristrata "5"
+--   relStrata "1 1 2 2" · absStrata "I V X" · steer 8          lines of the chain
+-- By hand
+--   prog (notesToPCs <$> [[C,E,G], [F,A,C]]) · fromChords [[0,4,7], [5,9,0]]
+--   save "name" s · name = recall "triad" [...] · chordscale s
+-- Reshape
+--   rotate · excerpt · reverseP · transposeP · fuse · fuse2 · interleave · expandP
+--   switch · clone · extract · insert
+-- Reports
+--   print s · chordscaleReport s · genPReport s · genEReport s · overtoneMap s T [pats]
+-- Play
+--   arrange  (lo,hi) k (-9,9) LAYER voicing (overlapF 0) [patterns]
+--   arrange' the whole pattern inside each chord
+--   LAYER    T · S · M · TS · TM · SM · TSM · PT
+--   voicing  flow · grid · lite · root · fund
+--   ped "[1@7 0]/4" · cc 1 pat · oct 1 · humanise 2 · swing8 0.62 · swing16 0.57
+-- Harmony in time
+--   k = iK tempo [nodes] (rep s 1)           rep s 1 · rep s 0.5 · warp "[1 1 2 1]/4"
+--   rh bar ki dyn s · rh' holds              at seconds ki dyn s · at' holds
+--   k = lK kinetics dynamics s (rep s 1)     signals in the place of a form
+--   ki (lo,hi) k pat · slate (lo,hi) k [pats] · kinPick k [pats] · isolate (lo,hi) k
+--   mark bar k [pats] · mark' seconds k [pats]
+-- Launcher
+--   launch · setbpm tempo · display "" k · display' "" k · follow · hush
+--   runSync tempo · runSyncFrom a tempo · runSyncBetween a b tempo · runSyncLoop a b tempo · runWith tempo · stopSync
+--   preroll 4 d · metronome 4 d · tempi [bars a b $ bpm t]
+-- Groove and lines
+--   subKick d k root (length, subOn, subOff, kick) · subKick' with a list in each place
+--   kick · snare · hhcl · hhop · ride · click        a rhythm each, channel 10 · hh "[1 1 2 1]": 1 closed, 2 open
+--   lineHarmony d k root ["~", "[1 2 3 4]/4"]
+--   composite (lo,hi) k T [pats] · harmonics E (lo,hi) k T [pats]
+--   (rhythm, contour, motif) = (son32, "[3 2 1 0]/4", rhythm >:< contour) · retro · mirror 3
+-- Score
+--   key = inKey D "major" · fuse [keys] with warp        key signatures
+--   note (degrees M 1 k "...") · flute' M 1 "p" k "..."
+--   score [bars 1 4 $ ..., bars 5 8 $ ...] · assemble "|: 1-4 :| 5-8"
+--   orn "[~ tr ~]" "[2 1 0]" · dyn "mf" · ramp 1 1.3
+--   wind = section piece "wind" · solo "strg" · mute "wind"
+-- Orchestra
+--   flute T (lo,hi) k vl flow Soprano                    Soprano · Alto · Tenor · Bass, 8va 15va 8vb 15vb
+--   voiceLines {_vl = "~", soprano = "...", bass = "..."} · soprano' and divisi2
+--   # pizz · # spicc · # marc · # legg · # arco
+--   timpani · bassdrum · snaredrum · triangle · tambourine · crashcymbal · tamtam
+--   harpsichord T (lo,hi) k vl grid Continuo · continuo, basso, style, suspend, graces
 
 hush

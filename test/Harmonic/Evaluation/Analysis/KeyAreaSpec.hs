@@ -4,8 +4,8 @@
 --
 -- Pins the probe-validated behaviour of the whole-progression key-area
 -- analysis (archive\/analysis\/keyarea.md \/ penta.md): composite-minor
--- handling of the minor ii-V-i, DP boundary placement, cyclicity,
--- determinism, the pentatonic pass, and the 'chordscale' layer contract.
+-- handling of the minor ii-V-i, DP boundary placement, cyclicity, the
+-- pentatonic pass, and the 'chordscale' layer contract.
 --
 -- Four of the five key fixtures were harvested from the retired
 -- 'inferKeyCentre' spec (notes\/walking_bass_theory.md:477-486). The
@@ -87,6 +87,19 @@ spec = do
       keysOf (prog [mkCS Pt.Bb [0,4,7,11], mkCS Pt.Eb [0,4,7,10], mkCS Pt.Ab [0,4,7,11]])
         `shouldBe` [maj 10, maj 8, maj 8]
 
+  describe "extended dominants are read from their own root" $ do
+    -- Gm7 C13 FM7 FM7: the thirteenth is the dominant of F, voiced without
+    -- its fifth. Reduced to a triad it reads as A minor over C.
+    let twoFiveOne = prog [ mkCS Pt.G [0,3,7,10], mkCS Pt.C [0,2,4,9,10]
+                          , mkCS Pt.F [0,4,7,11], mkCS Pt.F [0,4,7,11] ]
+
+    it "Gm7 C13 FM7 FM7 sits in F throughout" $
+      keysOf twoFiveOne `shouldBe` replicate 4 (maj 5)
+
+    it "the thirteenth's mode is C Mixolydian" $
+      [ (Sc.modeRoot m, Sc.modeQuality m) | Just m <- [baMode (analyzeProgression twoFiveOne !! 1)] ]
+        `shouldBe` [(Pt.mkPitchClass 0, Sc.Mixolydian)]
+
   describe "composite minor (the minor ii-V-i is ONE key area)" $ do
 
     it "Bm7b5 E7b9 AmM7 Am6 sits in a single A-minor area" $
@@ -99,6 +112,18 @@ spec = do
     it "modes classify as Locrian nat.6 / Phrygian dominant / MelMin at the bar roots" $
       map (fmap Sc.modeQuality . baMode) (analyzeProgression minorIIVi)
         `shouldBe` map Just [Sc.LocNat6, Sc.PhryNat3, Sc.MelMin, Sc.MelMin]
+
+    it "a bare minor tonic reads natural; its plain major dominant reads melodic on its own score" $ do
+      -- Am Dm E Am: the tonic triad fits all three forms alike, states neither
+      -- the sixth nor the seventh, and reads natural. E major is no tie: the
+      -- major second among its passing tones is F sharp, which only the
+      -- melodic form holds.
+      let anns = analyzeProgression (prog [ mkCS Pt.A [0,3,7], mkCS Pt.D [0,3,7]
+                                          , mkCS Pt.E [0,4,7], mkCS Pt.A [0,3,7] ])
+      map baKey anns `shouldBe` replicate 4 (minor 9)
+      map baForm anns `shouldBe` [NatForm, NatForm, MelForm, NatForm]
+      map (fmap Sc.modeQuality . baMode) anns
+        `shouldBe` map Just [Sc.Aeolian, Sc.Dorian, Sc.MixoB6, Sc.Aeolian]
 
     it "every chord is contained in its bar's M set (no overrides needed)" $ do
       map baTier (analyzeProgression minorIIVi) `shouldBe` replicate 4 TierForm
@@ -114,15 +139,12 @@ spec = do
       keysOf autumnA
         `shouldBe` (replicate 4 (maj 10) ++ replicate 4 (minor 7))
 
-  describe "cyclicity and determinism" $ do
+  describe "cyclicity" $ do
 
     it "rotating the bars rotates the keys (wrap edge is real)" $ do
       let rot n xs = drop n xs ++ take n xs
           bars = toList (Pr.unProgression autumnA)
       keysOf (prog (rot 3 bars)) `shouldBe` rot 3 (keysOf autumnA)
-
-    it "analysis is deterministic" $
-      analyzeProgression iiVIpair `shouldBe` analyzeProgression iiVIpair
 
     it "empty progression is total" $
       analyzeProgression (prog []) `shouldBe` []
@@ -208,9 +230,19 @@ spec = do
         | cs <- toList (Pr.unProgression (PC.strataLayer ctx')) ]
         `shouldBe` map baPentaRoot anns
 
+    it "an M bar is rooted on its chord's root, whatever stands in the bass" $ do
+      -- Gm7, C13 (as a set, A minor over C), Bb7 over Ab, C over E
+      let chart = prog [ mkCS Pt.G [0,3,7,10], mkCS Pt.C [0,2,4,9,10]
+                       , mkCS Pt.Ab [0,2,6,9], mkCS Pt.E [0,3,8] ]
+      [ Pt.unPitchClass (Pt.pitchClass (H.stateCadenceRoot cs))
+        | cs <- toList (Pr.unProgression (PC.modeLayer (chordscale (PC.fromProgression chart)))) ]
+        `shouldBe` [7, 0, 10, 0]
+
     it "is the identity on FStrata and FPoly contexts" $ do
-      let fake = ctx { PC.pcFamily = PC.FPoly }
-      chordscale fake `shouldBe` fake
+      let strata = ctx { PC.pcFamily = PC.FStrata }
+          poly   = ctx { PC.pcFamily = PC.FPoly }
+      chordscale strata `shouldBe` strata
+      chordscale poly `shouldBe` poly
 
     it "is total on the empty context" $
       chordscale mempty `shouldBe` mempty

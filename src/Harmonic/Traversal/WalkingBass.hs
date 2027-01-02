@@ -12,8 +12,9 @@
 --      the final bar, and a root-fifth alternation option inside runs of
 --      consecutive identical chords. Bar 0 anchors at the register centre.
 --   2. Pass 2 — beat 3s. Per bar, choose from a tiered pool minimising
---      smoothness to b1_i plus smoothness to b1_{i+1} plus consonance-to-
---      fund cost (via @beat3ConsTable@) plus a tier surcharge: a target
+--      smoothness to b1_i plus smoothness to b1_{i+1} plus consonance cost
+--      above the harmonic root (via @beat3ConsTable@; in an inversion the
+--      root the chord is named by, not its bass) plus a tier surcharge: a target
 --      tone is free, a non-target anchor, a favourable passing tone and a
 --      bare palette tone cost progressively more, and avoid tones are not
 --      in the pool at all. Unison repeats carry a dedicated penalty so a
@@ -52,7 +53,9 @@
 -- 'walkLineJ' reads each bar through a
 -- 'Harmonic.Rules.Import.Jazz.BassVocab' derived from its chord symbol
 -- ('Harmonic.Framework.Builder.genJ'). Each has a @Dyn@ twin taking a
--- per-bar dynamics vector. Callers normally reach them through
+-- per-bar dynamics vector, and 'walkLineDynWith' and 'walkLineJDynWith'
+-- also take declared per-bar palettes in place of the key-area analysis
+-- the walks otherwise run over their bars. Callers normally reach them through
 -- 'Harmonic.Interface.Tidal.LineHarmony.lineHarmony', which dispatches on
 -- the progression's family.
 
@@ -64,6 +67,8 @@ module Harmonic.Traversal.WalkingBass
   , walkLineDyn
   , walkLinePDyn
   , walkLineJDyn
+  , walkLineDynWith
+  , walkLineJDynWith
   , ChromaSources(..)
 
     -- * Derived entropy (exported for tests \/ diagnostics)
@@ -94,9 +99,9 @@ import System.Random (StdGen, mkStdGen, random)
 import qualified Harmonic.Rules.Types.Pitch as Pt
 import qualified Harmonic.Rules.Types.Harmony as Hm
 import qualified Harmonic.Rules.Types.Progression as Pr
+import Harmonic.Rules.Types.Progression (VoiceFunction)
 import Harmonic.Evaluation.Scoring.Dissonance (rootMotionScore, dissonanceScore)
 import Harmonic.Evaluation.Analysis.KeyArea (barPalettes)
-import Harmonic.Interface.Tidal.Bridge (VoiceFunction)
 import qualified Harmonic.Rules.Import.Jazz as J
 
 -------------------------------------------------------------------------------
@@ -131,7 +136,7 @@ kappaChromaticBonusBeat4 = 10
 kappaB3Consonance :: Int
 kappaB3Consonance = 2
 
--- | Beat-3 anchor cost by interval above the bar's fundamental. The strong
+-- | Beat-3 anchor cost by interval above the bar's harmonic root. The strong
 -- beat wants the chord's most grounding tones: P5 first, then root\/octave,
 -- then the quality-defining 3rds; 7ths and colour tones cost enough that
 -- they surface mainly when register pressure or an imminent chord change
@@ -307,8 +312,21 @@ hashProgEntropy prog e = progHash `xor` entropyHash
 -- Per-bar metadata
 -------------------------------------------------------------------------------
 
+-- | The stored cadence root: the bass of an inverted bar, and the anchor
+-- every zero-form interval is measured from.
 rootPCInt :: Hm.CadenceState -> Int
 rootPCInt = Pt.unPitchClass . Pt.pitchClass . Hm.stateCadenceRoot
+
+-- | The harmonic root of a bar: the root an inverted chord is named by,
+-- not its bass. A first-inversion C major is stored on E, and its root
+-- here is C. The classical and strata walks price their strong tones —
+-- beat-3 consonance, the beat-4 chord-tone bonus, the approach terms —
+-- from this root and from the fifth 'chordFifthPC' builds on it, so root
+-- and fifth share one frame in every inversion. It is the root
+-- 'Harmonic.Interface.Tidal.Groove.fund' reports, read by
+-- 'J.soundingRoot'.
+harmonicRootPC :: Hm.CadenceState -> Int
+harmonicRootPC = J.soundingRoot
 
 chordPCs :: Hm.CadenceState -> Set Int
 chordPCs cs =
@@ -341,12 +359,11 @@ isSymmetricChord s =
 chordFifthPC :: Hm.CadenceState -> Int
 chordFifthPC cs =
   let absPCs = Set.toList (chordPCs cs)
-      -- Read the quality from ROOT POSITION: 'fromCadenceState' runs
-      -- inversion detection, so a first-inversion major triad is asked
-      -- about as a major triad rather than as a #5 chord built on its
-      -- own third.
-      hRoot  = Pt.unPitchClass
-                 (Pt.pitchClass (Hm.chordNoteName (Hm.fromCadenceState cs)))
+      -- Read the quality from ROOT POSITION: a first-inversion major
+      -- triad is asked about as a major triad rather than as a #5 chord
+      -- built on its own third, and a 13th from its own root rather than
+      -- from the triad a reduction would find inside it.
+      hRoot  = harmonicRootPC cs
       ivs    = map (\pc -> (pc - hRoot) `mod` 12) absPCs
   in (hRoot + J.bvFifth (J.bassVocabFor ivs)) `mod` 12
 
@@ -402,7 +419,10 @@ progressionEntropy prog
     n        = V.length bars
 
     -- Root-motion angularity: mean rootMotionScore across cyclic transitions.
-    -- rootMotionScore range is [1, 6]; normalise to [0, 1].
+    -- rootMotionScore range is [1, 6]; normalise to [0, 1]. The motion is
+    -- read between stored roots, the basses of inverted bars: this measure
+    -- is shared by every variant, the jazz walk included, whose frame is
+    -- the notated bass.
     rootPCs  = V.map rootPCInt bars
     motions  = [ rootMotionScore
                    ((rootPCs V.! ((i + 1) `mod` n) - rootPCs V.! i) `mod` 12)
@@ -495,17 +515,21 @@ beat1PCs voiceFn prog =
   in V.fromList [ pcAt i | i <- [0 .. n - 1] ]
 
 -- | Occurrence parity within runs of consecutive identical bars: True for
--- the 2nd, 4th, ... bar of a run of equal 'Harmonic.Rules.Types.Harmony.CadenceState's, False elsewhere.
+-- the 2nd, 4th, ... bar of a run of the same chord, False elsewhere. Two
+-- bars are the same chord when they share a bass and a pitch-class set:
+-- a held chord is reached by a pedal movement its first statement did not
+-- have, so the stored states differ where the chords do not.
 -- Detection is acyclic (bar 0 always starts a run) so the loop wrap never
 -- flips a line's opening beat 1.
 dupOddFlags :: V.Vector Hm.CadenceState -> V.Vector Bool
 dupOddFlags barsV = V.fromList (map odd (go Nothing (V.toList barsV) :: [Integer]))
   where
+    sameChord a b = rootPCInt a == rootPCInt b && chordPCs a == chordPCs b
     go _ [] = []
     go mPrev (c:cs') =
       let k = case mPrev of
-                Just (p, kPrev) | p == c -> kPrev + 1
-                _                        -> 0
+                Just (p, kPrev) | sameChord p c -> kPrev + 1
+                _                               -> 0
       in k : go (Just (c, k)) cs'
 
 -- | Place each bar's beat 1. Bar 0 anchors on the register-centre instance
@@ -602,7 +626,7 @@ data B3Tiers = B3Tiers
 --   (|m - b1_i| + |b1_{i+1} - m| + consonance-to-fund + repeat-penalty).
 -- Linear (not quadratic) smoothness so moderate leaps to the P5 aren't
 -- over-penalised. Consonance cost comes from @beat3ConsTable@ on the
--- interval above the fundamental, so the strong beat anchors on P5 \/ root \/
+-- interval above the harmonic root, so the strong beat anchors on P5 \/ root \/
 -- 3rds and reaches tension tones only under register pressure. The repeat
 -- penalty ('kappaPassiveRepeat') is stronger than Pass 3's connector repeat
 -- cost so a non-repeat chord tone wins when nearby. For symmetric chords
@@ -694,11 +718,27 @@ connectorPool scale target =
                        , m >= lowestMidi, m <= highestMidi ]
   in Set.toList (Set.fromList (scaleMidis ++ chromas))
 
+-- | The classical and jazz walks' palette fit: no cost in the bar's local
+-- scale, 'kappaChromatic' outside it.
+scaleFit :: Set Int -> Int -> Int
+scaleFit scale pc = if pc `Set.member` scale then 0 else kappaChromatic
+
+-- | The octatripentatonic palette fit, a three-tier preference: the bar's
+-- own stratum (bonus), a neighbour-triad tone outside it (neutral), a
+-- partner-contributed mode tone (mild penalty). Chord tones are subsumed
+-- by the stratum (@pcStrictContainment@ guarantees chord ⊆ strata ⊆ mode
+-- for every genP bar), so three tiers suffice.
+tierFit :: Set Int -> Set Int -> Int -> Int
+tierFit strata overlap pc
+  | pc `Set.member` strata  = -kappaStrataPref
+  | pc `Set.member` overlap = 0
+  | otherwise               = kappaModePenalty
+
 -- | Per-beat scoring. Beat 4 picks up extra bonuses (chord-tone near target,
 -- stronger chromatic-leading-tone bonus, root \/ P5 approach) and a copy-next
 -- penalty; both beats pick up a diatonic-approach bonus and a static-cell
 -- recovery bonus. The chromatic-approach bonus applies to any candidate at
--- |m - r| == 1 — in-scale, in-chord, or chromatic. For symmetric chords the
+-- |m - r| == 1 — in-palette, in-chord, or chromatic. For symmetric chords the
 -- static-cell recovery rewards any non-root chord tone (not just the phantom
 -- P5). The approach bonus (iter 6) rewards the current bar's root on beat 4
 -- when it sits 1 or 2 semitones from next b1 (half strength for the P5); if
@@ -707,8 +747,8 @@ connectorPool scale target =
 scoreConnector
   :: ConnectorPos
   -> Int            -- tension licence percentage (scales chromatic bonus)
+  -> (Int -> Int)   -- palette fit of a pitch class ('scaleFit' or 'tierFit')
   -> Set Int        -- key-area scale PCs (Minor Thirds Rule)
-  -> Set Int        -- localScale_i (cyclic)
   -> Set Int        -- chord-tone gate (bass vocabulary: strong + passing)
   -> Set Int        -- strong-tier PCs (full beat-2 preference)
   -> Int -> Int     -- L, R
@@ -718,19 +758,21 @@ scoreConnector
   -> Int            -- p5PC of this bar
   -> Int            -- b3 MIDI of this bar
   -> Int -> Double -> Int -> Int -> Int
-scoreConnector pos tensionPct keySet scale chord anchors l r isStatic isSymmetric
+scoreConnector pos tensionPct fit keySet chord anchors l r isStatic isSymmetric
                rootPC p5PC b3 posIdx e seed m =
   let smooth      = (m - l) * (m - l) + (r - m) * (r - m)
-      inScale     = (m `mod` 12) `Set.member` scale
       inChord     = (m `mod` 12) `Set.member` chord
-      scaleFit    = if inScale then 0 else kappaChromatic
       chromaticB  = if abs (m - r) == 1
                     then -((bonusK pos * tensionPct) `div` 100) else 0
-      diatonicAp  = if abs (m - r) == 2 && inScale
+      -- A pool tone a whole step from the target is a palette tone: the
+      -- only tones a pool admits from outside its palette are the target's
+      -- chromatic neighbours.
+      diatonicAp  = if abs (m - r) == 2
                     then -kappaDiatonicApproach else 0
       -- Wasted-tone rule: weak beats reserve the quality-defining chord
-      -- tones (3rds \/ 7ths) for strong beats; only root and P5 earn the
-      -- beat-4 chord-tone approach bonus.
+      -- tones (3rds \/ 7ths) for strong beats; only the harmonic root and
+      -- the chord's fifth earn the beat-4 chord-tone approach bonus. In an
+      -- inversion that is still the root and fifth, never the bass as such.
       chordToneB  = if pos == Beat4 && inChord && abs (m - r) `elem` [1, 2]
                        && (m `mod` 12) `elem` [rootPC, p5PC]
                     then -kappaChordToneBonus else 0
@@ -793,7 +835,7 @@ scoreConnector pos tensionPct keySet scale chord anchors l r isStatic isSymmetri
                             then kappaStaticBase
                             else base + kappaPhraseMid
                        else base
-  in smooth + scaleFit + chromaticB + diatonicAp + chordToneB + b2ChordB
+  in smooth + fit (m `mod` 12) + chromaticB + diatonicAp + chordToneB + b2ChordB
            + sandwichPen + copyPen + staticRec + approachTotal + mtRule
            + fourthChainB + repC
   where
@@ -803,8 +845,9 @@ scoreConnector pos tensionPct keySet scale chord anchors l r isStatic isSymmetri
 -- | Fill beats 2 and 4 per bar.
 pass3Connectors
   :: Int                  -- tension licence percentage
+  -> V.Vector (Int -> [Int])  -- connector pool per bar, toward a target MIDI
+  -> V.Vector (Int -> Int)    -- palette fit per bar ('scaleFit' or 'tierFit')
   -> V.Vector (Set Int)   -- key-area scale PCs per bar
-  -> V.Vector (Set Int)   -- local scales
   -> V.Vector Bool        -- per-bar symmetric-chord flags (raw chord sets)
   -> V.Vector (Set Int)   -- chord-tone gate PCs (bass vocabulary per bar)
   -> V.Vector (Set Int)   -- strong-tier PCs per bar (full beat-2 tier)
@@ -814,7 +857,7 @@ pass3Connectors
   -> V.Vector Int         -- fund PCs (for P5 recovery)
   -> Int -> Double
   -> (V.Vector Int, V.Vector Int)
-pass3Connectors tensionPct keySetsV localsV symV gatesV anchorsV p5PCsV b1s b3s fundPCs seed e =
+pass3Connectors tensionPct poolsV fitsV keySetsV symV gatesV anchorsV p5PCsV b1s b3s fundPCs seed e =
   let n = V.length b1s
       isStaticAt i = b1s V.! i == b3s V.! i
       isSymAt i    = symV V.! i
@@ -822,12 +865,11 @@ pass3Connectors tensionPct keySetsV localsV symV gatesV anchorsV p5PCsV b1s b3s 
       p5PCAt i     = p5PCsV V.! i
       b3At i       = b3s V.! i
       chooseBeat2 i =
-        let scale = localsV V.! i
-            chord = gatesV V.! i
+        let chord = gatesV V.! i
             l     = b1s V.! i
             r     = b3s V.! i
-            pool  = connectorPool scale r
-            sc    = scoreConnector Beat2 tensionPct (keySetsV V.! i) scale chord (anchorsV V.! i) l r
+            pool  = (poolsV V.! i) r
+            sc    = scoreConnector Beat2 tensionPct (fitsV V.! i) (keySetsV V.! i) chord (anchorsV V.! i) l r
                                    (isStaticAt i) (isSymAt i)
                                    (rootPCAt i) (p5PCAt i) (b3At i)
                                    (2 * i) e seed
@@ -835,12 +877,11 @@ pass3Connectors tensionPct keySetsV localsV symV gatesV anchorsV p5PCsV b1s b3s 
              [] -> l
              _  -> minimumBy (compare `on` sc) pool
       chooseBeat4 i =
-        let scale = localsV V.! i
-            chord = gatesV V.! i
+        let chord = gatesV V.! i
             l     = b3s V.! i
             r     = b1s V.! ((i + 1) `mod` n)
-            pool  = connectorPool scale r
-            sc    = scoreConnector Beat4 tensionPct (keySetsV V.! i) scale chord (anchorsV V.! i) l r
+            pool  = (poolsV V.! i) r
+            sc    = scoreConnector Beat4 tensionPct (fitsV V.! i) (keySetsV V.! i) chord (anchorsV V.! i) l r
                                    (isStaticAt i) (isSymAt i)
                                    (rootPCAt i) (p5PCAt i) (b3At i)
                                    (2 * i + 1) e seed
@@ -863,7 +904,22 @@ walkLine = walkLineDyn Nothing
 -- register arc to the piece's dynamics (see @kappaDynArc@). 'Nothing' is
 -- byte-identical to 'walkLine'.
 walkLineDyn :: Maybe [Double] -> VoiceFunction -> Pr.Progression -> [[Int]]
-walkLineDyn mDyn voiceFn prog
+walkLineDyn = walkLineDynWith Nothing
+
+-- | The key-area palette of each bar, as absolute pitch classes: the
+-- declared ones where one is given per bar, otherwise the analysis of the
+-- bars themselves ('barPalettes').
+palettesFor :: Maybe [Set Int] -> Pr.Progression -> V.Vector (Set Int)
+palettesFor (Just ps) prog
+  | length ps == Pr.progLength prog = V.fromList ps
+palettesFor _ prog = barPalettes prog
+
+-- | 'walkLineDyn' over declared per-bar palettes: the beat-3 palette tier
+-- and the connectors' minor-thirds fill read these sets in place of the
+-- key-area analysis of the bars. 'Nothing', or a list whose length is not
+-- the progression's, walks the analysis as 'walkLineDyn' does.
+walkLineDynWith :: Maybe [Set Int] -> Maybe [Double] -> VoiceFunction -> Pr.Progression -> [[Int]]
+walkLineDynWith mPal mDyn voiceFn prog
   | nBars == 0 = []
   | otherwise  = [ [b1s V.! i, b2s V.! i, b3s V.! i, b4s V.! i]
                  | i <- [0 .. nBars - 1] ]
@@ -885,23 +941,24 @@ walkLineDyn mDyn voiceFn prog
     chordPCsV = V.map chordPCs barsV
     localsV   = V.generate nBars (localScale chordPCsV)
 
-    -- Pass-2 consonance target is the cadence-state fundamental regardless
-    -- of voice function supplied for beat 1.
-    fundPCs   = V.map rootPCInt barsV
+    -- Passes 2 and 3 price against the harmonic root, whatever the voice
+    -- function gives beat 1 and whichever inversion the bar is stored in.
+    fundPCs   = V.map harmonicRootPC barsV
 
     pcs1      = beat1PCs voiceFn prog
     p5PCs     = V.map chordFifthPC barsV
     dupOdd    = dupOddFlags barsV
     (biasV, dropV) = dynVectors nBars mDyn
     b1s       = pass1Beat1s biasV dropV pcs1 p5PCs dupOdd
-    keySetsV  = barPalettes prog
+    keySetsV  = palettesFor mPal prog
 
     symV      = V.map isSymmetricChord chordPCsV
     emptyV    = V.replicate nBars Set.empty
     -- target == strong, no passing, no avoid: the original two tiers.
     tiers     = B3Tiers chordPCsV chordPCsV emptyV emptyV keySetsV p5PCs
     b3s       = pass2Beat3s consPct symV tiers b1s fundPCs
-    (b2s, b4s) = pass3Connectors tensionPct keySetsV localsV symV chordPCsV chordPCsV p5PCs b1s b3s fundPCs seed e
+    (b2s, b4s) = pass3Connectors tensionPct (V.map connectorPool localsV) (V.map scaleFit localsV)
+                   keySetsV symV chordPCsV chordPCsV p5PCs b1s b3s fundPCs seed e
 
 -------------------------------------------------------------------------------
 -- Octatripentatonic-aware variant
@@ -925,173 +982,13 @@ connectorPoolP strata overlap mode chord =
   let allPCs = strata `Set.union` overlap `Set.union` mode `Set.union` chord
   in V.toList (midisIn allPCs)
 
--- | Tier-aware scoring for the genP path. Mirrors 'scoreConnector' but:
---   * the leading-tone bonus applies only to in-pool candidates (the pool
---     admits no chromatic outsiders, so a semitone approach is always a
---     strata \/ overlap \/ mode tone — purity is preserved).
---   * replaces the binary 'kappaChromatic' fit penalty with a three-tier
---     preference: strata (bonus), overlap (neutral), mode (mild penalty).
---   * keeps every other term unchanged (smoothness, diatonic approach,
---     chord-tone bonus on beat 4, copy-next penalty, static recovery,
---     root\/P5 approach, repeat cost).
-scoreConnectorP
-  :: ConnectorPos
-  -> Int            -- tension licence percentage (scales chromatic bonus)
-  -> Set Int        -- strata PCs (5)
-  -> Set Int        -- overlap (localScale) PCs
-  -> Set Int        -- mode PCs (7)
-  -> Set Int        -- chord PCs (3)
-  -> Int -> Int     -- L, R
-  -> Bool           -- isStatic
-  -> Bool           -- isSymmetric
-  -> Int            -- rootPC
-  -> Int            -- p5PC
-  -> Int            -- b3 MIDI
-  -> Int -> Double -> Int -> Int -> Int
-scoreConnectorP pos tensionPct strata overlap mode chord l r isStatic isSymmetric
-                rootPC p5PC b3 posIdx e seed m =
-  let smooth      = (m - l) * (m - l) + (r - m) * (r - m)
-      pcMod       = m `mod` 12
-      inStrata    = pcMod `Set.member` strata
-      inOverlap   = pcMod `Set.member` overlap
-      inMode      = pcMod `Set.member` mode
-      inChord     = pcMod `Set.member` chord
-      inAny       = inStrata || inOverlap || inMode || inChord
-      -- Chord tones are subsumed by strata (pcStrictContainment guarantees
-      -- chord ⊆ strata ⊆ mode for every genP bar), so three tiers suffice:
-      -- own-stratum tone, neighbour-triad tone outside the stratum, and
-      -- partner-contributed mode tone.
-      tierFit
-        | inStrata  = -kappaStrataPref     -- bonus for the bar's own stratum
-        | inOverlap = 0                    -- neighbour-triad tone, neutral
-        | otherwise = kappaModePenalty     -- mode-only (partner stratum) tone
-      chromaticB  = if abs (m - r) == 1
-                    then -((bonusK pos * tensionPct) `div` 100) else 0
-      diatonicAp  = if abs (m - r) == 2 && inAny
-                    then -kappaDiatonicApproach else 0
-      -- Wasted-tone rule: weak beats reserve the quality-defining chord
-      -- tones (3rds \/ 7ths) for strong beats; only root and P5 earn the
-      -- beat-4 chord-tone approach bonus.
-      chordToneB  = if pos == Beat4 && inChord && abs (m - r) `elem` [1, 2]
-                       && (m `mod` 12) `elem` [rootPC, p5PC]
-                    then -kappaChordToneBonus else 0
-      b2ChordB    = if pos == Beat2 && inChord && m /= l
-                    then -kappaB2ChordTone else 0
-      sandwichPen = if not inChord && abs (m - l) > 2 && abs (m - r) > 2
-                    then kappaSandwich else 0
-      copyPen     = if pos == Beat4 && m == r
-                    then kappaCopyNext else 0
-      staticRec   = if isStatic && m /= l &&
-                       ((m `mod` 12) == p5PC || (isSymmetric && inChord))
-                    then -kappaStaticRecovery else 0
-      approachB targetPC weight =
-        if pos == Beat4 &&
-           ( ((m `mod` 12) == targetPC &&
-              abs (m - r) `elem` [1, 2] &&
-              (b3 `mod` 12) /= targetPC)
-           ||
-             (abs (m - r) == 1 &&
-              (b3 `mod` 12) == targetPC &&
-              abs (l - r) == 2 &&
-              (m - l) * (r - m) > 0) )
-        then -weight else 0
-      -- Root approach, P5 approach, and the dominant fall are alternative
-      -- readings of one gesture: a candidate qualifying under several takes
-      -- the strongest bonus only.
-      dominantFallB = if pos == Beat4 && (m `mod` 12) == rootPC
-                         && ((r - m) `mod` 12) == 5
-                      then -kappaDominantFall else 0
-      approachTotal = minimum
-        [ approachB rootPC kappaRootApproach
-        , approachB p5PC (kappaRootApproach `div` 2)
-        , dominantFallB ]
-      -- Minor Thirds Rule, strata vocabulary: the bar's own stratum plays
-      -- the diatonic role; anything else in the pool is the tension fill.
-      gapLR    = abs (l - r)
-      betweenLR = (m - l) * (r - m) > 0
-      mtRule
-        | gapLR == 3 && betweenLR =
-            if inStrata
-              then -kappaMinorThird
-              else -((kappaMinorThird * round (100 * e)) `div` 100)
-        | gapLR == 4 && betweenLR && abs (m - l) == 2 = -kappaMinorThird
-        | otherwise = 0
-      fourthChainB = if inChord && m /= r && abs (m - l) `elem` [5, 7]
-                        && (abs (m - r) <= 2 || abs (m - r) `elem` [5, 7])
-                     then -kappaFourthChain else 0
-      repC        = let base      = repeatCostAt posIdx e seed m l
-                        phrasePos = (posIdx `div` 2) `mod` 4
-                    in if pos == Beat4 && m == l
-                       then if phrasePos == 3
-                            then kappaStaticBase
-                            else base + kappaPhraseMid
-                       else base
-  in smooth + tierFit + chromaticB + diatonicAp + chordToneB + b2ChordB
-           + sandwichPen + copyPen + staticRec + approachTotal + mtRule
-           + fourthChainB + repC
-  where
-    bonusK Beat2 = kappaChromaticBonus
-    bonusK Beat4 = kappaChromaticBonusBeat4
-
--- | Octatripentatonic Pass 3. Same shape as 'pass3Connectors' but with
--- per-bar 'ChromaSources' driving the candidate pool and tier scoring.
-pass3ConnectorsP
-  :: Int                        -- tension licence percentage
-  -> V.Vector (Set Int)         -- local scales (overlap)
-  -> V.Vector (Set Int)         -- chord PCs
-  -> V.Vector (ChromaSources)   -- per-bar (strata, mode)
-  -> V.Vector Int               -- b1s
-  -> V.Vector Int               -- b3s
-  -> V.Vector Int               -- fund PCs (for P5 recovery)
-  -> Int -> Double
-  -> (V.Vector Int, V.Vector Int)
-pass3ConnectorsP tensionPct localsV chordsV chromasV b1s b3s fundPCs seed e =
-  let n = V.length b1s
-      isStaticAt i = b1s V.! i == b3s V.! i
-      isSymAt i    = isSymmetricChord (chordsV V.! i)
-      rootPCAt i   = fundPCs V.! i
-      p5PCAt i     = (fundPCs V.! i + 7) `mod` 12
-      b3At i       = b3s V.! i
-      strataAt i   = csStrata (chromasV V.! i)
-      modeAt i     = csMode   (chromasV V.! i)
-      chooseBeat2 i =
-        let overlap = localsV V.! i
-            chord   = chordsV V.! i
-            strata  = strataAt i
-            mode    = modeAt i
-            l       = b1s V.! i
-            r       = b3s V.! i
-            pool    = connectorPoolP strata overlap mode chord
-            sc      = scoreConnectorP Beat2 tensionPct strata overlap mode chord l r
-                                      (isStaticAt i) (isSymAt i)
-                                      (rootPCAt i) (p5PCAt i) (b3At i)
-                                      (2 * i) e seed
-        in case pool of
-             [] -> l
-             _  -> minimumBy (compare `on` sc) pool
-      chooseBeat4 i =
-        let overlap = localsV V.! i
-            chord   = chordsV V.! i
-            strata  = strataAt i
-            mode    = modeAt i
-            l       = b3s V.! i
-            r       = b1s V.! ((i + 1) `mod` n)
-            pool    = connectorPoolP strata overlap mode chord
-            sc      = scoreConnectorP Beat4 tensionPct strata overlap mode chord l r
-                                      (isStaticAt i) (isSymAt i)
-                                      (rootPCAt i) (p5PCAt i) (b3At i)
-                                      (2 * i + 1) e seed
-        in case pool of
-             [] -> l
-             _  -> minimumBy (compare `on` sc) pool
-  in (V.generate n chooseBeat2, V.generate n chooseBeat4)
-
--- | Octatripentatonic-aware walking-bass line. Pass 1 (beat 1s from voiceFn)
--- and Pass 2 (beat 3s) are unchanged from 'walkLine'; Pass 3 (beats 2 & 4)
--- swaps the chromatic-±1 candidate path for tier-scored strata \/ overlap \/
--- mode candidates supplied per bar via 'ChromaSources'. Caller is responsible
--- for matching @length chromas@ to @progLength prog@ (mismatch falls back to
--- the legacy 'walkLine' path for safety).
+-- | Octatripentatonic-aware walking-bass line: the three passes of
+-- 'walkLine', read through the 'ChromaSources' supplied per bar. Pass 1 alternates
+-- beat 1 onto the fifth only where the chroma holds it, Pass 2 takes beat
+-- 3's palette tier from the bar's stratum, and Pass 3 (beats 2 & 4) swaps
+-- the chromatic-±1 candidate path for tier-scored strata \/ overlap \/
+-- mode candidates. Caller is responsible for matching @length chromas@ to
+-- @progLength prog@ (mismatch falls back to the 'walkLine' path).
 walkLineP :: VoiceFunction -> Pr.Progression -> [ChromaSources] -> [[Int]]
 walkLineP = walkLinePDyn Nothing
 
@@ -1120,7 +1017,8 @@ walkLinePDyn mDyn voiceFn prog chromas
     localsV   = V.generate nBars (localScale chordPCsV)
     chromasV  = V.fromList chromas
 
-    fundPCs   = V.map rootPCInt barsV
+    -- The harmonic root, as in 'walkLineDyn'.
+    fundPCs   = V.map harmonicRootPC barsV
 
     pcs1      = beat1PCs voiceFn prog
     -- The octatripentatonic contract admits no tone outside the bar's
@@ -1144,7 +1042,15 @@ walkLinePDyn mDyn voiceFn prog chromas
     emptyV    = V.replicate nBars Set.empty
     tiers     = B3Tiers chordPCsV chordPCsV emptyV emptyV strataV p5PCs
     b3s       = pass2Beat3s consPct symV tiers b1s fundPCs
-    (b2s, b4s) = pass3ConnectorsP tensionPct localsV chordPCsV chromasV b1s b3s fundPCs seed e
+    -- Pass 3 reads the stratum where the other walks read the key-area
+    -- scale: it is the tier fit's bonus tone and the Minor Thirds Rule's
+    -- diatonic role, and every chord tone takes beat 2's full preference.
+    poolsP    = V.generate nBars $ \i ->
+      let ChromaSources st md = chromasV V.! i
+      in const (connectorPoolP st (localsV V.! i) md (chordPCsV V.! i))
+    fitsP     = V.zipWith tierFit strataV localsV
+    (b2s, b4s) = pass3Connectors tensionPct poolsP fitsP
+                   strataV symV chordPCsV chordPCsV p5PCs b1s b3s fundPCs seed e
 
 -------------------------------------------------------------------------------
 -- Jazz-vocabulary variant
@@ -1153,6 +1059,10 @@ walkLinePDyn mDyn voiceFn prog chromas
 -- | Jazz-aware walking-bass line: 'walkLineJDyn' with no dynamics vector.
 walkLineJ :: VoiceFunction -> Pr.Progression -> [J.BassVocab] -> [[Int]]
 walkLineJ = walkLineJDyn Nothing
+
+-- | 'walkLineJDynWith' walking the key-area analysis of the bars.
+walkLineJDyn :: Maybe [Double] -> VoiceFunction -> Pr.Progression -> [J.BassVocab] -> [[Int]]
+walkLineJDyn = walkLineJDynWith Nothing
 
 -- | Walking-bass line over a jazz-corpus progression, guided by per-bar
 -- 'J.BassVocab' (typically @bassVocabFor . cadenceIntervals@ per bar, as
@@ -1166,11 +1076,12 @@ walkLineJ = walkLineJDyn Nothing
 -- while the raw notated set still shapes the connector pools, so colour
 -- tones remain reachable as weak-beat tension. Caller matches
 -- @length vocabs@ to the progression (mismatch falls back to
--- 'walkLineDyn').
-walkLineJDyn :: Maybe [Double] -> VoiceFunction -> Pr.Progression -> [J.BassVocab] -> [[Int]]
-walkLineJDyn mDyn voiceFn prog vocabs
+-- 'walkLineDynWith'). Declared per-bar palettes replace the key-area
+-- analysis exactly as in 'walkLineDynWith'.
+walkLineJDynWith :: Maybe [Set Int] -> Maybe [Double] -> VoiceFunction -> Pr.Progression -> [J.BassVocab] -> [[Int]]
+walkLineJDynWith mPal mDyn voiceFn prog vocabs
   | nBars == 0              = []
-  | length vocabs /= nBars  = walkLineDyn mDyn voiceFn prog
+  | length vocabs /= nBars  = walkLineDynWith mPal mDyn voiceFn prog
   | otherwise =
       [ [b1s V.! i, b2s V.! i, b3s V.! i, b4s V.! i]
       | i <- [0 .. nBars - 1] ]
@@ -1187,6 +1098,8 @@ walkLineJDyn mDyn voiceFn prog vocabs
 
     chordPCsV = V.map chordPCs barsV
     localsV   = V.generate nBars (localScale chordPCsV)
+    -- The jazz frame is the chart's anchor, the notated bass: each bar's
+    -- vocabulary is measured from it ('J.anchoredBassVocab').
     fundPCs   = V.map rootPCInt barsV
 
     absSet i xs = Set.fromList [ ((fundPCs V.! i) + x) `mod` 12 | x <- xs ]
@@ -1213,15 +1126,16 @@ walkLineJDyn mDyn voiceFn prog vocabs
     -- notated colour stays reachable even on a gap bar whose set cannot
     -- contain the whole chord (avoid tones are subtracted inside
     -- pass2Beat3s). The NARROW one — the bar's key-area scale itself
-    -- (its key form, or the override mode where the chord escapes every
-    -- form) — is what Pass 3's minor-thirds rule sees: on that bar those
+    -- (its key form, the override mode where the chord escapes every
+    -- form, or the declared palette) — is what Pass 3's minor-thirds rule sees: on that bar those
     -- tones ARE the scale, so the fill bonus is theirs, while fully
     -- chromatic midpoints still pay the entropy-scaled price. Spot-tested
     -- against a pure-form narrow variant (archive/analysis/mt_narrow.md):
     -- zero walked beats distinguish the two on override-heavy material,
     -- so the single palette source is kept.
-    keyNarrowV = barPalettes prog
+    keyNarrowV = palettesFor mPal prog
     keyWideV   = V.zipWith Set.union keyNarrowV chordPCsV
     tiers     = B3Tiers targetV strongV passV avoidV keyWideV p5PCs
     b3s       = pass2Beat3s consPct symV tiers b1s fundPCs
-    (b2s, b4s) = pass3Connectors tensionPct keyNarrowV localsV symV gatesV strongV p5PCs b1s b3s fundPCs seed e
+    (b2s, b4s) = pass3Connectors tensionPct (V.map connectorPool localsV) (V.map scaleFit localsV)
+                   keyNarrowV symV gatesV strongV p5PCs b1s b3s fundPCs seed e

@@ -79,20 +79,20 @@ module Harmonic.Interface.Tidal.Devices.P6
   ) where
 
 import Sound.Tidal.Context
-import Harmonic.Interface.Tidal.Instruments (ch)
+import Harmonic.Interface.Tidal.Instruments (ch, ccLevel)
 import Harmonic.Interface.Tidal.Utils (pump)
 
 -- A MIDI control-change line: a 0-1 value on the wire's 0-127 range. Tidal's
 -- own @cc@ is a SuperDirt string parameter, a different thing entirely, so
 -- this stays local rather than becoming an ambiguous export.
 ctl :: Pattern Double -> Pattern Double -> ControlPattern
-ctl num v = control (v * 127) # midicmd "control" # ctlNum num
+ctl num v = control (ccLevel <$> v) # midicmd "control" # ctlNum num
 
 -- Pad triggering answers on S.CH; every control change defaults to G.CH and is
 -- retargeted to the auto layer by a postfix channel.
 p6trigChan, p6granChan :: Pattern ValueMap
-p6trigChan = ch 15
-p6granChan = ch 14
+p6trigChan = ch (15 :: Int)
+p6granChan = ch (14 :: Int)
 
 -------------------------------------------------------------------------------
 -- Source
@@ -100,7 +100,7 @@ p6granChan = ch 14
 
 -- | Select a preset, 0-63, on the program channel.
 p6prog :: Pattern Double -> ControlPattern
-p6prog p = midicmd "program" #progNum p # ch 16
+p6prog p = midicmd "program" #progNum p # ch (16 :: Int)
 
 -- | The granular source by pad number, 1-48 — the same numbering as 'p6pad'.
 -- Patterning this is what makes the granular layer sequenceable rather than

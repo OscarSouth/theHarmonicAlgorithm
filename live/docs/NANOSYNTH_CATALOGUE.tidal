@@ -130,6 +130,9 @@ once $ nanoTable 11 nanoExpr
 once $ note "[-12 26]*2" # ch 1 # legato 0.8
 -- 2021 probe on SingleFlut: 0..33 (piccolo 14..48)
 
+-- PICCOLO (Ch 1, the flautist doubling): D5 to C8 (MIDI 74-108)
+once $ note "[14 48]*2" # ch 1 # legato 0.8
+
 -- OBOE (Ch 2) — Bb3 to A6 (MIDI 58-93)
 once $ note "[-2 33]*2" # ch 2 # legato 0.8
 -- 2021 probe on Ebony Oboe: -2..31 (cor anglais -8..24)

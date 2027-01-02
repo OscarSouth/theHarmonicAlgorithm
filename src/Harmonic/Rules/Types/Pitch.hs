@@ -43,15 +43,10 @@ module Harmonic.Rules.Types.Pitch
   , transpose
   , interval
   , invert
-  
-    -- * Utilities
-  , allPitchClasses
-  , pcSet
-  , zeroForm
   ) where
 
+import Data.Char (isSpace)
 import GHC.Generics (Generic)
-import Data.List (nub, sort)
 import GHC.Base (quotInt, remInt)
 import GHC.Real ((%))
 
@@ -68,13 +63,13 @@ newtype PitchClass = P { unPitchClass :: Int }
 instance Show PitchClass where
   show (P n) = "P " ++ show n
 
--- |Read instance handles legacy DB format "P 0" (with space after P)
+-- |Read instance handles legacy DB format "P 0" (with space after P) and
+-- "P0". Leading whitespace is skipped, so @[P 0, P 4]@ reads as a list;
+-- text that is not a pitch class gives no parse rather than an error.
 instance Read PitchClass where
-  readsPrec _ ('P':' ':rest) = [(mkPitchClass (read num), remaining)]
-    where (num, remaining) = span (`elem` ("0123456789-" :: String)) rest
-  readsPrec _ ('P':rest) = [(mkPitchClass (read num), remaining)]
-    where (num, remaining) = span (`elem` ("0123456789-" :: String)) rest
-  readsPrec _ _ = []
+  readsPrec _ s = case dropWhile isSpace s of
+    'P' : rest -> [ (mkPitchClass n, remaining) | (n, remaining) <- reads rest ]
+    _          -> []
 
 -- |Smart constructor ensuring values stay in [0..11]
 mkPitchClass :: Int -> PitchClass
@@ -250,24 +245,3 @@ interval (P from) (P to) = P ((to - from) `mod` 12)
 invert :: PitchClass -> PitchClass
 invert (P n) = P ((12 - n) `mod` 12)
 {-# INLINE invert #-}
-
--------------------------------------------------------------------------------
--- Utilities
--------------------------------------------------------------------------------
-
--- |All 12 pitch classes
-allPitchClasses :: [PitchClass]
-allPitchClasses = P <$> [0..11]
-
--- |Convert a list of integers to a set of unique pitch classes
-pcSet :: [Int] -> [PitchClass]
-pcSet = sort . nub . map mkPitchClass
-
--- |Normalize a pitch set to start from zero (transposition-invariant form)
--- Ported from legacy MusicData.hs
-zeroForm :: [Int] -> [PitchClass]
-zeroForm [] = []
-zeroForm xs =
-  let mapped = map (`mod` 12) xs
-      minVal = minimum mapped
-  in map (\x -> mkPitchClass (x - minVal)) (sort mapped)

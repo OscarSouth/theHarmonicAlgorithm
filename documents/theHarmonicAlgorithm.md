@@ -200,7 +200,7 @@ The Markov module processes the YCACL dataset into a transition matrix: a mappin
 Map CadenceKey [(CadenceKey, Double)]
 ```
 
-When no transitions exist from a current state (an empty row), the system treats this as a self-transition---movement into an identical state. This avoids probability rows that don't sum to 1. In CSF terms this is a *local dead end in the traversal* --- the walk has nowhere to go from here --- not one of Wiggins' uninspiration modes, which are global properties of the system. (V3 handles the same situation as an explicit "absorbing state" in `Framework/Builder/Core.hs`, and its 660-candidate constructive fallback means the pool is in practice never empty.) The solution is acceptable because such states are extremely rare and the user can always manually specify a movement.
+When no transitions exist from a current state (an empty row), the system treats this as a self-transition---movement into an identical state. This avoids probability rows that don't sum to 1. In CSF terms this is a *local dead end in the traversal* --- the walk has nowhere to go from here --- not one of Wiggins' uninspiration modes, which are global properties of the system. (V3 handles the same situation as an explicit "absorbing state" in `Framework/Builder/Core.hs`, and its 660-candidate constructive fallback means the pool is empty only when the rules leave no candidate at all, as offline with a `rise`/`fall` target outside the overtone set.) The solution is acceptable because such states are extremely rare and the user can always manually specify a movement.
 
 *A note on currency: this section describes the 2018 architecture as published. V3 does not hold a transition matrix in memory --- transition weights are read per-step from Neo4j `[:NEXT]` edges (`Evaluation/Database/Query.hs`), and `Evaluation/Analysis/Markov.hs` survives only on the offline ingestion path.*
 
@@ -223,8 +223,8 @@ The V3 system reorganises the \<R, T, E\> framework into four architectural laye
 | Layer | Name | Role | Modules |
 |-------|------|------|---------|
 | A | Memory | R (Rules/Constraints) | Import (CSV, Transform, Graph), Filter, Overtone |
-| B | Brain | Types and algebra | Pitch, Harmony, Progression, Dissonance, VoiceLeading |
-| C | Hands | E-T (Evaluation, Traversal) | Query, Markov, Probabilistic, Builder |
+| B | Brain | Types and algebra | Pitch, Harmony, Progression, ProgressionContext, Scale |
+| C | Hands | E-T (Evaluation, Traversal) | Dissonance, VoiceLeading, Query, Markov, KeyArea, Probabilistic, WalkingBass, Builder |
 | D | Voice | Interface | Bridge, Arranger, Groove, Instruments, Form |
 
 Layer boundaries enforce a dependency hierarchy: B imports nothing from C or D; C may import from B but not D; D may import from B and C.
@@ -243,8 +243,8 @@ The graph structure enables native traversal algorithms and eliminates the need 
 
 The V3 system integrates with **TidalCycles**, a domain-specific language for live coding music in Haskell. The `Interface.Tidal` modules provide:
 
-- **Bridge**: Pattern-level lookup functions (`lookupChord`, `arrange`, `warp`) that map TidalCycles patterns to progression states
-- **Arranger**: Progression combinators (`rotate`, `excerpt`, `fuse`, `transpose`) and voicing paradigms (`flow`, `root`, `grid`, `lite`, `literal`)
+- **Bridge**: Pattern-level lookup functions (`lookupChordAt`, `arrange`, `warp`) that map TidalCycles patterns to progression states
+- **Arranger**: Progression combinators (`rotate`, `excerpt`, `fuse`, `transposeP`) and voicing paradigms (`flow`, `root`, `grid`, `lite`, `literal`)
 - **Form/Kinetics**: A system for structuring progressions over time (`at`, `formK`, `ki`, `slate`)
 - **Groove**: Sub-bass and percussion integration (`subKick`, `fund`)
 
@@ -252,7 +252,7 @@ The `arrange` function is the primary interface between harmonic state and Tidal
 
 ### 5.4 Voice Leading Optimisation (Cyclic Dynamic Programming)
 
-The `VoiceLeading` module implements **cyclic dynamic programming** for optimal voice leading across progressions. Given that a progression cycles, the algorithm finds the voicing sequence that minimises total voice movement while satisfying the constraint that the last chord must voice-lead smoothly back to the first.
+The `VoiceLeading` module implements **cyclic dynamic programming** for optimal voice leading across progressions. Given that a progression cycles, the algorithm finds the voicing sequence that minimises total voice-leading cost (movement, plus penalties for parallels and leaps and bonuses for contrary and stepwise motion) while satisfying the constraint that the last chord must voice-lead smoothly back to the first.
 
 Key functions:
 
@@ -265,20 +265,22 @@ Key functions:
 
 Vertical dissonance is scored using a model derived from **Hindemith's *The Craft of Musical Composition*** (1937). Interval classes are ranked by consonance:
 
-| Rank | Interval | Quality |
-|------|----------|---------|
-| 1 | Unison/Octave | Most consonant |
-| 2 | Perfect fifth | |
-| 3 | Perfect fourth | |
-| 4 | Major third/sixth | |
-| 5 | Minor third/sixth | |
-| 6 | Tritone | Most dissonant |
+| Rank | Interval class | Intervals | Weight |
+|------|----------------|-----------|--------|
+| 1 | 5 | Perfect fourth / perfect fifth | 1 (most consonant) |
+| 2 | 4 | Major third / minor sixth | 2 |
+| 3 | 3 | Minor third / major sixth | 4 |
+| 4 | 2 | Major second / minor seventh | 8 |
+| 5 | 1 | Minor second / major seventh | 16 |
+| 6 | 6 | Tritone | 24 (most dissonant) |
 
-This ranking drives the **consonance drift** feature: when `dissonant` or `consonant` is applied to a `HarmonicContext`, the generation engine filters candidates so that only chords with equal or greater (or lesser) dissonance than the current chord are eligible at each step.
+A chord is a set of pitch classes, so an interval and its inversion are one class and the octave has none. A chord's score is the sum of these weights over every pair of its tones, less 1 when a perfect fifth stands over its lowest tone: a major or minor triad scores 6 in root position and 7 in either inversion. A set whose intervals are all of one class, a bare dyad or the augmented triad, scores 27.
+
+This ranking drives the **consonance drift** feature: when `dissonant` or `consonant` is applied to a `HarmonicContext`, the generation engine filters candidates so that only chords with equal or greater (or lesser) dissonance than the current chord are eligible at each step (advisory: the filter relaxes at any step it would empty).
 
 ### 5.6 Form and Kinetics Framework
 
-The Form/Kinetics system (`FormNode`, `Kinetics`, `at`, `formK`) enables multi-section musical forms where different progressions occupy different time regions. The `at` function places a progression at a specific position with velocity and repetition parameters; `formK` compiles a list of form nodes into continuous kinetics signals that drive pattern selection over time.
+The Form/Kinetics system (`FormNode`, `Kinetics`, `at`, `formK`) enables multi-section musical forms where different progressions occupy different time regions. The `at` function places a node at a time in seconds (`rh` in bars) carrying a kinetics level, a dynamic level and the progression in force; `formK` compiles a list of form nodes into continuous kinetics signals that drive pattern selection over time.
 
 ### 5.7 Entropy as Creativity Parameter (Gamma Distribution)
 
@@ -310,10 +312,10 @@ Edge weights from each composer are multiplied by their blend coefficient before
 The V3 system includes an **overtone annotation** feature that brings the thesis's rightmost chart columns into the live coding environment. When overtones are declared in `hcOvertones` (e.g., `"E A D G"`), the `gen'` diagnostic output annotates each pitch with its possible overtone sources:
 
 ```
-  3  | G maj  [G, B, D]  {G: E2/A3, B: E2/G4, D: A3/G2}
+  1: G ( pedal -> maj ) [starting state]  overtones=| G: G1 | B: E2/G3 | D: D1/G2 |
 ```
 
-The reverse mapping algorithm: for each chord pitch `p` and each string fundamental `f`, if `(p - f) mod 12` matches one of the overtone offsets `[0, 7, 4, 10, 2]`, then `p` can be produced from that string at the corresponding overtone number. The "/" separator preserves the thesis notation for alternative sources.
+The reverse mapping algorithm: for each chord pitch `p` and each string fundamental `f`, if `(p - f) mod 12` matches one of the overtone offsets `[0, 7, 4]` (OT1--OT3, the playable tapped-harmonic domain), then `p` can be produced from that string at the corresponding overtone number. The "/" separator preserves the thesis notation for alternative sources.
 
 ### 6.2 The 64 Audio Examples in TidalCycles
 
@@ -373,7 +375,7 @@ Alex McLean's TidalCycles (originating from *Improvising with Synthesised Vocabl
 
 ### 7.6 Paul Hindemith: The Craft of Musical Composition
 
-Hindemith's consonance ranking of interval classes provides the theoretical foundation for the dissonance scoring system. His hierarchy (unison > fifth > fourth > major third > minor third > tritone) is encoded directly in the `Dissonance` module and drives both the absolute dissonance score of chords and the consonance/dissonance drift feature of the generation engine.
+Hindemith's consonance ranking of interval classes provides the theoretical foundation for the dissonance scoring system. His hierarchy, folded to interval classes (fourth and fifth > major third and minor sixth > minor third and major sixth > major second and minor seventh > minor second and major seventh > tritone), is encoded directly in the `Dissonance` module and drives both the absolute dissonance score of chords and the consonance/dissonance drift feature of the generation engine.
 
 ---
 
@@ -390,11 +392,11 @@ The arc of this research traces a clear progression:
 
 At each stage, the core question remains the same: given the constraints of a physical instrument and the laws of tonal harmony, how can a performer navigate the vast space of harmonic possibility in a way that is both musically satisfying and practically fluent?
 
-The Creative Systems Framework provides the vocabulary for this question. The original manual charts define a valid R but suffer from inadequate T. The 2018 Markov model transforms T while preserving R. The V3 system enriches all three components: R gains key/overtone/root filters with consonance drift; T gains entropy-controlled gamma sampling over the graph walk; E gains composer blending, Hindemith dissonance scoring and (at the whole-progression level) cyclic voice leading optimisation.
+The Creative Systems Framework provides the vocabulary for this question. The original manual charts define a valid R but suffer from inadequate T. The 2018 Markov model transforms T while preserving R. The V3 system enriches all three components: R gains key/overtone/root filters with consonance drift; T gains entropy-controlled gamma sampling over the graph walk; E gains composer blending, Hindemith dissonance scoring and (at the whole-progression level) a cyclic voice-leading cost; the cyclic voice-leading optimisation itself runs at arrangement.
 
 ### 8.2 Future Directions
 
-The system's architecture---separating Rules, Evaluation, and Traversal into distinct layers with clean boundaries---supports continued evolution. The graph database already holds a multi-composer corpus (the 2018 system's Bach chorales were the seed) and can incorporate further corpora. The overtone annotation system connects the computational output back to the physical instrument. The TidalCycles integration enables performance contexts that the original thesis could not have anticipated.
+The system's architecture---separating Rules, Evaluation, and Traversal into distinct layers with clean boundaries---supports continued evolution. The graph database already holds two corpora, YCACL as `:Cadence` and the Jazz-Chord-Progressions-Corpus as `:Change` (the 2018 system's Bach chorales were the seed), and can incorporate further corpora. The overtone annotation system connects the computational output back to the physical instrument. The TidalCycles integration enables performance contexts that the original thesis could not have anticipated.
 
 The fundamental insight persists from the thesis's foreword: "Music requires a human component... analysis comes from music. The purpose of analysis is not to search for any new or innovative musical discovery but to reveal possibilities which can be used in practice, throughout the human creative process of exploration and discovery."
 
@@ -453,7 +455,7 @@ The harmonic series of a vibrating string produces frequencies at integer multip
 | 6 | 6:1 | 2 Oct + P5 | 31 | +2 cents |
 | 7 | 7:1 | 2 Oct + m7 | 34 | -31 cents |
 
-The V3 system uses only the first five *unique pitch classes* (octave-reduced and deduplicated): fundamental (0), P5 (7), M3 (4), m7 (10), M2 (2). Overtone 5 (the 9th partial, producing M2) was discovered during practice as usable above the 24th fret.
+The V3 overtone filter and annotation use the first three *unique pitch classes* (octave-reduced and deduplicated): fundamental (0), P5 (7), M3 (4); the series continues m7 (10), M2 (2). Overtone 5 (the 9th partial, producing M2) was discovered during practice as usable above the 24th fret.
 
 ## Appendix B: Tuning Charts
 
@@ -483,7 +485,7 @@ Wiggins identifies three failure modes, each with its own remedy:
 - **Conceptual Uninspiration**: nothing inside the space R admits is valued --- rules and taste have come apart. No amount of better traversal helps; the remedy is to transform R.
 - **Hopeless Uninspiration**: nothing anywhere in U is valued. Unfixable from inside the system --- no change to R or T can help, because every possible output already fails E.
 
-V3 is the systematic resolution of the *generative* case, and claims no more than that: entropy and composer blending are T- and E-refinements within a space whose rules the performer still curates by hand. Wiggins also names **aberration** --- output that violates R --- and its productive form, where rule-breaking output is valued anyway and becomes the mechanism by which R legitimately changes. V3's R is enforced as a pre-scoring filter, so the generator cannot aberrate; the human input path (`lead`) is where that happens. `ARCHITECTURE.md` §2 covers this in full.
+V3 is the systematic resolution of the *generative* case, and claims no more than that: entropy and composer blending are T- and E-refinements within a space whose rules the performer still curates by hand. Wiggins also names **aberration** --- output that violates R --- and its productive form, where rule-breaking output is valued anyway and becomes the mechanism by which R legitimately changes. V3's R is enforced as a pre-scoring filter, so the classical generator cannot aberrate (`genJ`, which has no fallback to fill a pool its rules have emptied, gives them up for that step, and its `genJ'` trace says so); the human input path (`lead`) is where that happens. `ARCHITECTURE.md` §2 covers this in full.
 
 ## Appendix D: Pitch Class Algebra (Z12)
 

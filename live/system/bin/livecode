@@ -1,7 +1,8 @@
 #!/bin/sh
 # Start the live rig in dependency order:
 #   1. clear any stale sc_ready stamp
-#   2. launch Pulsar with live/ as the project folder (it starts SuperCollider)
+#   2. launch Pulsar with live/ as the project folder (it starts SuperCollider),
+#      or adopt one already open on it, whose stamp is kept
 #   3. wait for SuperCollider to stamp sc_ready
 #   4. inject qlink-bridge.scd through the OSC backdoor on 57121
 #   5. paint the bridge status line in place, until Pulsar closes or Ctrl-C
@@ -9,7 +10,7 @@
 # --attach re-injects the bridge into a SuperCollider that is already running,
 # without starting Pulsar.
 #
-# `livecode jv` / `livecode nano` set the sound module (live/local/rig.hs) before
+# `livecode jv`, `livecode nano` and `livecode symphonic` set the sound module (live/local/rig.hs) before
 # anything boots; plain `livecode` keeps the last one set.
 #
 # POSIX sh, and must stay so: zsh is not installed by default on Ubuntu, and
@@ -49,6 +50,8 @@ else
   sc_dir="${XDG_DATA_HOME:-$HOME/.local/share}/SuperCollider"    # Linux
 fi
 ready_file="$sc_dir/sc_ready"
+# The tidal-monitor's port, as scripts/tidal-monitor/listener.py binds it.
+MONITOR_PORT=5151
 status_file="$sc_dir/sc_status.line"
 
 # Pulsar: explicit override, then the macOS bundle, then PATH. The bundle
@@ -124,8 +127,8 @@ place_monitor() {
 
 start_monitor() {
   [ -f "$MONITOR" ] || { echo "tidal-monitor: not found at $MONITOR - skipping"; return; }
-  if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ':5000 '; then
-    echo "tidal-monitor: already on :5000 - leaving it alone"; return
+  if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ":$MONITOR_PORT "; then
+    echo "tidal-monitor: already on :$MONITOR_PORT - leaving it alone"; return
   fi
   # $TERMINAL wins; otherwise the first of these that exists.
   TERM_EMU=""
@@ -146,17 +149,17 @@ start_monitor() {
   place_monitor
   i=0
   while [ $i -lt 40 ]; do
-    command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ':5000 ' && break
+    command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ":$MONITOR_PORT " && break
     sleep 0.25; i=$((i + 1))
   done
   # Match the python process, not the `sh -c ... python3 ...` wrapper whose
   # command line contains the same string: killing the wrapper orphans the
-  # listener and leaves :5000 held.
+  # listener and leaves the port held.
   monitor_pid=$(pgrep -f "^python3 .*listener\.py" 2>/dev/null | head -1)
   if [ -n "$monitor_pid" ]; then
-    echo "tidal-monitor: up on :5000 (pid $monitor_pid)"
+    echo "tidal-monitor: up on :$MONITOR_PORT (pid $monitor_pid)"
   else
-    echo "tidal-monitor: did not bind :5000 - the console bridge will be inert"
+    echo "tidal-monitor: did not bind :$MONITOR_PORT - the console bridge will be inert"
   fi
 }
 
@@ -172,18 +175,21 @@ for a in "$@"; do
     --no-monitor) monitor=0 ;;
     jv)           rig=jv1010 ;;
     nano)         rig=nanoSynth ;;
-    *) echo "usage: livecode [jv|nano] [--attach] [--no-monitor]" >&2; exit 2 ;;
+    symphonic)    rig=symphonic ;;
+    *) echo "usage: livecode [jv|nano|symphonic] [--attach] [--no-monitor]" >&2; exit 2 ;;
   esac
 done
 
-# The rig is the one line in live/local/rig.hs, read at boot by BootTidal.hs to
+# The rig is the `rig =` line of live/local/rig.hs, read at boot by BootTidal.hs to
 # bind every instrument name to that module's channel map. Without an argument
-# the file is left as it is. live/local is the private clone; it is never created here, since a
-# directory in its place would block the clone.
+# the file is left as it is; with one, only that line changes and any other
+# line the machine keeps there stays. live/local is the private clone; it is never
+# created here, since a directory in its place would block the clone.
 rig_file="$live/local/rig.hs"
 if [ -n "$rig" ]; then
   [ -d "$live/local" ] || { echo "livecode: $live/local not found - clone the private repo there first" >&2; exit 1; }
-  printf 'rig = %s\n' "$rig" > "$rig_file"
+  { printf 'rig = %s\n' "$rig"; grep -vE '^rig[[:space:]]*=' "$rig_file" 2>/dev/null || true; } > "$rig_file.new" \
+    && cat "$rig_file.new" > "$rig_file" && rm -f "$rig_file.new"
 fi
 
 clear
@@ -205,7 +211,12 @@ if [ "$attach" -eq 0 ]; then
   [ -x "$PULSAR" ] || { echo "Pulsar not found at: $PULSAR (set \$PULSAR)"; exit 1; }
 
   # Already open on this folder? Adopt it rather than stacking a second window.
+  # Its SuperCollider has stamped sc_ready already and will not stamp it
+  # again, so the stamp is kept. A Pulsar started here boots a SuperCollider
+  # that stamps it afresh: the stale stamp is cleared first, before the editor
+  # can race the removal.
   pulsar_pid=$(find_pulsar)
+  [ -n "$pulsar_pid" ] || rm -f "$ready_file"
   if [ -n "$pulsar_pid" ]; then
     adopted=1
     echo "Pulsar already open on $live (pid $pulsar_pid) - adopting it."
@@ -256,7 +267,6 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM
 
 if [ "$attach" -eq 0 ]; then
-  rm -f "$ready_file"
   echo "Waiting for SuperCollider (boot TidalCycles in Pulsar)..."
   while [ ! -f "$ready_file" ]; do
     # Only treat a vanished Pulsar as fatal when we actually have its PID.

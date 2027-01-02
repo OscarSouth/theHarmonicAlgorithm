@@ -5,7 +5,8 @@
 module Harmonic.Interface.Tidal.ScoreSpec (spec) where
 
 import Test.Hspec
-import Control.Exception (evaluate)
+import Control.Exception (ErrorCall(..), evaluate)
+import Data.List (isInfixOf)
 import Data.Foldable (toList)
 
 import Harmonic.Interface.Tidal.Score
@@ -179,6 +180,12 @@ spec = do
     it "plays first and second endings" $
       barsOf (assemble "|: 1-2 [1. 3] :| [2. 4]" piece) 0 32 `shouldBe` [1, 2, 3, 1, 2, 4]
 
+    it "refuses a bar written between a first ending and its repeat sign, by name" $ do
+      let stray order = evaluate (length (barsOf (assemble order piece) 0 32))
+          named (ErrorCall m) = "\"4\" follows the first ending" `isInfixOf` m
+      stray "|: 1-2 [1. 3] 4 :|" `shouldThrow` named
+      stray "|: 1-2 [1. 3] [2. 4] :|" `shouldThrow` named
+
     it "the whole score once is the score" $ do
       onsets (assemble "1-4" piece) (Arc (-4) 16) `shouldBe` onsets piece (Arc (-4) 16)
       barsOf (assemble "3" piece) 0 8 `shouldBe` [3]
@@ -281,9 +288,26 @@ spec = do
     it "accepts constructor names and is case-insensitive" $ do
       layerPCs M (inKey Pitch.C "LydDom") 0 `shouldBe` [0, 2, 4, 6, 7, 9, 10]
       layerPCs M (inKey Pitch.C "Major") 0 `shouldBe` layerPCs M (inKey Pitch.C "major") 0
+      layerPCs M (inKey Pitch.C "lyddom") 0 `shouldBe` layerPCs M (inKey Pitch.C "LydDom") 0
+      layerPCs M (inKey Pitch.C "ALTDOM") 0 `shouldBe` layerPCs M (inKey Pitch.C "AltDom") 0
+
+    it "accepts the names the panel prints" $ do
+      layerPCs M (inKey Pitch.C "Harm_Min") 0 `shouldBe` layerPCs M (inKey Pitch.C "harmonic minor") 0
+      layerPCs M (inKey Pitch.C "dor_b2") 0 `shouldBe` layerPCs M (inKey Pitch.C "DorB2") 0
+
+    it "a pentatonic rooted off the tonic is named in the key's spelling" $ do
+      let sRoot key = H.stateCadenceRoot (toList (Pr.unProgression (PC.strataLayer key)) !! 0)
+      sRoot (inKey Pitch.Ab "lydian")  `shouldBe` Pitch.Eb
+      sRoot (inKey Pitch.Eb "lydian")  `shouldBe` Pitch.Bb
+      sRoot (inKey Pitch.F "locrian")  `shouldBe` Pitch.Gb
+      sRoot (inKey Pitch.C' "lydian")  `shouldBe` Pitch.G'
+      sRoot (inKey Pitch.B "locrian")  `shouldBe` Pitch.C
 
     it "rejects an unknown name at declaration" $
       evaluate (length (show (inKey Pitch.D "majr"))) `shouldThrow` anyException
+
+    it "rejects an unknown name as soon as the context is asked for, by name" $
+      evaluate (inKey Pitch.D "majr") `shouldThrow` (\(ErrorCall m) -> "majr" `isInfixOf` m)
 
     it "round-trips through the recall chart" $ do
       let key = inKey Pitch.D "major"

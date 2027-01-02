@@ -4,6 +4,11 @@
 Snippets are the primary live-performance interface, and the guide's prefix index
 is how a reader discovers them. A snippet added or renamed without updating the
 table leaves the guide quietly lying.
+
+A body is also checked for `$` followed by a letter. Pulsar reads that as a
+variable and an unknown one expands to nothing, so `$d 0.9` arrives as ` 0.9`
+and still type-checks. Tab stops are `$1` and `${1:default}`; Haskell's
+application is written `$ d`.
 """
 import re, sys, pathlib
 
@@ -31,7 +36,18 @@ def md_prefixes(text):
         found |= set(re.findall(r'`([a-z0-9\',]+)`', cells[2]))
     return sorted(found)
 
+def swallowed(text):
+    """(line number, text) of every body line holding a `$name` Pulsar would delete."""
+    return [(n, line.strip()) for n, line in enumerate(text.splitlines(), 1)
+            if not line.lstrip().startswith("#") and re.search(r"\$[A-Za-z_]", line)]
+
 def main():
+    lost = swallowed(CSON.read_text())
+    if lost:
+        print(f"snippet bodies: {len(lost)} line(s) with a `$name` Pulsar expands to nothing")
+        for n, line in lost: print(f"  - snippets.cson:{n}: {line}")
+        return 1
+
     cson = cson_prefixes(CSON.read_text())
     md   = md_prefixes(MD.read_text())
 

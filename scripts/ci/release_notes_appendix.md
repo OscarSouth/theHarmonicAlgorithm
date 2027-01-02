@@ -15,6 +15,6 @@ Browse it online at <https://docs.theharmonicalgorithm.com/>, or download the at
 
 ### Support
 
-The Harmonic Algorithm is independent research, released under BSD-3-Clause.
+The Harmonic Algorithm is independent research, released under GPL-3.0.
 If it is useful to you, you can [buy me a coffee](https://buymeacoffee.com/oscarsouth)
 or sponsor the project on GitHub.

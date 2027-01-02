@@ -1,0 +1,69 @@
+ardour {
+	["type"]    = "dsp",
+	name        = "Hall: @NAME@",
+	category    = "Reverb",
+	license     = "MIT",
+	author      = "theHarmonicAlgorithm",
+	description = [[True-stereo convolution, fully wet, for a reverb bus. The impulse is a pair of stereo files: one taken with the source on the left of the stage, one on the right. Each input channel is convolved with its own file and the two results are summed, so a sound keeps its side of the stage in the room. This file is a template: make-halls, beside it, writes one copy per impulse pair.]]
+}
+
+-- Filled in by make-halls.
+local ir_left   = "@LEFT@"
+local ir_right  = "@RIGHT@"
+local pre_delay = @PREDELAY@   -- ms
+
+local BLOCK = 8192
+local conv_l, conv_r, mem
+
+function dsp_ioconfig ()
+	return { { audio_in = 2, audio_out = 2 }, }
+end
+
+function dsp_params ()
+	return {
+		{ ["type"] = "input", name = "Gain", min = -40, max = 12, default = @GAIN@, unit = "dB" },
+	}
+end
+
+function dsp_configure (ins, outs)
+	local irs = ARDOUR.DSP.IRSettings ()
+	irs.pre_delay = math.floor (pre_delay * Session:nominal_sample_rate () / 1000)
+	conv_l = ARDOUR.DSP.Convolver (Session, ir_left,  ARDOUR.DSP.IRChannelConfig.MonoToStereo, irs)
+	conv_r = ARDOUR.DSP.Convolver (Session, ir_right, ARDOUR.DSP.IRChannelConfig.MonoToStereo, irs)
+	mem = ARDOUR.DSP.DspShm (3 * BLOCK)
+	collectgarbage ()
+end
+
+function dsp_latency ()
+	if conv_l then return conv_l:latency () end
+	return 0
+end
+
+function dsp_run (ins, outs, n_samples)
+	assert (#ins == 2 and #outs == 2)
+	if n_samples > BLOCK then
+		ARDOUR.DSP.memset (outs[1], 0, n_samples)
+		ARDOUR.DSP.memset (outs[2], 0, n_samples)
+		return
+	end
+	local rl = mem:to_float (0)           -- right input, then right source -> left mic
+	local lr = mem:to_float (BLOCK)       -- left source -> right mic
+	local rr = mem:to_float (2 * BLOCK)   -- right source -> right mic
+
+	ARDOUR.DSP.copy_vector (rl, ins[2], n_samples)
+	if ins[1] ~= outs[1] then
+		ARDOUR.DSP.copy_vector (outs[1], ins[1], n_samples)
+	end
+
+	-- a mono-to-stereo convolver reads its first buffer and writes both
+	conv_l:run_stereo_buffered (outs[1], lr, n_samples)   -- outs[1]: left source -> left mic
+	conv_r:run_stereo_buffered (rl, rr, n_samples)
+
+	ARDOUR.DSP.mix_buffers_no_gain (outs[1], rl, n_samples)
+	ARDOUR.DSP.copy_vector (outs[2], lr, n_samples)
+	ARDOUR.DSP.mix_buffers_no_gain (outs[2], rr, n_samples)
+
+	local g = ARDOUR.DSP.dB_to_coefficient (CtrlPorts:array ()[1])
+	ARDOUR.DSP.apply_gain_to_buffer (outs[1], n_samples, g)
+	ARDOUR.DSP.apply_gain_to_buffer (outs[2], n_samples, g)
+end

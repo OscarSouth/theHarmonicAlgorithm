@@ -72,6 +72,7 @@ module Harmonic.Interface.Tidal.Form
   , inBlock
   , pieceClock
   , blockOffset
+  , pieceControls
 
   ) where
 
@@ -128,6 +129,13 @@ data Kinetics = Kinetics
                                                --   with Tidal's actual cps because both are
                                                --   derived from the same @bpm@ on every launcher
                                                --   re-evaluation.
+  , kBpm      :: Double                        -- ^ The tempo the form was realised at. Seconds
+                                               --   resolve to cycles through it exactly
+                                               --   (@secsToCycles@); 'kCps' is its rounded quotient.
+  , kLoopCycles :: Rational                    -- ^ Form length in cycles, exact; 0 = atemporal.
+                                               --   The one loop length the form's own signals,
+                                               --   'mark' cues and the displays all wrap on, so
+                                               --   they turn over on the same instant.
   , kDegrees  :: Int -> Bool                   -- ^ Launcher-wide degree filter, applied by
                                                --   @arrange@ on top of each line's own range
                                                --   ('isolate', 'isolate''); @const True@ = all.
@@ -179,7 +187,13 @@ lK :: Pattern Double          -- ^ Kinetics signal (0-1, live)
    -> PC.ProgressionContext   -- ^ Active 3-layer progression
    -> Pattern Int             -- ^ Chord-selection pattern
    -> IK
-lK sigP dyn pc chordPat = onPieceClock (Kinetics sigP dyn (pure pc) [pc] 0 0 (const True) (pure 0) (sig id) silence, chordPat)
+lK sigP dyn pc chordPat = onPieceClock (kin, chordPat)
+  where
+    -- Atemporal: no loop, and no tempo of its own.
+    kin = Kinetics
+      { kSignal = sigP, kDynamic = dyn, kProg = pure pc, kProgs = [pc]
+      , kLoopSecs = 0, kCps = 0, kBpm = 0, kLoopCycles = 0
+      , kDegrees = const True, kRow = pure 0, kBar = sig id, kOrder = silence }
 
 -- The time-varying parts of a context, on the piece clock (see 'pieceClock').
 onPieceClock :: IK -> IK
@@ -206,11 +220,22 @@ barCycles b
   | b < 1     = error ("bar " ++ show b ++ ": bars count from 1 (bar 1 = the start of the form)")
   | otherwise = (b - 1) * beatsPerBar
 
+-- |Seconds from form start as cycles at a tempo, exactly. A boundary meant
+-- for a beat has to fall ON it: in floating point, 60 seconds at 124 bpm
+-- is 124.00000000000001 cycles, and the onset of the note on that beat
+-- then belongs to the section before.
+secsToCycles :: Double -> Double -> Rational
+secsToCycles bpm secs = toRational secs * toRational bpm / 60
+
+-- |A form time as exact cycles from form start, at a tempo.
+timeCycles :: Double -> FormTime -> Rational
+timeCycles bpm ft = case ft of
+  Secs secs -> secsToCycles bpm secs
+  Bars b    -> toRational (barCycles b)
+
 -- |Resolve a node's position to Tidal cycles from form start.
-nodeCycles :: Double -> FormNode -> Double
-nodeCycles cpsV nd = case fnTime nd of
-  Secs secs -> secs * cpsV
-  Bars b    -> barCycles b
+nodeCycles :: Double -> FormNode -> Rational
+nodeCycles bpm = timeCycles bpm . fnTime
 
 -- |Node position in wall-clock seconds (for 'kLoopSecs' \/ the display).
 nodeSecs :: Double -> FormNode -> Double
@@ -229,6 +254,8 @@ nodeSecs cpsV nd = case fnTime nd of
 -- * The LAST node is the loop terminator, not a playable section: segments
 --   run between consecutive node pairs, and the final node's time sets
 --   'kLoopSecs'. Its kinetics\/dynamic values only shape the ramp INTO it.
+-- * A form whose first node is later than its start holds that node's
+--   values from the start until the node.
 -- * Nodes are sorted by resolved time before use, so a moved rehearsal
 --   mark cannot produce negative-width segments. Nodes sharing a time
 --   yield a zero-width segment (the earlier one is inaudible).
@@ -239,25 +266,30 @@ nodeSecs cpsV nd = case fnTime nd of
 --   correspondingly coarse grid.
 formK :: Double -> [FormNode] -> Kinetics
 formK bpm nodes0 = Kinetics
-  { kSignal   = formSignal cpsV nodes fnKinetics
-  , kDynamic  = formSignal cpsV nodes fnDynamic
-  , kProg     = formStep   cpsV [ (nd, fnProg nd) | nd <- nodes ]
+  { kSignal   = formSignal cyc nodes fnKinetics
+  , kDynamic  = formSignal cyc nodes fnDynamic
+  , kProg     = formStep   cyc [ (nd, fnProg nd) | nd <- nodes ]
   , kProgs    = nub (map fnProg nodes)
   , kLoopSecs = case nodes of
                   (_:_:_) -> nodeSecs cpsV (last nodes)   -- multi-node: form duration (seconds)
                   _       -> 0                           -- single-node or empty: atemporal
   , kCps      = cpsV
+  , kBpm      = bpm
+  , kLoopCycles = case nodes of
+                  (_:_:_) -> cyc (last nodes)
+                  _       -> 0
   , kDegrees  = const True
-  , kRow      = formStep cpsV (sortOn (nodeCycles cpsV . fst) (zip nodes0 [0 ..]))
+  , kRow      = formStep cyc (sortOn (cyc . fst) (zip nodes0 [0 ..]))
   , kBar      = sig id
   , kOrder    = silence
   }
   where
     cpsV = bpm / 60
+    cyc  = nodeCycles bpm
     -- Nodes sorted by resolved time: an out-of-order form (a rehearsal
-    -- mark moved without reordering the list) previously produced
+    -- mark moved without reordering the list) would otherwise give
     -- negative-width timecat segments with no diagnostic.
-    nodes = sortOn (nodeCycles cpsV) nodes0
+    nodes = sortOn cyc nodes0
 
 -- |Kinetics\/dynamic signal: piecewise per segment, ramped when the segment's
 -- start node is 'Smooth', held (stepped) when 'Snap'. Single node: constant.
@@ -265,13 +297,14 @@ formK bpm nodes0 = Kinetics
 -- moves in ~9-second stairs) — deliberate coarseness so instrument
 -- activation bands switch on a musically legible grid rather than
 -- per-event.
-formSignal :: Double -> [FormNode] -> (FormNode -> Double) -> Pattern Double
+formSignal :: (FormNode -> Rational) -> [FormNode] -> (FormNode -> Double) -> Pattern Double
 formSignal _   []     _        = silence
 formSignal _   [node] accessor = pure (realToFrac $ accessor node)
-formSignal cpsV nodes  accessor =
-  let totalCycles = realToFrac (nodeCycles cpsV (last nodes)) :: Time
+formSignal cyc nodes@(n0 : _) accessor =
+  let totalCycles = cyc (last nodes) :: Time
       pairs       = zip nodes (drop 1 nodes)
-      segments    = [ ( realToFrac (nodeCycles cpsV n2 - nodeCycles cpsV n1)
+      segments    = [ (cyc n0, pure (realToFrac $ accessor n0)) | cyc n0 > 0 ] ++
+                    [ ( cyc n2 - cyc n1
                       , case fnTrans n1 of
                           Snap   -> pure (realToFrac $ accessor n1)
                           Smooth -> segment 16 $ range (realToFrac $ accessor n1)
@@ -284,13 +317,14 @@ formSignal cpsV nodes  accessor =
 -- |Step signal: hold each node's value until the next (progression can't ramp).
 -- Independent of 'fnTrans'. Single node: constant value. The nodes come
 -- sorted by time, each with its value.
-formStep :: Double -> [(FormNode, a)] -> Pattern a
+formStep :: (FormNode -> Rational) -> [(FormNode, a)] -> Pattern a
 formStep _   []       = silence
 formStep _   [(_, v)] = pure v
-formStep cpsV nodes   =
-  let totalCycles = realToFrac (nodeCycles cpsV (fst (last nodes))) :: Time
+formStep cyc nodes@((n0, v0) : _) =
+  let totalCycles = cyc (fst (last nodes)) :: Time
       pairs       = zip nodes (drop 1 nodes)
-      segments    = [ ( realToFrac (nodeCycles cpsV n2 - nodeCycles cpsV n1)
+      segments    = [ (cyc n0, pure v0) | cyc n0 > 0 ] ++
+                    [ ( cyc n2 - cyc n1
                       , pure v1
                       )
                     | ((n1, v1), (n2, _)) <- pairs
@@ -302,8 +336,8 @@ formStep cpsV nodes   =
 -------------------------------------------------------------------------------
 
 -- |Kinetics band membership, the one predicate behind every kinetics gate
--- ('ki', 'slate', the instrument lines' activation bands,
--- 'Harmonic.Interface.Tidal.Devices.RC10R.rcGate'):
+-- ('ki', 'slate', the instrument lines' activation bands, the windows of
+-- 'kinPick', 'Harmonic.Interface.Tidal.Devices.RC10R.rcGate'):
 -- @lo <= x < hi@, and a band reaching 1 includes 1. Bands that meet hand over
 -- at the shared value with no overlap: at exactly 0.35, @(0.35, 0.7)@ plays and
 -- @(0, 0.35)@ does not, so a voice written in both never sounds twice.
@@ -341,10 +375,8 @@ markAt :: FormTime -> IK -> [Pattern a] -> Pattern a
 markAt ft (kin, _) pats =
   let body  = stack pats
       cpsV  = kCps kin
-      loopC = realToFrac (kLoopSecs kin * cpsV) :: Time
-      c     = realToFrac (case ft of
-                            Bars b -> barCycles b
-                            Secs t -> t * cpsV) :: Time
+      loopC = kLoopCycles kin :: Time
+      c     = timeCycles (kBpm kin) ft :: Time
   in if cpsV <= 0 then silence
      else if loopC <= 0 then playFor c (c + 1) (rotR c body)
      else if c + 1 > loopC then silence
@@ -365,25 +397,20 @@ marksec = mark'
 -- window contains the current kSignal. Windows are derived at call time;
 -- any N >= 1 works (N=1 collapses to "always play this pattern").
 --
--- Boundaries belong to the lower window: window i covers
--- @(i\/N, (i+1)\/N]@, with window 0 also including 0. So at the boundary
--- between window i and window i+1, the lower window plays.
+-- Each window is a band under 'inBand': window i covers @[i\/N, (i+1)\/N)@
+-- and the last also includes 1. At a shared edge the upper window plays and
+-- the lower does not, so exactly one pattern plays at every value in [0,1]:
 --
---   N=2 → [0, 1\/2], (1\/2, 1]
---   N=3 → [0, 1\/3], (1\/3, 2\/3], (2\/3, 1]
+--   N=2 → [0, 1\/2), [1\/2, 1]
+--   N=3 → [0, 1\/3), [1\/3, 2\/3), [2\/3, 1]
 --
 -- Empty list → silence. Outside [0,1] → silence (no window matches).
 kinPick :: IK -> [Pattern a] -> Pattern a
 kinPick _ [] = silence
 kinPick (kin, _) pats =
-  let nPats  = length pats
-      step   = 1 / fromIntegral nPats
-      window i p =
-        let lo = fromIntegral i       * step
-            hi = fromIntegral (i + 1) * step
-            inWin x | i == 0    = x >= lo && x <= hi
-                    | otherwise = x >  lo && x <= hi
-        in mask (fmap inWin (kSignal kin)) p
+  let nPats = fromIntegral (length pats) :: Double
+      edge i = fromIntegral i / nPats
+      window i p = mask (fmap (inBand (edge i, edge (i + 1))) (kSignal kin)) p
   in stack (zipWith window [0 :: Int ..] pats)
 
 -- |A degree range for every line the launcher starts, applied in @k@:
@@ -431,6 +458,12 @@ blockOffset :: State -> Time
 blockOffset st = case Map.lookup blockKey (controls st) of
   Just (VR o) -> o
   _           -> 0
+
+-- |A query's controller state as the piece sees it, without the block's
+-- offset: what a lookup made at a piece time ('blockOffset' already added)
+-- is given, so a selection on the piece clock is not moved twice.
+pieceControls :: State -> ValueMap
+pieceControls = Map.delete blockKey . controls
 
 -- |A pattern whose clock starts at piece cycle @o@: its queries carry @o@,
 -- added to any enclosing block's, for the IK patterns inside to read.

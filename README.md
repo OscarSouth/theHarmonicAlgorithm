@@ -154,13 +154,24 @@ These are the weighted combinations of learned transition probabilities:
 >
 > Code: [`live/examples/03-FORM_AND_KINETICS.tidal`](live/examples/03-FORM_AND_KINETICS.tidal)
 
-> ### Score mode
-> The literal way of writing beside the generated one: blocks on bar numbers,
-> scale degrees in a key, dynamics as marks, the same instruments and
-> articulations as the kinetics workflow, so a transcription or a fixed line
-> sits in one sequence with a generated texture.
+> ### ▶ VIDEO: Score Mode
+> Music can also be written down note for note. Here the opening of Bach's Air
+> is patterned as scale degrees of a key, on a timeline of bars, first for piano
+> and then with the same lines handed to the strings of the orchestra:
+>
+> <!-- video: <a href="https://youtu.be/ID"><img src="https://img.youtube.com/vi/ID/maxresdefault.jpg" alt="Score Mode" width="540"></a> -->
 >
 > Code: [`live/examples/04-SCORE.tidal`](live/examples/04-SCORE.tidal)
+
+> ### ▶ VIDEO: Algorithmic Orchestration
+> The opening of Schubert's 'Great' C major symphony: one tune, on the horns
+> alone, then on the winds over plucked strings. It is written out as a score,
+> then the same lines are handed to a form so that each family of instruments
+> enters with the kinetics, and a generated progression is put underneath them:
+>
+> <!-- video: <a href="https://youtu.be/ID"><img src="https://img.youtube.com/vi/ID/maxresdefault.jpg" alt="Algorithmic Orchestration" width="540"></a> -->
+>
+> Code: [`live/examples/05-ALGORITHMIC_ORCHESTRATION.tidal`](live/examples/05-ALGORITHMIC_ORCHESTRATION.tidal)
 ___
 
 ## Installation
@@ -194,8 +205,8 @@ correct:
 
 The Linux script takes the same options. Neither installs system packages: they
 check for them and name the command to install any that are missing. The one
-exception is GHC, which is fetched through ghcup. Afterwards `livecode` is on
-your `PATH`.
+exception is GHC, which is fetched through ghcup. Afterwards `livecode` is linked
+into `~/.local/bin`.
 
 They exist because several setup steps fail *silently*: without the root
 `CLAUDE.md` stub the repo's own agent guidance never loads; without
@@ -217,8 +228,8 @@ stack test       # verify everything works
 
 Boot TidalCycles with `live/BootTidal.hs` and you're playing. Generation
 runs on the built-in consonance fallback — pass `"none"` as the composer
-string and everything in the guides works, shaped by your own filters and
-entropy:
+string and everything in the guides works except the jazz family (`genJ`,
+whose graph is its generator), shaped by your own filters and entropy:
 
 ```haskell
 start <- lead "C maj"
@@ -297,7 +308,7 @@ Pulsar configuration, the compiled-session wrapper, MIDI routing, the studio rig
 channel map and MPC programs, the AIRA units, and the failure modes worth recognising.
 
 **[API Reference](https://docs.theharmonicalgorithm.com/)** — generated Haddock
-documentation for all 50 modules, with worked examples on every user-facing
+documentation for all 59 modules, with worked examples on every user-facing
 entry point. Start at `Harmonic.Lib`.
 
 **[Architecture Guide](documents/ARCHITECTURE.md)** — the technical deep dive into

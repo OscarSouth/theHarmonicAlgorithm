@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Write one Mixbus reverb plugin per true-stereo impulse pair.
+
+A true-stereo impulse is two stereo files, "<name> L.wav" and "<name> R.wav":
+the room recorded with the source on the left of the stage, then on the right.
+Each pair becomes a Lua DSP plugin, "Hall: <name>", made from
+true-stereo-ir.lua.in and written to Mixbus's user scripts folder, where it
+appears in the plugin list after Mixbus restarts.
+
+  make-halls [--out DIR] [--predelay MS] [--gain DB] "<name> L.wav" ...
+
+--predelay and --gain apply to the pairs that follow them. The gain is the
+plugin's default level, so pairs of different loudness can be compared.
+"""
+import os, re, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# The companion action: puts this run's halls on the bus named Hall, in the
+# order given, with only the first switched on, so they can be compared by
+# switching one off and another on.
+ACTION = """ardour {
+\t["type"]    = "EditorAction",
+\tname        = "Halls onto the Hall bus",
+\tlicense     = "MIT",
+\tauthor      = "theHarmonicAlgorithm",
+\tdescription = [[Adds each generated hall reverb to the bus named Hall, with only the first switched on. Halls already on the bus are left as they are.]]
+}
+
+function factory () return function ()
+\tlocal halls = {
+%s
+\t}
+\tlocal bus = Session:route_by_name ("Hall")
+\tif bus:isnil () then print ("halls: no bus named Hall - run Symphonic rig first") return end
+\tlocal function on_bus (name)
+\t\tlocal i = 0
+\t\twhile true do
+\t\t\tlocal p = bus:nth_processor (i)
+\t\t\tif p:isnil () then return false end
+\t\t\tif p:display_name () == name then return true end
+\t\t\ti = i + 1
+\t\tend
+\tend
+\tlocal added, any = 0, false
+\tfor _, name in ipairs (halls) do any = any or on_bus (name) end
+\tfor n, name in ipairs (halls) do
+\t\tif not on_bus (name) then
+\t\t\tlocal p = ARDOUR.LuaAPI.new_luaproc (Session, name)
+\t\t\tif p:isnil () then
+\t\t\t\tprint ("halls: " .. name .. " is not in the plugin list - restart Mixbus")
+\t\t\telse
+\t\t\t\tbus:add_processor_by_index (p, n - 1, nil, true)
+\t\t\t\tif any or added > 0 then p:deactivate () else p:activate () end
+\t\t\t\tadded = added + 1
+\t\t\tend
+\t\tend
+\tend
+\tprint ("halls: " .. added .. " added")
+end end
+"""
+
+
+def default_out():
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Preferences/Mixbus12/scripts")
+    return os.path.expanduser("~/.config/mixbus12/scripts")
+
+
+def main(argv):
+    out, predelay, gain, names = default_out(), 0, 0, []
+    template = open(os.path.join(HERE, "true-stereo-ir.lua.in")).read()
+    args = iter(argv)
+    for a in args:
+        if a == "--out":
+            out = next(args)
+        elif a == "--predelay":
+            predelay = int(next(args))
+        elif a == "--gain":
+            gain = int(next(args))
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            left = os.path.abspath(a)
+            if not left.endswith(" L.wav"):
+                print("skipped (not '<name> L.wav'): %s" % a)
+                continue
+            right = left[:-len(" L.wav")] + " R.wav"
+            if not (os.path.isfile(left) and os.path.isfile(right)):
+                print("skipped (pair incomplete): %s" % a)
+                continue
+            name = os.path.basename(left)[:-len(" L.wav")]
+            slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+            os.makedirs(out, exist_ok=True)
+            body = (template.replace("@NAME@", name).replace("@LEFT@", left)
+                    .replace("@RIGHT@", right).replace("@PREDELAY@", str(predelay))
+                    .replace("@GAIN@", str(gain)))
+            with open(os.path.join(out, "hall_%s.lua" % slug), "w") as f:
+                f.write(body)
+            print("Hall: %s  (pre-delay %d ms, %d dB)" % (name, predelay, gain))
+            names.append(name)
+    if names:
+        with open(os.path.join(out, "halls_onto_bus.lua"), "w") as f:
+            f.write(ACTION % ",\n".join('\t\t"Hall: %s"' % n for n in names))
+        print("action: Halls onto the Hall bus (%d halls, the first one active)" % len(names))
+    return 0 if names else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

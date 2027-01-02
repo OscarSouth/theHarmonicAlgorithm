@@ -20,10 +20,10 @@ import           Harmonic.Rules.Import.Transform
 import           Harmonic.Rules.Import.Merge
 import           Harmonic.Evaluation.Analysis.Markov (probabilitiesFromCounts)
 
-import           Harmonic.Database (runDb)
+import           Harmonic.Database (connectNeo4j, runDb)
 import qualified Harmonic.Rules.Import.Jazz as J
 import qualified Data.Text.IO as TIO
-import           System.Directory (listDirectory)
+import           System.Directory (getHomeDirectory, listDirectory)
 import           System.Environment (getArgs, lookupEnv)
 import           System.FilePath ((</>), takeBaseName)
 import           Data.Maybe (fromMaybe)
@@ -58,7 +58,7 @@ main = do
 -- reported and counted, never silently dropped.
 jazzMain :: IO ()
 jazzMain = do
-  home <- fromMaybe "/Users/oscarsouth" <$> lookupEnv "HOME"
+  home <- getHomeDirectory
   corpus <- fromMaybe (home </> "musicdata/Jazz-Chord-Progressions-Corpus")
               <$> lookupEnv "HA_JAZZ_CORPUS"
   let songRoot = corpus </> "SongDB"

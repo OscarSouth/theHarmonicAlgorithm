@@ -47,10 +47,13 @@ module Harmonic.Rules.Types.Scale
   , parseTristrataList
   , parseRelStrata
   , parseAbsStrata
+  , tristrataRejects
+  , relStrataRejects
+  , absStrataRejects
   ) where
 
 import Data.List (nub, sort, find)
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (isNothing, listToMaybe, mapMaybe)
 import Data.Char (toUpper)
 
 import Harmonic.Rules.Types.Pitch (PitchClass(..), mkPitchClass, unPitchClass)
@@ -297,8 +300,7 @@ showModeQuality LocBb7     = "Loc_bb7"
 -- |Result of a triad-anchored mode classification. 'ModeOk' carries a
 -- normally classified mode; 'ModeInvalid' carries the offending
 -- pair-union pitch classes when the union doesn't have exactly 7 unique
--- PCs (only reachable under 'Harmonic.Framework.Builder.absStrata' overrides that violate
--- tristrata adjacency).
+-- PCs (no walk pairs such a bar: two strata of one tristrata make seven).
 data ModeResult
   = ModeOk Mode
   | ModeInvalid [PitchClass]
@@ -429,38 +431,62 @@ stripListLit = map replaceComma . dropBrackets . trim
     replaceComma ','        = ' '
     replaceComma c          = c
 
+-- |Read a list string token by token: what the reader accepts, in order,
+-- and the tokens it cannot read.
+readStrataList :: (String -> Maybe a) -> String -> ([a], [String])
+readStrataList rd s =
+  let toks = words (stripListLit s)
+  in (mapMaybe rd toks, [ t | t <- toks, isNothing (rd t) ])
+
 -- |Parse a tristrata allow-list string to a list of 1-based indices.
 -- @""@ → empty (meaning "all allowed"); @"5"@ → @[5]@; @"1 2 5"@ → @[1,2,5]@.
 parseTristrataList :: String -> [Int]
-parseTristrataList s =
-  let toks = words (stripListLit s)
-  in [ n | t <- toks, Just n <- [readMaybeInt t], n >= 1, n <= length validTristrata ]
+parseTristrataList = fst . readStrataList tristrataToken
+
+-- |Allow-list tokens that are not a tristrata index.
+tristrataRejects :: String -> [String]
+tristrataRejects = snd . readStrataList tristrataToken
+
+tristrataToken :: String -> Maybe Int
+tristrataToken t = case readMaybeInt t of
+  Just n | n >= 1 && n <= length validTristrata -> Just n
+  _                                             -> Nothing
 
 -- |Parse a per-bar position sequence (elements ∈ {1,2,3}).
 parseRelStrata :: String -> [Int]
-parseRelStrata s =
-  let toks = words (stripListLit s)
-  in [ n | t <- toks, Just n <- [readMaybeInt t], n >= 1, n <= 3 ]
+parseRelStrata = fst . readStrataList relStrataToken
+
+-- |Position tokens that are not 1, 2 or 3.
+relStrataRejects :: String -> [String]
+relStrataRejects = snd . readStrataList relStrataToken
+
+relStrataToken :: String -> Maybe Int
+relStrataToken t = case readMaybeInt t of
+  Just n | n >= 1 && n <= 3 -> Just n
+  _                         -> Nothing
 
 -- |Parse a per-bar absolute strata sequence. Accepts @"I V X"@ or @"[I V X]"@.
 parseAbsStrata :: String -> [StrataLabel]
-parseAbsStrata s =
-  let toks = words (stripListLit s)
-  in mapMaybe readStrata toks
-  where
-    readStrata t = case map toUpper t of
-      "I"    -> Just I
-      "II"   -> Just II
-      "III"  -> Just III
-      "IV"   -> Just IV
-      "V"    -> Just V
-      "VI"   -> Just VI
-      "VII"  -> Just VII
-      "VIII" -> Just VIII
-      "IX"   -> Just IX
-      "X"    -> Just X
-      "XI"   -> Just XI
-      _      -> Nothing
+parseAbsStrata = fst . readStrataList absStrataToken
+
+-- |Label tokens that are not a strata numeral.
+absStrataRejects :: String -> [String]
+absStrataRejects = snd . readStrataList absStrataToken
+
+absStrataToken :: String -> Maybe StrataLabel
+absStrataToken t = case map toUpper t of
+  "I"    -> Just I
+  "II"   -> Just II
+  "III"  -> Just III
+  "IV"   -> Just IV
+  "V"    -> Just V
+  "VI"   -> Just VI
+  "VII"  -> Just VII
+  "VIII" -> Just VIII
+  "IX"   -> Just IX
+  "X"    -> Just X
+  "XI"   -> Just XI
+  _      -> Nothing
 
 -- |Parse an integer, returning Nothing on failure.
 readMaybeInt :: String -> Maybe Int

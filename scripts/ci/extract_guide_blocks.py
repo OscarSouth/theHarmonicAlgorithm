@@ -16,11 +16,15 @@ import re, sys, pathlib, argparse
 
 BINDING = re.compile(r"""^
     (?: \( [^)]* \)            # tuple binding: (rhythm, contour, motif) = ...
+      | \[ [^\]]* \]          # list binding: [wind, strg] = section piece <$> ...
       | [a-z_][A-Za-z0-9_']*   # plain or function binding: form = ... / p19 f k d = ...
         (?:\s+[A-Za-z0-9_'\[\](),]+)*
     )
     \s* = (?!=)                # '=' but not '=='
 """, re.X)
+
+# A definition may open on its type signature: tune, bass :: Pattern Int
+SIGNATURE = re.compile(r"^[a-z_][A-Za-z0-9_']*(?:\s*,\s*[a-z_][A-Za-z0-9_']*)*\s*::")
 
 FN_NAME = "_harmonicGuideTypecheck"
 
@@ -66,7 +70,7 @@ def build(path):
         if not code:
             continue                       # prose-only block
         first = code[0][1]
-        if '<-' in first.split('--')[0] or not BINDING.match(first):
+        if '<-' in first.split('--')[0] or not (BINDING.match(first) or SIGNATURE.match(first)):
             # a statement: hush, print s, once $ ..., do ..., x <- action
             for ln, text in blk:
                 emit("  " + text, ln)

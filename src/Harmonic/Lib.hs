@@ -34,14 +34,14 @@
 -- no Neo4j. 'attempt' generates several candidates and keeps the best.
 --
 -- The result is then played by describing a form and handing it to
--- instruments:
+-- instruments. @rep s 1@ gives each of the progression's bars one bar of
+-- time, however many it has; @launch@ (from the boot file) quiets what was
+-- playing:
 --
 -- @
--- form = [ at 0 1.0 1.0 s ]
---
 -- do
---   let k = iK tempo form (warp \"[1 2 3 4]\/4\")
---   mapM_ id [ hush, setbpm tempo
+--   let k = iK tempo [at 0 1 1 s] (rep s 1)
+--   mapM_ id [ launch, setbpm tempo
 --            , p \"strings\" $ stack
 --                [ violin1    T (0,1) k voiceLines flow Soprano
 --                , cello      T (0,1) k voiceLines flow Tenor8vb
@@ -63,10 +63,22 @@
 -- surrounding code. The same holds for @genP@ \/ @genP'@ \/ @genP''@,
 -- @genFrom@ \/ @genFrom'@ \/ @genFrom''@, and the Roman numeral aliases.
 --
--- For time-unit pairs the prime means the unit: unprimed = bars, primed =
--- seconds (@display@ \/ @display'@, @mark@ \/ @mark'@). Form nodes are a
--- different axis — @rh@ \/ @at@ name the unit and the prime is the Snap
--- transition.
+-- Elsewhere a prime marks a variant of the name it follows, and which
+-- variant depends on the family:
+--
+-- * time-unit pairs: unprimed in bars, primed in seconds (@display@ \/
+--   @display'@, @mark@ \/ @mark'@)
+-- * form nodes: @rh@ \/ @at@ name the unit, and the prime is the Snap
+--   transition
+-- * instruments: the primed form is the written line (@flute'@ takes a
+--   layer, an octave, a dynamic mark, the kinetics and degrees)
+-- * voices: @Bass8vb'@ and @Bass8vb''@ are the second and third desks of a
+--   divisi
+-- * @subKick'@ takes a list in each place and spreads it over the kinetics;
+--   @arrange'@ squeezes its pattern into each chord
+-- * @isolate'@ keeps what @isolate@ drops
+-- * device controls: the primed form takes the device's own numbers
+--   (@s1cutoff'@ 0 to 255, where @s1cutoff@ takes 0 to 1)
 --
 -- = Where to go next
 --
@@ -77,16 +89,16 @@
 -- * "Harmonic.Interface.Tidal.Arranger" — voicing strategies and rearranging
 -- * "Harmonic.Interface.Tidal.Form" — form and kinetics
 --
--- = Legacy positional interface
+-- = Positional functions
 --
--- Predating the modifier chain, 'genSilent', 'genStandard' and 'genVerbose'
--- take their arguments positionally and share one signature:
+-- 'genSilent', 'genStandard' and 'genVerbose' take their arguments in
+-- order and share one signature, returning a bare @Progression@:
 --
 -- > genSilent :: CadenceState -> Int -> String -> Double -> HarmonicContext -> IO Progression
 --
--- They remain supported, but note that 'initCadenceState' silently truncates
--- chords of more than three pitch classes to a triad; 'lead' is the
--- better-behaved way to build a starting state.
+-- 'initCadenceState' reduces a chord of more than three pitch classes to a
+-- triad, and 'lead' builds its state through it; 'lead'' and
+-- 'mkCadenceStatePCs' keep every tone.
 --
 
 -- = Academic Lineage
@@ -152,14 +164,14 @@ module Harmonic.Lib (
   -- (T) plus two partner chains (S\/M) sharing 2 pitch classes with it per
   -- bar and unioning to 5. Read pairs, the pentad and the pivot tones
   -- through the Layer selectors (TS\/TM\/SM\/TSM\/PT); 'genEReport' prints
-  -- every view. See USER_GUIDE section 20 and documents\/POLYTONAL.md.
+  -- every view. See USER_GUIDE, \"Polytonal harmony\", and documents\/POLYTONAL.md.
   genE, genE', genE'',
   polyLayerViews, genEReport,
 
   -- ** The genJ paradigm (jazz Change graph)
   -- | Generation over the jazz corpus graph: variable-arity leadsheet
   -- harmony (3-6 tones), cued by 'leadJ', walked by the same modifier
-  -- chain as every family. See USER_GUIDE section 21.
+  -- chain as every family. See USER_GUIDE, \"Jazz changes\".
   genJ, genJ', genJ'',
 
   -- ** The genP paradigm (strata-first)
@@ -172,8 +184,13 @@ module Harmonic.Lib (
   genI',  genII',  genIII',  genIV',  genV',  genVI',  genVII',  genVIII',  genIX',  genX',  genXI',
   genI'', genII'', genIII'', genIV'', genV'', genVI'', genVII'', genVIII'', genIX'', genX'', genXI'',
 
+  -- ** Running a chain
+  -- | 'seek' names the corpus and runs the chain it is given, returning its
+  -- @ProgressionContext@ in @IO@, so it stands outermost: @s \<- seek "*" $ len 8 $ gen@.
+  seek,
+
   -- ** Generation modifiers
-  cue, len, seek, entropy, tonal,
+  cue, len, entropy, tonal,
   relStrata, absStrata,
   sameBoost, flipBoost, triBoost,
   attempt, viability, steer,
@@ -182,9 +199,8 @@ module Harmonic.Lib (
   GenConfig(..), GenMode(..), Verbosity(..),
   defaultGenConfig, execGenConfig, execGenConfigPC,
 
-  -- ** Positional generation (legacy)
+  -- ** Positional generation
   genSilent, genStandard, genVerbose,
-  genPrint, genPrint', genPrint'',
 
   -- * Context and configuration
   -- | A 'HarmonicContext' constrains what the generator may choose. Build one
@@ -214,13 +230,8 @@ module Harmonic.Lib (
   -- * Interactive behaviour
   module Harmonic.Traversal.Probabilistic,
 
-  -- * Filter functions
-  -- ** String-friendly versions for TidalCycles
-  overtones, Harmonic.Rules.Constraints.Filter.key, funds, tuning, wildcard,
-  -- ** Text versions
-  parseOvertones, parseKey, parseFunds, parseTuning, isWildcard,
-  -- ** Overtone annotation support
-  parseTuningNamed,
+  -- * Overtone palettes and annotation
+  parseOvertones, parseTuningNamed,
 
   -- * Database interface
   module Harmonic.Evaluation.Database.Query,
@@ -233,9 +244,9 @@ module Harmonic.Lib (
 
   -- * TidalCycles interface
   -- ** Pattern-level operations
-  VoiceFunction, voiceRange,
+  voiceRange,
   arrange, arrange', parallel, harmonicState, warp, rep, lookupChordAt,
-  lookupChord, lookupProgression,
+  lookupChord,
   overlapF,
   Tuning, ecbc, composite, harmonics, overtoneMap, overtoneTable,
   compositeSeries, stringPitches, partialOffset,
@@ -248,14 +259,14 @@ module Harmonic.Lib (
 
   -- ** Arranger functions (voicing paradigms)
   rotate, excerpt, insert, switch, clone, extract,
-  transposeP, Harmonic.Interface.Tidal.Arranger.reverse, fuse, fuse2, interleave, expandP,
+  transposeP, reverseP, fuse, fuse2, interleave, expandP,
   progOverlap, progOverlapF, progOverlapB,
   grid, flow, lite, literal, root,
 
   -- ** Explicit progression construction
   fromChords, prog,
   -- ** Save and recall (progressions as paste-able text)
-  save, recall,
+  save, recall, recallE,
 
   -- ** Groove interface (drums and sub bass)
   subKick, subKick', holdToNext, fund, noteoff,
@@ -264,9 +275,6 @@ module Harmonic.Lib (
 
   -- ** Walking-bass line interface
   lineHarmony,
-
-  -- ** Scale source (switch mechanism)
-  ScaleSource(..), melodyStateFrom,
 
   -- ** Starting state construction
   lead, lead', leadJ, parseLeadTokens, LeadToken(..),
@@ -285,11 +293,12 @@ module Harmonic.Lib (
   module Harmonic.Interface.Tidal.Devices.RC10R,
   module Harmonic.Interface.Tidal.Devices.JV1010,
   module Harmonic.Interface.Tidal.Devices.NanoSynth,
+  module Harmonic.Interface.Tidal.Devices.Symphonic,
+  module Harmonic.Interface.Tidal.Devices.MPCStudio,
   module Harmonic.Config,
 
   -- * Internal (advanced use only)
   -- | Tuple-returning versions for manual diagnostics extraction.
-  generate, generateWith,
   generate', generate'',
   printDiagnostics,
   StepDiagnostic(..), GenerationDiagnostics(..),
@@ -298,17 +307,18 @@ module Harmonic.Lib (
 
 -- Phase B: Core Music Types
 import Harmonic.Rules.Types.Pitch
--- hiding: the Layer-B mostConsonant replica (test-only export; the
--- Dissonance copy is the production one and keeps the Lib name)
--- 'mostConsonant' has replicas in both Harmony and Dissonance (pinned to
--- agreement by the suite); hide one so the re-export is unambiguous.
+-- 'mostConsonant' has replicas in both Harmony and Dissonance, pinned to
+-- agreement by the suite. The namer reads the Harmony copy inside its own
+-- module; the Dissonance copy keeps the Lib name, so the other is hidden
+-- to leave the re-export unambiguous.
 import Harmonic.Rules.Types.Harmony hiding (mostConsonant)
 import Harmonic.Evaluation.Scoring.Dissonance
 import Harmonic.Rules.Constraints.Overtone
 import Harmonic.Evaluation.Scoring.VoiceLeading (voiceLeadingCost, totalCost, cyclicCost, voiceMovement, minimalMovement, allVoicings, initialCompact, solveRoot, solveFlow)
 import Harmonic.Rules.Types.Progression
 import Harmonic.Rules.Types.Scale
-import Harmonic.Rules.Types.ProgressionContext
+-- 'layer' stays behind its module: unqualified it is Tidal's @layer@.
+import Harmonic.Rules.Types.ProgressionContext hiding (layer)
 -- Phase C: Interactive Behaviour
 import Harmonic.Traversal.Probabilistic
 import Harmonic.Framework.Builder (
@@ -330,8 +340,6 @@ import Harmonic.Framework.Builder (
     GenConfig(..), GenMode(..), Verbosity(..),
     defaultGenConfig, execGenConfig, execGenConfigPC,
     -- Positional API
-    genPrint, genPrint', genPrint'',
-    generate, generateWith,
     generate', generate'',
     genSilent, genStandard, genVerbose,
     printDiagnostics,
@@ -340,27 +348,26 @@ import Harmonic.Framework.Builder (
     Drift(..), hcOvertones, hcKey, hcRoots, dissonant, consonant, invSkip, hcPedal, hcTristrata,
     StepDiagnostic(..), GenerationDiagnostics(..), TransformTrace(..), AdvanceTrace(..)
   )
-import Harmonic.Rules.Constraints.Filter (overtones, key, funds, tuning, wildcard, parseOvertones, parseKey, parseFunds, parseTuning, isWildcard, parseTuningNamed)
+import Harmonic.Rules.Constraints.Filter (parseOvertones, parseTuningNamed)
 import Harmonic.Evaluation.Database.Query
 -- Infrastructure (selective imports to avoid conflicts)
-import Harmonic.Rules.Import.Graph (connectNeo4j)
+import Harmonic.Database (connectNeo4j)
 import Harmonic.Rules.Import.CSV
 import Harmonic.Rules.Import.Transform
 import Harmonic.Interface.Tidal.Bridge (
-    VoiceFunction, voiceRange,
+    voiceRange,
     arrange, arrange', parallel, harmonicState, warp, rep, lookupChordAt,
-    lookupChord, lookupProgression,
+    lookupChord,
     overlapF,
     Tuning, ecbc, composite, harmonics, overtoneMap, overtoneTable,
     compositeSeries, stringPitches, partialOffset
   )
 import Harmonic.Interface.Tidal.Arranger (
     rotate, excerpt, insert, switch, clone, extract,
-    transposeP, reverse, fuse, fuse2, interleave, expandP,
+    transposeP, reverseP, fuse, fuse2, interleave, expandP,
     progOverlap, progOverlapF, progOverlapB,
     grid, flow, lite, literal, root,
     fromChords, prog,
-    ScaleSource(..), melodyStateFrom,
     lead, lead', leadJ, parseLeadTokens, LeadToken(..)
   )
 import Harmonic.Interface.Tidal.Groove
@@ -375,7 +382,9 @@ import Harmonic.Interface.Tidal.Form (
     mark, mark', markbar, marksec, markAt
   )
 import Harmonic.Interface.Tidal.Instruments
-import Harmonic.Interface.Tidal.Orchestra
+-- The three names Orchestra exports for its tests stay there: 'clip' is
+-- also a Tidal control.
+import Harmonic.Interface.Tidal.Orchestra hiding (clip, voiceBase, voiceTier)
 import Harmonic.Interface.Tidal.Score
 import Harmonic.Interface.Tidal.Ornament
 import Harmonic.Interface.Tidal.Utils
@@ -387,9 +396,11 @@ import Harmonic.Interface.Tidal.Devices.P6
 import Harmonic.Interface.Tidal.Devices.RC10R
 import Harmonic.Interface.Tidal.Devices.JV1010
 import Harmonic.Interface.Tidal.Devices.NanoSynth
+import Harmonic.Interface.Tidal.Devices.Symphonic
+import Harmonic.Interface.Tidal.Devices.MPCStudio
 import Harmonic.Interface.Tidal.OctatripentatonicT (renderTristrataReport, genPReport)
 import Harmonic.Interface.Tidal.PolytonalT (polyLayerViews, genEReport)
 import Harmonic.Evaluation.Analysis.KeyArea (chordscale)
 import Harmonic.Interface.Tidal.ChordscaleT (renderChordscaleReport, chordscaleReport)
-import Harmonic.Interface.Tidal.Recall (save, recall)
+import Harmonic.Interface.Tidal.Recall (save, recall, recallE)
 import Harmonic.Config

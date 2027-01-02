@@ -4,6 +4,9 @@ import Test.Hspec
 import Harmonic.Lib
 import Harmonic.Interface.Tidal.Arranger (literal, fromChords)
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
+import qualified Harmonic.Rules.Types.Progression as Prog
+import qualified Harmonic.Rules.Types.Harmony as H
+import Data.Foldable (toList)
 import Sound.Tidal.Context
   (Pattern, Time, ArcF(..), Arc, queryArc, wholeOrPart, eventHasOnset, value, silence, sig,
    ValueMap, Value(VF, VN))
@@ -18,9 +21,10 @@ spec = describe "Groove Interface" $ do
       fund (PC.triadLayer prog) `shouldBe` [[0], [0], [0]]
 
     it "differs from literal when inversions present" $ do
-      let prog = fromChords [[0,4,7], [7,0,4]]
-      fund (PC.triadLayer prog) `shouldBe` [[0], [0]]  -- Roots only
-      -- literal gives full voicings, which will differ
+      -- F major over C: literal keeps the C in the bass, fund names F
+      let prog = fromChords [[0,4,7], [5,9,0]]
+      fund (PC.triadLayer prog) `shouldBe` [[0], [5]]
+      map ((`mod` 12) . minimum) (literal (PC.triadLayer prog)) `shouldBe` [0, 0]
 
     it "handles various root notes correctly" $ do
       -- fromChords constructs cadence states, fund extracts true harmonic roots
@@ -29,6 +33,23 @@ spec = describe "Groove Interface" $ do
       -- [5,9,0] sorted = [0,5,9] stored as C root, but intervals [0,5,9] = F major → root F (5)
       -- [7,11,2] sorted = [2,7,11] stored as D root, intervals [0,4,9] = F major → root G (7)
       fund (PC.triadLayer prog) `shouldBe` [[0], [5], [7]]  -- True harmonic roots, not bass notes
+
+  describe "fund on a triad under a jazz name" $ do
+    it "roots and prints it as the chart reads it" $ do
+      -- Cm then Cm+, the moving fifth of a line cliché; C Eb A is A diminished over C
+      let prog = recall "jazz" ["C Eb G", "C Eb Ab", "C Eb A"]
+          bars = toList (Prog.unProgression (PC.triadLayer prog))
+      fund (PC.triadLayer prog) `shouldBe` [[0], [0], [9]]
+      [ Prog.showHarmony (H.enharmonicFunc (H.stateSpelling cs)) cs | cs <- bars ]
+        `shouldBe` ["C min", "C m+", "A dim/C"]
+
+    it "leaves the same notes under a classical name to inversion detection" $ do
+      -- Ab major over C
+      let prog = recall "triad" ["C Eb Ab"]
+          bars = toList (Prog.unProgression (PC.triadLayer prog))
+      fund (PC.triadLayer prog) `shouldBe` [[8]]
+      [ Prog.showHarmony (H.enharmonicFunc (H.stateSpelling cs)) cs | cs <- bars ]
+        `shouldBe` ["Ab maj/C"]
 
   describe "fund vs literal comparison" $ do
     it "fund extracts only root regardless of inversion" $ do
@@ -60,13 +81,13 @@ spec = describe "Groove Interface" $ do
       let prog = fromChords [[0,4,7,10]]   -- C7 in root position
       fund (PC.triadLayer prog) `shouldBe` [[0]]
 
-  -- CHARACTERISATION: the sub is held by note duration to the next kill
-  -- boundary (no CC64 — the MPC sub program does not treat it as a damper).
+  -- CHARACTERISATION: the sub is held by note duration, each note to its
+  -- own end (no CC64 — the MPC sub program does not treat it as a damper).
   -- These pin the emitted event set so any drift is a build failure, not a
   -- discovery on stage.
   describe "subKick note-duration characterisation" $ do
     let prog  = fromChords [[0,4,7]]
-        kin   = Kinetics (pure 1.0) (pure 1.0) (pure prog) [prog] 0 0 (const True) (pure 0) (sig id) silence
+        kin   = Kinetics (pure 1.0) (pure 1.0) (pure prog) [prog] 0 0 0 0 (const True) (pure 0) (sig id) silence
         k     = (kin, pure 1 :: Pattern Int)
         -- maxDur 1/4 -> autoOff at onset+1 cycle; subOn "1*4" (slow 4) -> onsets
         -- at 0,1,2,3; no manual off; kick every cycle. Each sub note spans [n, n+1).
@@ -85,7 +106,7 @@ spec = describe "Groove Interface" $ do
       [ () | e <- es, Just c <- [field "ctlNum" (value e)], round c == (64 :: Int) ]
         `shouldBe` []
 
-    it "holds each sub note to the next kill boundary (onset + maxDur*4)" $
+    it "holds each sub note for its own maximum length (onset + maxDur of a bar)" $
       [ (start (wholeOrPart e), stop (wholeOrPart e)) | e <- subEvs ]
         `shouldBe` [(0, 1), (1, 2), (2, 3), (3, 4)]
 
@@ -97,13 +118,23 @@ spec = describe "Groove Interface" $ do
       kickEvs `shouldSatisfy` (not . null)
       mapM_ (\e -> field "sustain" (value e) `shouldBe` Just 0.01) kickEvs
 
+    it "a held sub note ends where the chord selection rests" $ do
+      let two    = fromChords [[0,4,7],[5,9,0]]
+          kin2   = Kinetics (pure 1.0) (pure 1.0) (pure two) [two] 0 0 0 0 (const True) (pure 0) (sig id) silence
+          -- one note every two bars, held until the next, with nothing struck
+          -- between to end it: the second bar of the selection is a rest
+          held sel = subKick (pure 1.0) (kin2, warp sel) fund (1, "[1]/2", "~", "~")
+          spans sel = [ (start (wholeOrPart e), stop (wholeOrPart e)) | e <- queryArc (held sel) (Arc 0 16), eventHasOnset e, isSub e ]
+      spans "[1 2]/2" `shouldBe` [(0, 8), (8, 16)]
+      spans "[1 ~]/2" `shouldBe` [(0, 4), (8, 12)]
+
     it "sub notes sit in the sub register (below the MIDI-24 kick)" $ do
       subEvs `shouldSatisfy` (not . null)
       [ p | e <- subEvs, Just p <- [field "note" (value e)] ] `shouldSatisfy` all (< (-36))
 
   describe "subKick' kinetics lists" $ do
     let prog    = fromChords [[0,4,7]]
-        kAt x   = (Kinetics (pure x) (pure 1.0) (pure prog) [prog] 0 0 (const True) (pure 0) (sig id) silence, pure 1 :: Pattern Int)
+        kAt x   = (Kinetics (pure x) (pure 1.0) (pure prog) [prog] 0 0 0 0 (const True) (pure 0) (sig id) silence, pure 1 :: Pattern Int)
         num v   = case v of { VF x -> Just x; VN x -> Just (realToFrac x); _ -> Nothing }
         field f vm = Map.lookup f vm >>= num
         isSub e = case field "note" (value e) of
@@ -125,15 +156,40 @@ spec = describe "Groove Interface" $ do
       onsets (p 0.2) `shouldBe` [0, 2, 4, 6]
       onsets (p 0.9) `shouldBe` [0, 1, 2, 3, 4, 5, 6, 7]
 
-    it "walks the max-length list: held (manual-off only) below, one cycle above" $ do
+    it "walks the max-length list: held to the next note below, one cycle above" $ do
       let p x = subKick' (pure 1.0) (kAt x) fund ([1, 1/4], ["1*2"], ["~"], ["~"])
       spans (p 0.9) `shouldBe` [(0,1), (2,3), (4,5), (6,7)]
-      spans (p 0.2) `shouldSatisfy` (\ss -> map fst ss == [0, 2, 4, 6] && all (\(s0, e0) -> e0 - s0 > 1) ss)
+      -- a length of 1 is no limit of the note's own: it sounds until the
+      -- next sub note, and no two are ever held at once
+      spans (p 0.2) `shouldBe` [(0,2), (2,4), (4,6), (6,8)]
+
+    it "a note's end is its own: the next off, the next note, or its own length" $ do
+      -- onsets at 0, 3/4 and 3/2; a manual off on the second beat (cycle 1);
+      -- each note may last a beat
+      let p = subKick (pure 1.0) (kAt 0.7) fund (1/4, "[1(3,8) . ~]", "[0 1 0 0]", "~")
+      take 3 (spans p) `shouldBe`
+        [ (0, 3/4)      -- stopped by the note that follows it
+        , (3/4, 1)      -- stopped by the manual off
+        , (3/2, 5/2) ]  -- runs its full beat: the off before it is not its own
+
+    it "a manual off stops a held note before the next one is struck" $ do
+      let p = subKick (pure 1.0) (kAt 0.7) fund (1, "1*2", "[0 0 0 1]", "~")
+      take 2 (spans p) `shouldBe` [(0, 2), (2, 3)]
+
+    it "no two sub notes ever sound at once" $ do
+      let surfaces = [ (1/4,  "[1(3,8) . ~]", "[0 1 0 0]")
+                     , (1,    "[1]/2",        "[~]")
+                     , (1/2,  "[1(3,8)]/2",   "[~ ~ ~ 1]/2")
+                     , (1/16, "1*8",          "~") ]
+          overlaps ss = [ (x, y) | (x@(_, e0), y@(s1, _)) <- zip ss (drop 1 ss), e0 > s1 ]
+      mapM_ (\(m, on, off) ->
+               overlaps (spans (subKick (pure 1.0) (kAt 0.7) fund (m, on, off, "~"))) `shouldBe` [])
+            surfaces
 
     it "lists have independent grids (2-item onsets vs 3-item kick at k 0.5)" $ do
       let p = subKick' (pure 1.0) (kAt 0.5) fund ([1/4], ["1*2", "1*4"], ["~"], ["[~]", "1*2", "1*4"])
-      onsets p `shouldBe` [0, 2, 4, 6]   -- 0.5 is a boundary: lower window
-      kicks  p `shouldBe` [0, 2, 4, 6]   -- (1/3, 2/3]: middle item
+      onsets p `shouldBe` [0, 1, 2, 3, 4, 5, 6, 7]   -- 0.5 is an edge: the upper window
+      kicks  p `shouldBe` [0, 2, 4, 6]               -- [1/3, 2/3): middle item
 
   describe "noteoff (note-length truncate)" $ do
     let spans p = [ (start w, stop w - start w)

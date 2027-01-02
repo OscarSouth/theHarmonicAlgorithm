@@ -65,7 +65,7 @@ import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, beatsPerBar, inBand)
 
 -- The lane every RC-10R message rides: channel 10, consumed by the X3.
 rcLane :: Pattern ValueMap
-rcLane = ch 10
+rcLane = ch (10 :: Int)
 
 -- A raw control-change value (0-127) on the lane.
 ccRaw :: Pattern Double -> Pattern Double -> ControlPattern

@@ -35,11 +35,50 @@ module Harmonic.Interface.Tidal.Utils (
     pump,
     -- * Monophony
     mono', retrig,
+
+    -- * Before a pattern is sent
+    unplayable,
 ) where
 
+import Control.Exception (SomeException, evaluate, try)
 import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
 import Sound.Tidal.Context
+
+-- | Why a pattern cannot be played from @now@, or Nothing when it can: what
+-- it is about to play is asked for and every time and value in it made,
+-- here, on the caller's thread.
+--
+-- Tidal answers an error raised while it plays by stepping every stream back
+-- to what it held before, the clock among them, so an error has to be met
+-- before the pattern is sent. What is asked for is the cycle in play and
+-- the four that follow now, or the piece's first bar when the count-in is
+-- still running (a piece is sent during its count-in, before cycle 0). A
+-- bar's length reaches every line of a stack that plays in it, and with them
+-- the voicings and walks each line prepares when it is first asked: work
+-- that would otherwise fall to the clock's thread. The instant Tidal
+-- itself asks for before it installs a pattern is asked for too. An error
+-- in a later bar is not met here.
+unplayable :: Time -> ControlPattern -> IO (Maybe String)
+unplayable now pat = do
+  r <- try (evaluate (foldr (seq . made . queryArc pat) () asked))
+  pure (either (\e -> Just (takeWhile (/= '\n') (show (e :: SomeException)))) (const Nothing) r)
+  where
+    ahead = max 0 now
+    asked = [Arc 0 0, Arc now (now + 1), Arc ahead (ahead + 4)]
+    made = foldr (\e rest -> span_ (whole e) `seq` start (part e) `seq` stop (part e) `seq` Map.foldr (seq . whnf) rest (value e)) ()
+    span_ = maybe () (\w -> start w `seq` stop w `seq` ())
+    whnf v = case v of
+      VS x    -> length x
+      VF x    -> x `seq` 0
+      VN x    -> unNote x `seq` 0
+      VR x    -> x `seq` 0
+      VI x    -> x `seq` 0
+      VB x    -> x `seq` 0
+      VX x    -> length x
+      VList x -> sum (map whnf x)
+      _       -> 0
 
 -- | Transpose by whole octaves. @oct 1@ is up an octave, @oct (-1)@ down.
 -- The shift is a pattern, so it can move across the cycle: @|+ oct "[0 1]*2"@.
@@ -115,13 +154,17 @@ swing16 x = swingBy (x - 0.5) 2
 -- divided evenly among the elements, so a knob sweeps through them in order.
 -- An empty list is silence.
 --
+-- A control that sits exactly on a step (a button sending 0.7 of ten) arrives
+-- a hair under it, single precision being what controllers send, so a step is
+-- reached a millionth of itself early.
+--
 -- @, over qlink1 [flow, grid, lite]@
 over :: Pattern Double -> [a] -> Pattern a
 over _ [] = silence
 over ctrl xs =
   let count = length xs
       step  = 1 / fromIntegral count
-  in fmap (\x -> xs !! max 0 (floor (min (fromIntegral (count - 1)) (x / step)))) ctrl
+  in fmap (\x -> xs !! max 0 (floor (min (fromIntegral (count - 1)) (x / step + 1e-6)))) ctrl
 
 -- | Operator form of 'over'.
 (-->) :: Pattern Double -> [a] -> Pattern a

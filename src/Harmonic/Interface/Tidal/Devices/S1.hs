@@ -57,18 +57,18 @@ module Harmonic.Interface.Tidal.Devices.S1
   ) where
 
 import Sound.Tidal.Context
-import Harmonic.Interface.Tidal.Instruments (ch)
+import Harmonic.Interface.Tidal.Instruments (ch, ccLevel)
 import Harmonic.Interface.Tidal.Utils (pump)
 
 -- A MIDI control-change line: a 0-1 value on the wire's 0-127 range. Tidal's
 -- own @cc@ is a SuperDirt string parameter, a different thing entirely, so
 -- this stays local rather than becoming an ambiguous export.
 ctl :: Pattern Double -> Pattern Double -> ControlPattern
-ctl num v = control (v * 127) # midicmd "control" # ctlNum num
+ctl num v = control (ccLevel <$> v) # midicmd "control" # ctlNum num
 
 -- | The S-1 listens on MIDI channel 13.
 s1chan :: Pattern ValueMap
-s1chan = ch 13
+s1chan = ch (13 :: Int)
 
 -- | Select a pattern by raw program number.
 s1prog :: Pattern Double -> ControlPattern

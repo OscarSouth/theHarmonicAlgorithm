@@ -36,11 +36,16 @@ import qualified System.Random.MWC.Distributions as Dist
 -- worst-ranked element, and draws past the end are re-drawn (truncation
 -- by rejection) rather than clamped, for the same reason. The cap only
 -- ever lowers the target — a large pool never has its reach extended.
+--
+-- The pool must hold at least one candidate: an empty pool has no index
+-- to return, and is refused by name instead of handing back -1.
 gammaIndexScaledWith :: GenIO    -- ^ Shared random generator
                      -> Double   -- ^ Entropy (>= 0; 10x the target rank)
                      -> Int      -- ^ Pool size (e.g., 30)
                      -> IO Int
-gammaIndexScaledWith gen entropy poolSize = go (8 :: Int)
+gammaIndexScaledWith gen entropy poolSize
+  | poolSize <= 0 = error "gammaIndexScaledWith: empty candidate pool"
+  | otherwise     = go (8 :: Int)
   where
     shape = max 0.01 (min (10 * max 0 entropy + 0.5)
                           (fromIntegral poolSize - 1))

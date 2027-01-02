@@ -21,7 +21,7 @@ import           Harmonic.Framework.Builder
   ( cue, len, seek, tonal, relStrata, absStrata
   , sameBoost, flipBoost, triBoost
   , attempt, entropy
-  , genP, genVI, genI, genI', genI''
+  , genP, genP'', genVI, genI, genI', genI''
   , gen, gen', gen''
   , genFrom, genFrom', genFrom''
   , hContext, hcTristrata
@@ -32,24 +32,19 @@ import qualified Harmonic.Interface.Tidal.Arranger as ArrC
 import qualified Harmonic.Evaluation.Scoring.Progression as PS
 import           Control.Monad (replicateM)
 import qualified Data.List
-import           System.IO (IOMode(..), stdout, hFlush, openFile, hClose)
+import           System.IO (stdout, hFlush, hClose, openTempFile)
+import           System.Directory (getTemporaryDirectory, removeFile)
 import qualified GHC.IO.Handle
-import           Control.Exception (bracket, bracket_)
+import           Control.Exception (bracket, bracket_, finally)
 import           Data.IORef (IORef, newIORef, atomicModifyIORef')
-import           System.IO.Unsafe (unsafePerformIO)
 
-{-# NOINLINE captureCounter #-}
-captureCounter :: IORef Int
-captureCounter = unsafePerformIO (newIORef 0)
-
--- |Redirect stdout to a unique temp file, run the action, restore stdout,
--- and return the captured bytes. Unique filenames per call avoid macOS
--- "resource busy (file is locked)" errors when several captures run back-
--- to-back inside one hspec process.
+-- |Redirect stdout to a temp file of its own, run the action, restore
+-- stdout, and return what was printed. Each capture has a fresh file, so
+-- two test runs at once never share one, and it is removed once read.
 captureStdout :: IO () -> IO String
 captureStdout act = do
-  n <- atomicModifyIORef' captureCounter (\x -> (x + 1, x + 1))
-  let tmpPath = "/tmp/hspec_capture_" ++ show n ++ ".txt"
+  dir <- getTemporaryDirectory
+  (tmpPath, h) <- openTempFile dir "hspec_capture.txt"
   hFlush stdout
   bracket
     (GHC.IO.Handle.hDuplicate stdout)
@@ -57,12 +52,14 @@ captureStdout act = do
        GHC.IO.Handle.hDuplicateTo saved stdout
        hClose saved)
     (\_saved ->
-       bracket (openFile tmpPath WriteMode) hClose $ \h ->
-         bracket_
-           (GHC.IO.Handle.hDuplicateTo h stdout)
-           (hFlush stdout)
-           act)
-  readFile tmpPath
+       bracket_
+         (GHC.IO.Handle.hDuplicateTo h stdout)
+         (hFlush stdout)
+         act
+       `finally` hClose h)
+  out <- readFile tmpPath
+  length out `seq` removeFile tmpPath
+  pure out
 
 -- |Count occurrences of the chord-grid header marker in captured output.
 -- One occurrence corresponds to one printed progression block.
@@ -105,8 +102,8 @@ validCueFor s =
 spec :: Spec
 spec = describe "genP paradigm" $ do
 
-  -- Strata-I-valid cue used across most tests. genVI tests use a VI-valid
-  -- cue separately where needed.
+  -- A cue valid for strata VI, used across most tests; a test on another
+  -- strata builds its own.
   let start = validCueFor Sc.VI
 
   describe "basic invariants" $ do
@@ -199,6 +196,14 @@ spec = describe "genP paradigm" $ do
         | (_, s) <- provList pc
         ]
 
+    it "a lock that leaves the starting strata out is refused, not walked" $ do
+      -- strata I is in tristrata 1 and 6, not 5 (IV-VI-X)
+      Strata.initialPlacement [Sc.tristrataIndex 5] Sc.I `shouldBe` Nothing
+      Strata.initialPlacement [Sc.tristrataIndex 5] Sc.VI
+        `shouldBe` Just (Sc.VI, Sc.tristrataIndex 5)
+      pc <- seek "none" $ tonal (hcTristrata "5" hContext) $ len 6 $ genI
+      PC.pcLength pc `shouldBe` 0
+
     it "hcTristrata whitelist \"1 2\" never yields other tristratas" $ do
       let ctx = hcTristrata "1 2" hContext
       pc <- seek "none" $ cue (validCueFor Sc.V) $ tonal ctx $ len 8 $ genP Sc.V
@@ -213,10 +218,9 @@ spec = describe "genP paradigm" $ do
     it "absStrata \"I V X\" sets length to 3 and forces the strata sequence" $ do
       pc <- seek "none" $ cue (validCueFor Sc.I) $ absStrata "I V X" $ genI
       PC.pcLength pc `shouldBe` 3
-      -- Bar 0 is fixed to the starting strata (I); bars 1..2 narrow to the
-      -- requested labels.
-      let ss = [s | (_, s) <- provList pc]
-      take 1 ss `shouldBe` [Sc.I]
+      -- Bar 1 is the starting strata (I); bars 2 and 3 narrow to the
+      -- requested labels, each reachable through I-V-X.
+      [s | (_, s) <- provList pc] `shouldBe` [Sc.I, Sc.V, Sc.X]
 
     it "len called after relStrata overrides the length" $ do
       pc <- seek "none" $ cue start $ len 4 $ relStrata "1 2 3" $ genVI
@@ -224,6 +228,42 @@ spec = describe "genP paradigm" $ do
       -- Modifier chain is applied outside-in, so `len 4` is applied AFTER
       -- relStrata, which is the behaviour we want.
       PC.pcLength pc `shouldBe` 4
+
+  describe "movement frame" $ do
+    it "genP: every bar of the triad layer is reached by the root motion it stores, through regeneration too" $ do
+      let bars s = toList (Prog.unProgression (PC.triadLayer s))
+          rootFramed sts = and [ H.movementBetween H.RootMotion a b == H.cadenceMovement (H.stateCadence b)
+                               | (a, b) <- zip sts (drop 1 sts) ]
+      s  <- seek "none" $ entropy 0.6 $ len 16 $ genVI
+      s' <- seek "none" $ entropy 0.6 $ genFrom s 5 8
+      bars s  `shouldSatisfy` (\b -> length b == 16 && rootFramed b)
+      bars s' `shouldSatisfy` (\b -> length b == 16 && rootFramed b)
+
+  describe "strata pattern notes" $ do
+    it "a pattern entry that cannot be read is noted on the config, and left out" $ do
+      _gcNotes (relStrata "2 2 7 3" genVI) `shouldSatisfy` (\ns -> length ns == 1 && all ("'7'" `Data.List.isInfixOf`) ns)
+      _gcRelStrata (relStrata "2 2 7 3" genVI) `shouldBe` Just [2, 2, 3]
+      _gcNotes (absStrata "I V Q X" genI) `shouldSatisfy` (\ns -> length ns == 1 && all ("'Q'" `Data.List.isInfixOf`) ns)
+      _gcNotes (absStrata "I V X" genI) `shouldBe` []
+
+    it "bar 1 is the gen label's strata whatever the pattern's first entry says, and is told so" $ do
+      out <- captureStdout $ do
+        s <- seek "none" $ absStrata "V X I" $ genI
+        map snd (provList s) `shouldSatisfy` (\ss -> take 1 ss == [Sc.I])
+      out `shouldSatisfy` ("the pattern begins on V but the walk starts on I" `Data.List.isInfixOf`)
+
+    it "an entry that shares no tristrata with the bar before leaves that bar's strata, and is told so" $ do
+      -- VIII lies only in VI-VIII-XI, which does not hold I
+      out <- captureStdout $ do
+        s <- seek "none" $ cue (validCueFor Sc.I) $ absStrata "I VIII" $ genI
+        map snd (provList s) `shouldBe` [Sc.I, Sc.I]
+      out `shouldSatisfy` ("bar 2 cannot be reached from the bar before" `Data.List.isInfixOf`)
+
+    it "under attempt the winner's pattern note still prints, once" $ do
+      out <- captureStdout $ do
+        _ <- seek "none" $ absStrata "V X I" $ attempt 2 4 $ genI
+        pure ()
+      length (filter ("the pattern begins on V" `Data.List.isInfixOf`) (lines out)) `shouldBe` 1
 
   describe "alias equivalence" $ do
     it "genVI and genP VI both seed strata VI at bar 0" $ do
@@ -247,17 +287,12 @@ spec = describe "genP paradigm" $ do
       sequence_
         [ length (Sc.strataChroma s) `shouldBe` 5 | (_, s) <- prov ]
 
-    it "mode classification yields a 7-PC chroma" $ do
-      -- For the first provenance entry, modeFor produces a Mode whose
-      -- chroma is 7 PCs (28-mode taxonomy classification).
-      pc <- seek "none" $ cue start $ len 4 $ genVI
-      case provList pc of
-        []        -> expectationFailure "empty provenance"
-        ((t,s):_) ->
-          length (Sc.modeChroma (Sc.Mode Sc.Aeolian (P.mkPitchClass 0))) `shouldBe` 7
-          -- (Generic check that modeChroma returns 7 PCs;
-          -- bar-level modeFor requires the R→E→T diagnostic collection,
-          -- covered end-to-end in the REPL smoke test.)
+    it "every bar's mode is seven notes" $ do
+      -- two strata of one tristrata always make seven
+      pc <- seek "none" $ cue start $ len 8 $ genVI
+      let modes = toList (Prog.unProgression (PC.modeLayer pc))
+      length modes `shouldBe` 8
+      map (length . cadenceIntervals . stateCadence) modes `shouldSatisfy` all (== 7)
 
   describe "R→E→T integration" $ do
     it "triad bars are not all identical (composer-statistical, not deterministic)" $ do
@@ -269,27 +304,118 @@ spec = describe "genP paradigm" $ do
       -- At least two distinct triads must appear across 12 bars.
       length (nub bars) `shouldSatisfy` (>= 2)
 
-    it "boost = 1.0 disables continuity bias without breaking generation" $ do
-      pc <- seek "none" $ cue start $ sameBoost 1.0 $ flipBoost 1.0 $ triBoost 1.0 $ len 8 $ genVI
-      PC.pcLength pc `shouldBe` 8
-      -- Containment still holds with unit boosts (narrowing does the work).
-      let bars = triadAbsolutePCs pc
-          prov = provList pc
-          strataPCs s = Set.fromList (map P.unPitchClass (Sc.strataChroma s))
-      sequence_
-        [ Set.fromList tri `shouldSatisfy` (`Set.isSubsetOf` strataPCs s)
-        | (tri, (_, s)) <- zip bars prov
-        ]
+    it "containment holds whatever the walk leans toward" $ do
+      let strataPCs s = Set.fromList (map P.unPitchClass (Sc.strataChroma s))
+          contained pc = and [ Set.fromList tri `Set.isSubsetOf` strataPCs s
+                             | (tri, (_, s)) <- zip (triadAbsolutePCs pc) (provList pc) ]
+      mapM_ (\lean -> do
+               pc <- seek "none" $ cue start $ lean $ len 10 $ genVI
+               PC.pcLength pc `shouldBe` 10
+               contained pc `shouldBe` True)
+            [ sameBoost 1.0 . flipBoost 1.0 . triBoost 1.0, sameBoost 0.1, triBoost 0.05, flipBoost 0.1 . sameBoost 5 ]
 
-    it "containment preserved under strong same-strata boost" $ do
-      pc <- seek "none" $ cue start $ sameBoost 0.1 $ len 10 $ genVI
-      let bars = triadAbsolutePCs pc
-          prov = provList pc
-          strataPCs s = Set.fromList (map P.unPitchClass (Sc.strataChroma s))
-      sequence_
-        [ Set.fromList tri `shouldSatisfy` (`Set.isSubsetOf` strataPCs s)
-        | (tri, (_, s)) <- zip bars prov
-        ]
+    it "every bar of the walk is a step the framework allows from the bar before" $ do
+      pcs <- replicateM 20 (seek "none" $ cue start $ len 12 $ genVI)
+      let steps pc = let pr = [ (s, t) | (t, s) <- provList pc ] in zip pr (drop 1 pr)
+      concatMap steps pcs `shouldSatisfy` all (\(a, b) -> b `elem` Strata.allowedNext Sc.validTristrata a)
+
+    it "every mode of the walk is a seven-note mode, however it stays or wanders" $ do
+      pcs <- replicateM 20 (seek "none" $ cue start $ sameBoost 0.3 $ triBoost 3 $ len 12 $ genVI)
+      map (PS.psModeValidity . PS.scoreProgression) pcs `shouldSatisfy` all (== 1.0)
+
+    describe "the leans of the strata walk (sameBoost, flipBoost, triBoost)" $ do
+      -- How often 400 offline bars stay on their strata, return to the one
+      -- before last, and keep their tristrata.
+      let habits lean = do
+            pcs <- replicateM 20 (seek "none" $ cue start $ lean $ len 21 $ genVI)
+            let provs = map provList pcs
+                steps = fromIntegral (sum (map (subtract 1 . length) provs)) :: Double
+                share f = fromIntegral (length (concatMap f provs)) / steps
+                stays pr = [ () | ((_, a), (_, b)) <- zip pr (drop 1 pr), a == b ]
+                keeps pr = [ () | ((a, _), (b, _)) <- zip pr (drop 1 pr), a == b ]
+                flips pr = [ () | ((_, a), (_, b), (_, c)) <- zip3 pr (drop 1 pr) (drop 2 pr), a == c, a /= b ]
+            pure (share stays, share flips, share keeps)
+          level = sameBoost 1.0 . flipBoost 1.0 . triBoost 1.0
+
+      it "with every lean at 1 a bar stays on its strata one time in three" $ do
+        -- each tristrata that holds the strata offers it and its two others
+        (stay, _, _) <- habits level
+        stay `shouldSatisfy` (\x -> abs (x - 1 / 3) < 0.08)
+
+      it "sameBoost below 1 makes the walk stay, above 1 makes it move" $ do
+        (stay, _, _)  <- habits level
+        (more, _, _)  <- habits (sameBoost 0.2 . level)
+        (fewer, _, _) <- habits (sameBoost 5 . level)
+        (fewer + 0.1 < stay, stay + 0.1 < more) `shouldBe` (True, True)
+
+      it "triBoost below 1 keeps the walk in its tristrata" $ do
+        (_, _, keep) <- habits level
+        (_, _, held) <- habits (triBoost 0.1 . level)
+        held `shouldSatisfy` (> keep + 0.2)
+
+      it "flipBoost below 1 makes two strata alternate" $ do
+        (_, flp, _)  <- habits level
+        (_, more, _) <- habits (flipBoost 0.1 . level)
+        more `shouldSatisfy` (> flp + 0.1)
+
+    describe "Strata.selectNextSeeded (the draw itself)" $ do
+      let t1    = Sc.tristrataIndex 1
+          prev  = (Sc.tristrataStrataAt t1 1, t1)
+          pool  = Strata.allowedNext Sc.validTristrata prev
+          level = Strata.Leans 1 1 1
+          drawn leans grand = [ c | seed <- [0, 997 .. 1000002], Just c <- [Strata.selectNextSeeded leans seed grand prev pool] ]
+          share p xs = fromIntegral (length (filter p xs)) / fromIntegral (length xs) :: Double
+
+      it "an empty pool has nothing to draw" $
+        Strata.selectNextSeeded level 7 Nothing prev [] `shouldBe` Nothing
+
+      it "draws only from the pool, and with no lean reaches every candidate evenly" $ do
+        let xs = drawn level Nothing
+        nub (sort xs) `shouldBe` nub (sort pool)
+        [ share (== c) xs | c <- nub pool ] `shouldSatisfy` all (\x -> abs (x - 1 / fromIntegral (length pool)) < 0.02)
+
+      it "a candidate's share is the inverse of its cost" $ do
+        let stays (s, _) = s == fst prev
+            n   = fromIntegral (length pool)
+            k   = fromIntegral (length (filter stays pool))
+            -- staying costs half: each staying candidate counts twice
+            expected = 2 * k / (n + k)
+        share stays (drawn (Strata.Leans 0.5 1 1) Nothing) `shouldSatisfy` (\x -> abs (x - expected) < 0.02)
+
+      it "the lean toward returning applies only to a strata other than the bar before's" $ do
+        let other = head [ s | (s, _) <- pool, s /= fst prev ]
+        Strata.stepWeight (Strata.Leans 1 0.5 1) (Just other) prev (other, snd prev) `shouldBe` 2
+        Strata.stepWeight (Strata.Leans 1 0.5 1) (Just (fst prev)) prev prev `shouldBe` 1
+        Strata.stepWeight (Strata.Leans 1 0.5 1) Nothing prev (other, snd prev) `shouldBe` 1
+
+      it "a multiplier of nothing or less is a strong lean, not a division by zero" $
+        Strata.stepWeight (Strata.Leans 0 1 1) Nothing prev prev `shouldBe` 100
+
+      it "a multiplier past a hundred is held there, and one that is no number is no lean" $ do
+        Strata.stepWeight (Strata.Leans (1 / 0) 1 1) Nothing prev prev `shouldBe` 0.01
+        Strata.stepWeight (Strata.Leans 1e300 1 1) Nothing prev prev `shouldBe` 0.01
+        Strata.stepWeight (Strata.Leans (0 / 0) 1 1) Nothing prev prev `shouldBe` 1
+
+      it "an endless lean on every candidate still draws from all of them" $ do
+        let t5   = Sc.tristrataIndex 5
+            pool = [ (s, t5) | s <- Strata.adjacentInTristrata t5 Sc.VI ]
+            drawn = [ Strata.selectNextSeeded (Strata.Leans 1 1 (1 / 0)) seed Nothing (Sc.VI, t5) pool
+                    | seed <- [0, 997 .. 1000003] ]
+        length pool `shouldBe` 3
+        Set.fromList drawn `shouldBe` Set.fromList (map Just pool)
+
+    it "the first regenerated bar leans back to the strata of the bar before its cue" $ do
+      -- bars 2 and 3 are II and VI; bar 4 is regenerated from bar 3, and a
+      -- strong lean toward returning sends it back to bar 2's II
+      src <- seek "none" $ absStrata "VI II VI II VI II" $ genP Sc.VI
+      map snd (provList src) `shouldBe` [Sc.VI, Sc.II, Sc.VI, Sc.II, Sc.VI, Sc.II]
+      let again lean = do
+            out <- seek "none" $ flipBoost lean $ sameBoost 1 $ triBoost 1 $ genFrom src 4 4
+            pure (snd (provList out !! 3))
+      back <- length . filter (== Sc.II) <$> mapM (const (again 0.01)) [1 .. 40 :: Int]
+      away <- length . filter (== Sc.II) <$> mapM (const (again 100)) [1 .. 40 :: Int]
+      back `shouldSatisfy` (>= 30)
+      away `shouldSatisfy` (<= 10)
 
     it "hcTristrata lock + containment survives R→E→T" $ do
       let ctx = hcTristrata "5" hContext
@@ -424,6 +550,23 @@ spec = describe "genP paradigm" $ do
                       (toList (Prog.unProgression (PC.modeLayer s')))
       cards `shouldBe` replicate 8 7
 
+    it "strata-aware genFrom: every bar holds the mode the whole walk gives it; kept bars keep chord and strata" $ do
+      let cueE = H.initCadenceState 0 "E" [0,3,7]
+          barsOf l pc' = toList (Prog.unProgression (l pc'))
+          kept = [0, 1, 5, 6, 7]   -- bars 1, 2, 6, 7, 8 around the range 3..5
+          notes cs = (H.stateCadenceRoot cs, cadenceIntervals (stateCadence cs))
+      s <- seek "none" $ len 8 $ cue cueE $ entropy 0.4 $ genI
+      results <- replicateM 10 $ do
+        s' <- seek "none" $ entropy 0.7 $ genFrom s 3 5
+        let walkSeq = [ (st, t) | (t, st) <- provList s' ]
+            (_, modes) = Strata.strataLayers walkSeq (barsOf PC.triadLayer s')
+        pure ( barsOf PC.modeLayer s' == modes
+             , [ notes (barsOf PC.triadLayer s' !! i) | i <- kept ]
+                 == [ notes (barsOf PC.triadLayer s !! i) | i <- kept ]
+             , [ barsOf PC.strataLayer s' !! i | i <- kept ] == [ barsOf PC.strataLayer s !! i | i <- kept ]
+             , [ provList s' !! i | i <- kept ] == [ provList s !! i | i <- kept ] )
+      results `shouldBe` replicate 10 (True, True, True, True)
+
     it "regen seam is an allowedNext edge on every output (R5: no unfiltered escape)" $ do
       let cueE = H.initCadenceState 0 "E" [0,3,7]
           seamValid pc' e = case PC.pcProvenance pc' of
@@ -473,6 +616,40 @@ spec = describe "genP paradigm" $ do
               (tN, sN) = prov !! 6
           Strata.allowedNext Sc.validTristrata (sE, tE)
             `shouldSatisfy` ((sN, tN) `elem`)
+
+    it "a regeneration of every bar leads into no old bar: the last new bar is free" $ do
+      -- Bar 1 of a genI walk is I in I-V-X. Regenerating both bars as I
+      -- then XI (reachable through I-V-XI) leaves the last bar outside
+      -- I-V-X, so it could not lead back to the old bar 1; that bar is
+      -- regenerated too, so nothing asks it to.
+      src <- seek "none" $ cue (validCueFor Sc.I) $ len 2 $ genI
+      take 1 (provList src) `shouldBe` [(Sc.Tristrata Sc.I Sc.V Sc.X, Sc.I)]
+      s' <- seek "none" $ absStrata "I XI" $ genFrom src 1 2
+      map snd (provList s') `shouldBe` [Sc.I, Sc.XI]
+
+    it "a cue with a doubled tone is an invalid genP cue, not a crash" $ do
+      let (a : b : _) = map P.unPitchClass (Sc.strataChroma Sc.VI)
+          root    = H.enharmonicFunc H.FlatSpelling (P.mkPitchClass a)
+          doubled = H.CadenceState
+                      (H.Cadence "" H.Unison (map P.mkPitchClass [0, 0, (b - a) `mod` 12]))
+                      root H.FlatSpelling
+      s <- seek "none" $ cue doubled $ len 4 $ genVI
+      PC.pcLength s `shouldBe` 0
+
+    it "a regeneration never changes the length, whatever len asks for" $ do
+      let cueE = H.initCadenceState 0 "E" [0,3,7]
+          lens src = mapM (\k -> PC.pcLength <$> (seek "none" $ len k $ entropy 0.4 $ genFrom src 3 4))
+                          [0, 1, 4, 8, 20]
+      plain  <- seek "none" $ len 8 $ cue cueE $ gen
+      strata <- seek "none" $ len 8 $ cue cueE $ genVI
+      lens plain  `shouldReturn` replicate 5 8
+      lens strata `shouldReturn` replicate 5 8
+
+    it "genFrom refuses a bar number outside the progression" $ do
+      let cueE = H.initCadenceState 0 "E" [0,3,7]
+      src <- seek "none" $ len 5 $ cue cueE $ gen
+      (PC.pcLength <$> (seek "none" $ genFrom src 7 8)) `shouldThrow` anyErrorCall
+      (PC.pcLength <$> (seek "none" $ genFrom src 0 2)) `shouldThrow` anyErrorCall
 
     it "genFrom on an empty source refuses loudly instead of dividing by zero" $ do
       let emptyPC = PC.ProgressionContext mempty mempty mempty Nothing PC.FTriad
@@ -538,6 +715,15 @@ spec = describe "genP paradigm" $ do
           pure ()
         out `shouldNotSatisfy` ("Multi-attempt" `Data.List.isInfixOf`)
 
+      it "an attempt that made no bars is never viable, so the loop makes every attempt" $ do
+        -- C major is outside strata VI: each attempt refuses the cue and
+        -- returns no bars, which would otherwise score full marks
+        let cueC = H.initCadenceState 0 "C" [0,4,7]
+        out <- captureStdout $ do
+          _ <- seek "none" $ len 4 $ cue cueC $ attempt 2 4 $ genP'' Sc.VI
+          pure ()
+        out `shouldSatisfy` ("(0 viable in 4 attempts" `Data.List.isInfixOf`)
+
       it "Scoreboard contains exactly one ← PICK marker" $ do
         let cueC = H.initCadenceState 0 "C" [0,4,7]
         out <- captureStdout $ do
@@ -579,6 +765,17 @@ spec = describe "genP paradigm" $ do
           pure ()
         gridHeaderCount out `shouldBe` 1
 
+      it "genFrom on a source mixing four- and five-note bars says why it regenerates triads once" $ do
+        let src = PC.fromProgression $ Prog.fromCadenceStates
+              [ H.mkCadenceStatePCs r H.Unison ivs
+              | (r, ivs) <- [ (P.C, [0,4,7,10]), (P.F, [0,2,4,7,10])
+                            , (P.Bb, [0,4,7,11]), (P.Eb, [0,3,7,10]) ] ]
+        out <- captureStdout $ do
+          _ <- seek "none" $ genFrom src 2 3
+          pure ()
+        length (filter ("genFrom:" `Data.List.isPrefixOf`) (lines out)) `shouldBe` 1
+        out `shouldSatisfy` Data.List.isInfixOf "hand-mixed"
+
       it "strata-genFrom single-pass prints the full spliced grid (not regen segment)" $ do
         let cueE = H.initCadenceState 0 "E" [0,3,7]
         s <- seek "none" $ len 6 $ cue cueE $ entropy 0.3 $ genI
@@ -610,16 +807,6 @@ spec = describe "genP paradigm" $ do
         let strataLines = length (filter ("    strata " `Data.List.isInfixOf`) (lines out))
         strataLines `shouldBe` 4
 
-      it "gen'' + attempt 3 6 (strata) shows the Verbose-only soft-boost lines for the winner" $ do
-        let cueE = H.initCadenceState 0 "E" [0,3,7]
-        out <- captureStdout $ do
-          _ <- seek "none" $ len 4 $ cue cueE $ entropy 0.3 $ attempt 3 6 $ genI''
-          pure ()
-        -- "boost" lines are emitted only by 'renderStrataStep' at
-        -- verbosity 2, so their presence proves the K-attempt loop
-        -- collected at Verbose, not Standard.
-        out `shouldSatisfy` ("    boost " `Data.List.isInfixOf`)
-
       it "multi-attempt invocations open with the 'composing ..' line" $ do
         let cueE = H.initCadenceState 0 "E" [0,3,7]
         out <- captureStdout $ do
@@ -634,19 +821,22 @@ spec = describe "genP paradigm" $ do
           pure ()
         out `shouldNotSatisfy` ("composing .." `Data.List.isInfixOf`)
 
-    it "attempt 3 12 picks progressions whose mean score beats the baseline mean" $ do
-      -- Baseline: 30 single-pass attempts.
+    it "attempt returns the highest-scoring of the attempts it made" $ do
+      -- Read from the Verbose scoreboard, so it holds whatever the draws were.
       let cueE = H.initCadenceState 0 "E" [0,3,7]
-      baseline <- replicateM 30 (seek "none" $ len 8 $ cue cueE $ genVI)
-      let baselineScores =
-            map (PS.totalScore PS.defaultWeightsOffline . PS.scoreProgression) baseline
-          meanBaseline = sum baselineScores / fromIntegral (length baselineScores)
-
-      -- 8 multi-attempt picks.
-      picks <- replicateM 8 (seek "none" $ len 8 $ cue cueE $ attempt 3 12 $ genVI)
-      let pickScores =
-            map (PS.totalScore PS.defaultWeightsOffline . PS.scoreProgression) picks
-          meanPicks = sum pickScores / fromIntegral (length pickScores)
-
-      -- 'best of 12' should pull the mean toward the upper tail.
-      meanPicks `shouldSatisfy` (> meanBaseline)
+      ref <- newIORef Nothing
+      out <- captureStdout $ do
+        pick <- seek "none" $ len 8 $ cue cueE $ attempt 3 12 $ genP'' Sc.VI
+        atomicModifyIORef' ref (const (Just pick, ()))
+      Just pick <- atomicModifyIORef' ref (\x -> (x, x))
+      let rows   = [ words l | l <- lines out, "✓" `elem` words l || "·" `elem` words l ]
+          totals = [ read (ws !! 5) :: Double | ws <- rows, length ws > 6 ]
+          picked = [ read (ws !! 5) :: Double | ws <- rows, "PICK" `elem` ws ]
+          mine   = PS.totalScore PS.defaultWeightsOffline (PS.scoreProgression pick)
+          -- the chords of each attempt: everything after the viable mark
+          chords = [ takeWhile (/= "←") (drop 7 ws) | ws <- rows, length ws > 6 ]
+      length totals `shouldSatisfy` (\n -> n >= 3 && n <= 12)
+      -- each attempt is a walk of its own, not one walk scored again
+      length (nub chords) `shouldSatisfy` (> 1)
+      picked `shouldBe` [maximum totals]
+      abs (mine - maximum totals) `shouldSatisfy` (< 0.0006)

@@ -21,7 +21,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 OUT_DIR="${1:-out}"
-IMAGE="neo4j:5.26"
+# The server docker-compose.yml runs, so the dump matches the stack that loads it.
+IMAGE="$(sed -n 's/^ *image: *//p' docker-compose.yml)"
+[ -n "$IMAGE" ] || { echo "no image named in docker-compose.yml" >&2; exit 1; }
 DUMP_NAME="ycacl-graph.dump"
 
 mkdir -p "$OUT_DIR"

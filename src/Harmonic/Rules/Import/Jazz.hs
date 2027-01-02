@@ -34,8 +34,11 @@ module Harmonic.Rules.Import.Jazz (
     jazzZeroForm,
     JazzCadence(..),
     jazzShow,
+    jazzKey,
+    jazzKeyTail,
     songCadences,
     normalizeComposer,
+    composerLetters,
     buildChangeEdges,
     qualityIntervals,
     qualityNames,
@@ -46,6 +49,9 @@ module Harmonic.Rules.Import.Jazz (
     parseSlashName,
     BassVocab(..),
     bassVocabFor,
+    anchoredBassVocab,
+    jazzRootOffset,
+    soundingRoot,
 ) where
 
 import qualified Data.Map.Strict as Map
@@ -53,8 +59,8 @@ import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import Data.List (maximumBy, nub, sort)
 import Data.Ord (comparing)
-import Harmonic.Rules.Types.Pitch (PitchClass, mkPitchClass, unPitchClass)
-import Harmonic.Rules.Types.Harmony (Movement, toMovement)
+import Harmonic.Rules.Types.Pitch (PitchClass, mkPitchClass, unPitchClass, pitchClass)
+import Harmonic.Rules.Types.Harmony (Movement, toMovement, Cadence(..), CadenceState(..), chordNoteName, fromCadenceState)
 
 -- | One corpus chord token: sounding harmony or notated silence (@NC@).
 data JazzToken
@@ -454,14 +460,21 @@ jazzFunctionality = fmap fst . jazzFunctionalityR
 -- 'Harmonic.Interface.Tidal.Groove.fund' recovering the harmonic
 -- fundamental of a slash bar.
 jazzFunctionalityR :: [Int] -> Maybe (T.Text, Int)
-jazzFunctionalityR raw
+jazzFunctionalityR = fmap (\(name, d, _) -> (name, d)) . jazzReading
+
+-- | 'jazzFunctionalityR' with one more fact: whether the anchor is itself
+-- a tone of the quality the set was read as. It is for a set that names
+-- directly and for an inversion (C7 over E); it is not when the quality
+-- is the upper structure alone (an F triad over G).
+jazzReading :: [Int] -> Maybe (T.Text, Int, Bool)
+jazzReading raw
   | case set of { (s0 : _) -> s0 /= 0; [] -> True } = Nothing
   | otherwise = case Map.lookup set canonicalQuality of
-      Just q  -> Just (display q, 0)
+      Just q  -> Just (display q, 0, True)
       Nothing -> case candidates of
         [] -> Nothing
-        cs -> let (_, _, d, q) = maximumBy (comparing rank) cs
-              in Just (display q <> "/" <> degreeLabel ((-d) `mod` 12), d)
+        cs -> let (_, member, d, q) = maximumBy (comparing rank) cs
+              in Just (display q <> "/" <> degreeLabel ((-d) `mod` 12), d, member)
   where
     set = sort (nub (map (`mod` 12) raw))
     freq q = Map.findWithDefault 0 q qualityFrequency
@@ -597,6 +610,64 @@ bassVocabFor raw = BassVocab
                ++ [6 | has 6 && fifth /= 6]
                ++ [8 | has 8 && fifth /= 8]
 
+-- | How far above its anchor the root of a set lies, the set measured
+-- from the anchor as a jazz bar stores it. The anchor is the root unless
+-- the namer reads the set as an inversion: a quality on another of its
+-- tones that counts the anchor among its own (C7 over E, AbM9 over C).
+--
+-- A set the namer spells as a quality over a bass that is no tone of it
+-- keeps the anchor as its root. There the bass is the root of a larger
+-- chord and the quality above is its upper structure: F over G is
+-- G9sus4, and C13 voiced with its fifth, which as a set is G minor 6\/9
+-- over C, is still C13.
+jazzRootOffset :: [Int] -> Int
+jazzRootOffset ivs = case jazzReading ivs of
+  Just (_, d, True) -> d
+  _                 -> 0
+
+-- | 'bassVocabFor' for a set measured from its ANCHOR, as a jazz bar
+-- stores it. An inversion's intervals stand above its bass, not above
+-- the quality's root, and read as they stand they give the wrong fifth,
+-- the wrong targets and the wrong avoid tones (C7 over E would avoid C).
+-- The set is read from the root 'jazzRootOffset' finds and the vocabulary
+-- handed back above the anchor, where the walk expects it. A set whose
+-- root is its anchor is read as it stands.
+anchoredBassVocab :: [Int] -> BassVocab
+anchoredBassVocab ivs = case jazzRootOffset ivs of
+  0 -> bassVocabFor ivs
+  d ->
+    let up = map (\i -> (i + d) `mod` 12)
+        v  = bassVocabFor (map (\i -> (i - d) `mod` 12) ivs)
+    in BassVocab
+         { bvTarget  = up (bvTarget v)
+         , bvStrong  = up (bvStrong v)
+         , bvPassing = up (bvPassing v)
+         , bvAvoid   = up (bvAvoid v)
+         , bvFifth   = (bvFifth v + d) `mod` 12
+         }
+
+-- | The root a bar is read from, as a pitch class. A set of four or more
+-- tones, and a smaller one that carries its jazz name, is read by
+-- 'jazzRootOffset': the anchor, or the root above it for an inversion. The
+-- triad reduction cannot serve the larger sets: it reads C13 as an A minor
+-- triad over C. Nor can inversion detection serve a jazz triad: @m+@ is a
+-- minor triad with a raised fifth on its own bass, where inversion
+-- detection hears a major triad over its third. Any other set of three
+-- tones or fewer is read by inversion detection, for which the bass of an
+-- inverted triad is not its root.
+soundingRoot :: CadenceState -> Int
+soundingRoot cs
+  | length ivs > 3 || jazzNamed = (anchor + jazzRootOffset ivs) `mod` 12
+  | otherwise = unPitchClass (pitchClass (chordNoteName (fromCadenceState cs)))
+  where
+    anchor = unPitchClass (pitchClass (stateCadenceRoot cs))
+    ivs    = map unPitchClass (cadenceIntervals (stateCadence cs))
+    -- The bar carries the name this namer writes for its set. The names the
+    -- two namers share (@maj@, @sus4@) are root-position shapes, rooted on
+    -- the anchor by either reading.
+    jazzNamed = jazzFunctionality ivs
+                  == Just (T.pack (cadenceFunctionality (stateCadence cs)))
+
 -- | One corpus tune: identifying header fields and the bar-structured
 -- token stream. @DBKeySig@ is deliberately not read — the graph is
 -- zero-form, so key signatures carry no information it needs.
@@ -687,8 +758,18 @@ data JazzCadence = JazzCadence
 -- | Graph node key for a jazz cadence, matching the classical key shape:
 -- @( \<movement\> -> \<functionality\> )@.
 jazzShow :: JazzCadence -> T.Text
-jazzShow (JazzCadence mv _ nm) =
-  "( " <> T.pack (show mv) <> " -> " <> nm <> " )"
+jazzShow (JazzCadence mv _ nm) = jazzKey mv nm
+
+-- | The jazz graph's node key for an arrival movement and a functionality.
+-- The writer and every reader build the key here, so a lookup can never
+-- drift from the keys the graph holds.
+jazzKey :: Movement -> T.Text -> T.Text
+jazzKey mv nm = "( " <> T.pack (show mv) <> " " <> jazzKeyTail nm
+
+-- | The end of every key with this functionality, whatever its movement:
+-- what a lookup by functionality alone matches on.
+jazzKeyTail :: T.Text -> T.Text
+jazzKeyTail nm = "-> " <> nm <> " )"
 
 -- | The cadence chain of one song: one cadence per beat-to-beat step
 -- (n beats yield n-1 cadences; the opening beat has no arrival). A beat
@@ -704,18 +785,27 @@ songCadences song =
   ]
   where stream = beatStream song
 
--- | Composer name to weight key: lower-cased, alphanumerics only, with
--- the empty result mapped to @unknown@. The ONE normalisation applied at
--- every write and lookup, so a composer can never split across variant
--- spellings of the same name.
+-- | Composer name to weight key: 'composerLetters', with the empty result
+-- mapped to @unknown@. Every write goes through here, so a composer can
+-- never split across variant spellings of the same name.
 normalizeComposer :: T.Text -> T.Text
 normalizeComposer t =
-  let slug = T.filter (\c -> c `elem` (['a'..'z'] ++ ['0'..'9'])) (T.toLower t)
+  let slug = composerLetters t
   in if T.null slug then "unknown" else slug
+
+-- | The ASCII letters and digits of a composer name, lower-cased. Applied
+-- at every write ('normalizeComposer') and to every seek name matched
+-- against jazz keys, so @"d'rivera"@ finds the credit written from
+-- @D'Rivera@. A name with none is empty, and matches no credit.
+composerLetters :: T.Text -> T.Text
+composerLetters = T.filter (\c -> c `elem` (['a'..'z'] ++ ['0'..'9'])) . T.toLower
 
 -- | Aggregate the whole corpus into weighted transition edges: every
 -- consecutive cadence pair within one song contributes 1.0 to that
 -- song's composer on the @from -> to@ edge. Chains never cross songs.
+-- The weights are counts and are not normalised per source, so a blend of
+-- two credits leans, at any chord, to the one with more tunes through it
+-- (the classical graph stores each composer's distribution out of a node).
 -- The result feeds 'Harmonic.Rules.Import.Graph.writeChangeEdges'.
 buildChangeEdges :: [JazzSong]
                  -> [((JazzCadence, JazzCadence), Map.Map T.Text Double)]

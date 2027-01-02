@@ -1,5 +1,5 @@
 -- |
--- Module      : Harmonic.Core.PitchSpec
+-- Module      : Harmonic.Rules.Types.PitchSpec
 -- Description : QuickCheck properties for ℤ₁₂ algebraic laws
 --
 -- Validates that PitchClass behaves as a proper cyclic group:
@@ -86,6 +86,22 @@ spec = do
     prop "P 0 is additive identity" $ \(p :: PitchClass) ->
       p + P 0 == p && P 0 + p == p
     
+  -- The graph stores a chord as the shown list, "[P 0,P 4,P 7]".
+  describe "Show/Read (database chord format)" $ do
+
+    prop "a chord reads back from its shown form" $ \(ps :: [PitchClass]) ->
+      read (show ps) == ps
+
+    it "reads the stored chord text" $
+      read "[P 0,P 4,P 7]" `shouldBe` [P 0, P 4, P 7]
+
+    it "reads a list written with spaces after the commas" $
+      read "[P 0, P 4, P 7]" `shouldBe` [P 0, P 4, P 7]
+
+    it "gives no parse, not an error, on text that is not a pitch class" $ do
+      (reads "Px" :: [(PitchClass, String)]) `shouldBe` []
+      (reads "[P 0,Px]" :: [([PitchClass], String)]) `shouldBe` []
+
   describe "Enum Instance" $ do
     
     it "succ P 11 = P 0 (cyclic)" $

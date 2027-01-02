@@ -1,8 +1,8 @@
 -- |
--- Module      : Harmonic.Core.BuilderSpec
+-- Module      : Harmonic.Framework.BuilderSpec
 -- Description : Tests for the Builder generation engine
 --
--- Validates the Phase C Builder module:
+-- Validates the Builder:
 --   * HarmonicContext: CSF R constraint structures
 --   * Filter parsing integration (validates parsed pitch-class sets)
 --
@@ -12,8 +12,7 @@
 --   * "c", "eb", "f#" = specific pitch classes
 --   * "2#" = D major (2 sharps)
 --
--- Note: Full integration tests require Neo4j connection, so these
--- focus on the pure functions and configuration logic.
+-- Generation runs offline (seek "none"): no test needs Neo4j.
 
 module Harmonic.Framework.BuilderSpec (spec) where
 
@@ -23,13 +22,16 @@ import Test.QuickCheck
 
 import qualified Data.Text as T
 import Data.Text (Text)
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
 
-import Harmonic.Framework.Builder (HarmonicContext(..), Drift(..), hcOvertones, hcKey, hcRoots, dissonant, consonant, invSkip, TransformTrace(..), AdvanceTrace(..), StepDiagnostic(..), harmonicContext, parseComposersWithOrder, makePortmanteau, extractByPosition, takeFromBeginning, takeFromEnd, takeFromMiddle, GenConfig(..), GenMode(..), Verbosity(..), defaultGenConfig, gen, gen', gen'', genGrid, genGrid', genGrid'', genFrom, cue, len, seek, entropy, tonal, hContext, genSilent, genE, genP, attempt, genJ, genJ', genJ'', steer)
-import Harmonic.Framework.Builder.Core (applyDriftFilter, matchesContextWithTarget, tonalStartCue, rootPositionCue, directionViolations)
-import Harmonic.Framework.Builder.Types (parseContextOnce, keySpellingOf)
+import Harmonic.Framework.Builder (HarmonicContext(..), Drift(..), hcOvertones, hcKey, hcRoots, hcPedal, hcTristrata, dissonant, consonant, invSkip, harmonicContext, parseComposersWithOrder, makePortmanteau, extractByPosition, takeFromBeginning, takeFromEnd, takeFromMiddle, GenConfig(..), GenMode(..), Verbosity(..), defaultGenConfig, gen, gen', gen'', genGrid, genGrid', genGrid'', genFrom, cue, len, seek, entropy, tonal, hContext, genSilent, genE, genP, attempt, genJ, genJ', genJ'', steer, execGenConfig, freezeCue, cueEscape)
+import Harmonic.Framework.Builder.Core (applyDriftFilter, applyPedalFilter, matchesContextWithTarget, tonalStartCue, rootPositionCue, directionViolations, triadToCadenceFrom, arrivalPitches, memoised, crossOff)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Harmonic.Framework.Builder.Types (parseContextOnce, keySpellingOf, ParsedContext(..))
+import Harmonic.Framework.Builder.Diagnostics (renderCandidate)
 import Harmonic.Evaluation.Scoring.Dissonance (dissonanceScore)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Harmonic.Rules.Constraints.Filter (parseOvertones, parseKey, parseFunds)
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as P
@@ -66,7 +68,12 @@ spec = do
         _hcRoots hContext `shouldBe` "*"
         -- Verify wildcard parses to all 12 pitch classes
         sort (parseFunds $ _hcRoots hContext) `shouldBe` [0..11]
-    
+
+    describe "show (the header's context line)" $ do
+      it "names a tristrata lock, and says nothing of it when there is none" $ do
+        show (hcTristrata "5" hContext) `shouldBe` "overtones * | key * | roots * | tristrata 5"
+        show hContext `shouldBe` "overtones * | key * | roots *"
+
     describe "harmonicContext smart constructor" $ do
       -- Overtone series filtering (pitch class sets)
       it "creates context with note name overtones (C overtone series)" $ do
@@ -140,7 +147,7 @@ spec = do
 
   describe "Wildcard matching" $ do
     
-    describe "isWildcard" $ do
+    describe "wildcard spellings parse to every pitch class" $ do
       it "\"*\" is wildcard" $ do
         -- Test through context behavior
         let ctx = harmonicContext "*" "*" "*"
@@ -170,189 +177,9 @@ spec = do
         parseOvertones (_hcOvertones ctx) `shouldBe` []
         parseFunds (_hcRoots ctx) `shouldBe` []
 
-  describe "Generate function prerequisites" $ do
-    
-    it "generate signature requires CadenceState" $ do
-      -- This is a compile-time check - we just verify the types exist
-      True `shouldBe` True
-    
-    it "generate returns IO Progression" $ do
-      -- Type-level verification only
-      True `shouldBe` True
-
-  describe "Chain building logic" $ do
-    
-    it "stepChain returns updated chain" $ do
-      -- Type-level verification - actual testing requires Neo4j
-      True `shouldBe` True
-    
-    it "applyNextCadence derives new CadenceState from movement" $ do
-      -- Type-level verification
-      True `shouldBe` True
-  describe "Diagnostic Types" $ do
-    
-    describe "TransformTrace" $ do
-      it "has all required fields for chord transform debugging" $ do
-        -- Verify TransformTrace has the expected structure
-        let trace = TransformTrace
-              { ttRawDbIntervals = "[P 0,P 1,P 8]"
-              , ttRawDbMovement = "asc 1"
-              , ttRawDbFunctionality = "b9aug"
-              , ttRootPC = 1
-              , ttRootNoteName = "Db"
-              , ttTones = [0, 1, 8]
-              , ttTransposedPitches = [1, 2, 9]
-              , ttNormalizedPs = [1, 2, 9]
-              , ttZeroForm = [0, 1, 8]
-              , ttDetectedRoot = "Db"
-              , ttFunctionality = "b9aug"
-              , ttFinalChord = "Db b9aug"
-              , ttStoredFunc = "b9aug"
-              }
-        ttRootPC trace `shouldBe` 1
-        ttTones trace `shouldBe` [0, 1, 8]
-        ttFinalChord trace `shouldBe` "Db b9aug"
-        ttRawDbIntervals trace `shouldBe` "[P 0,P 1,P 8]"
-      
-      it "captures stored vs computed functionality discrepancy" $ do
-        -- This is the key diagnostic: stored vs rendered names
-        let trace = TransformTrace
-              { ttRawDbIntervals = "[P 0,P 1,P 8]"
-              , ttRawDbMovement = "asc 1"
-              , ttRawDbFunctionality = "b9aug"
-              , ttRootPC = 1
-              , ttRootNoteName = "Db"
-              , ttTones = [0, 1, 8]
-              , ttTransposedPitches = [1, 2, 9]
-              , ttNormalizedPs = [1, 2, 9]
-              , ttZeroForm = [0, 1, 8]
-              , ttDetectedRoot = "Db"
-              , ttFunctionality = "min"  -- computed differently
-              , ttFinalChord = "Db min"
-              , ttStoredFunc = "b9aug"   -- stored in cadence
-              }
-        ttStoredFunc trace `shouldNotBe` ttFunctionality trace
-    
-    describe "AdvanceTrace" $ do
-      it "captures root motion computation" $ do
-        let trace = AdvanceTrace
-              { atCurrentRoot = "C"
-              , atCurrentRootPC = 0
-              , atMovement = "asc 1"
-              , atMovementInterval = 1
-              , atNewRootPC = 1
-              , atEnharmFunc = "flat"
-              , atNewRoot = "Db"
-              }
-        atCurrentRootPC trace `shouldBe` 0
-        atMovementInterval trace `shouldBe` 1
-        atNewRootPC trace `shouldBe` 1
-        atNewRoot trace `shouldBe` "Db"
-      
-      it "verifies enharmonic function affects root name" $ do
-        -- Same pitch class can be named differently based on enharmonic func
-        let flatTrace = AdvanceTrace
-              { atCurrentRoot = "C"
-              , atCurrentRootPC = 0
-              , atMovement = "asc 1"
-              , atMovementInterval = 1
-              , atNewRootPC = 1
-              , atEnharmFunc = "flat"
-              , atNewRoot = "Db"
-              }
-        let sharpTrace = AdvanceTrace
-              { atCurrentRoot = "B"  -- B natural uses sharp spelling
-              , atCurrentRootPC = 11
-              , atMovement = "asc 2"
-              , atMovementInterval = 2
-              , atNewRootPC = 1
-              , atEnharmFunc = "sharp"
-              , atNewRoot = "C#"
-              }
-        -- Same pitch class (1), different names
-        atNewRootPC flatTrace `shouldBe` atNewRootPC sharpTrace
-        atNewRoot flatTrace `shouldNotBe` atNewRoot sharpTrace
-    
-    describe "StepDiagnostic" $ do
-      it "has optional verbosity fields" $ do
-        -- At verbosity 1, sdRenderedChord is populated but traces are Nothing
-        let diag = StepDiagnostic
-              { sdStepNumber = 1
-              , sdPriorCadence = "( pedal -> maj )"
-              , sdPriorRoot = "C"
-              , sdPriorRootPC = 0
-              , sdSelectedDbIntervals = "[P 0,P 4,P 7]"
-              , sdSelectedDbMovement = "asc 1"
-              , sdSelectedDbFunctionality = "b9aug"
-              , sdGraphCount = 5
-              , sdGraphTop6 = []
-              , sdFallbackCount = 0
-              , sdFallbackTop6 = []
-              , sdPoolSize = 5
-              , sdEntropyUsed = 0.5
-              , sdGammaIndex = 2
-              , sdSelectedFrom = "graph"
-              , sdPosteriorRoot = "Db"
-              , sdPosteriorRootPC = 1
-              , sdRenderedChord = Just "Db b9aug"  -- verbosity 1+
-              , sdTransformTrace = Nothing          -- verbosity 2 only
-              , sdAdvanceTrace = Nothing            -- verbosity 2 only
-              }
-        sdRenderedChord diag `shouldBe` Just "Db b9aug"
-        sdTransformTrace diag `shouldBe` Nothing
-        sdAdvanceTrace diag `shouldBe` Nothing
-      
-      it "has all traces at verbosity 2" $ do
-        let tt = TransformTrace
-              { ttRawDbIntervals = "[P 0,P 1,P 8]"
-              , ttRawDbMovement = "asc 1"
-              , ttRawDbFunctionality = "b9aug"
-              , ttRootPC = 1, ttRootNoteName = "Db", ttTones = [0,1,8]
-              , ttTransposedPitches = [1,2,9], ttNormalizedPs = [1,2,9]
-              , ttZeroForm = [0,1,8], ttDetectedRoot = "Db"
-              , ttFunctionality = "b9aug", ttFinalChord = "Db b9aug"
-              , ttStoredFunc = "b9aug"
-              }
-        let at = AdvanceTrace
-              { atCurrentRoot = "C", atCurrentRootPC = 0
-              , atMovement = "asc 1", atMovementInterval = 1
-              , atNewRootPC = 1, atEnharmFunc = "flat", atNewRoot = "Db"
-              }
-        let diag = StepDiagnostic
-              { sdStepNumber = 1
-              , sdPriorCadence = "( pedal -> maj )"
-              , sdPriorRoot = "C"
-              , sdPriorRootPC = 0
-              , sdSelectedDbIntervals = "[P 0,P 1,P 8]"
-              , sdSelectedDbMovement = "asc 1"
-              , sdSelectedDbFunctionality = "b9aug"
-              , sdGraphCount = 5
-              , sdGraphTop6 = []
-              , sdFallbackCount = 0
-              , sdFallbackTop6 = []
-              , sdPoolSize = 5
-              , sdEntropyUsed = 0.5
-              , sdGammaIndex = 2
-              , sdSelectedFrom = "graph"
-              , sdPosteriorRoot = "Db"
-              , sdPosteriorRootPC = 1
-              , sdRenderedChord = Just "Db b9aug"
-              , sdTransformTrace = Just tt
-              , sdAdvanceTrace = Just at
-              }
-        sdTransformTrace diag `shouldNotBe` Nothing
-        sdAdvanceTrace diag `shouldNotBe` Nothing
-    
-    describe "GenerationDiagnostics" $ do
-      it "contains per-step diagnostics list" $ do
-        -- Type-level verification - gdSteps is [StepDiagnostic]
-        True `shouldBe` True
-
   describe "Key Filter (live per-candidate path)" $ do
     -- These pin matchesContextWithTarget — THE filter the generator runs —
-    -- with no bass target. (They previously tested a divergent
-    -- matchesContext copy that production never called; that copy is
-    -- deleted.)
+    -- with no bass target.
 
     describe "rejects chords with pitches outside key filter" $ do
       it "E major chord rejected by D major key (contains G#)" $ do
@@ -364,22 +191,18 @@ spec = do
             dummyState = H.CadenceState (H.Cadence "maj" H.Unison [P.mkPitchClass 0, P.mkPitchClass 4, P.mkPitchClass 7]) P.C H.FlatSpelling
         matchesLive context dummyState emajCadence `shouldBe` False
 
-      it "A major chord rejected by D major key (contains C#)" $ do
+      it "Bb major chord rejected by D major key (contains Bb and F)" $ do
         let context = harmonicContext "*" "2#" "*"  -- D major [1,2,4,6,7,9,11]
-            -- A major: root A (9), intervals [0,4,7] → absolute [9,1,4]
-            -- 1 (C#) IS in D major, so this should actually pass
-            -- Let's use A major starting from 9: [9,1,4] - wait, C# (1) IS in D major
-            -- Let me use Bb major instead: root Bb (10), intervals [0,4,7] → absolute [10,2,5]
-            -- 10 (Bb) is NOT in D major
+            -- Bb major: root Bb (10), intervals [0,4,7] → absolute [10,2,5]
+            -- 10 (Bb) and 5 (F) are NOT in D major
             bbmajCadence = H.Cadence "maj" (H.Asc (P.mkPitchClass 10)) [P.mkPitchClass 0, P.mkPitchClass 4, P.mkPitchClass 7]
             dummyState = H.CadenceState (H.Cadence "maj" H.Unison [P.mkPitchClass 0, P.mkPitchClass 4, P.mkPitchClass 7]) P.C H.FlatSpelling
         matchesLive context dummyState bbmajCadence `shouldBe` False
 
-      it "F major chord rejected by C major key (contains Bb)" $ do
+      it "F# major chord rejected by C major key (contains F#, A# and C#)" $ do
         let context = harmonicContext "*" "0#" "*"  -- C major [0,2,4,5,7,9,11]
-            -- Wait, F major is F A C = [5,9,0] which are all in C major
-            -- Let me use F# major: root F# (6), intervals [0,4,7] → absolute [6,10,1]
-            -- 6 (F#), 10 (Bb), 1 (Db) - F# and Bb are NOT in C major
+            -- F# major: root F# (6), intervals [0,4,7] → absolute [6,10,1]
+            -- none of 6 (F#), 10 (A#), 1 (C#) is in C major
             fsharpmajCadence = H.Cadence "maj" (H.Asc (P.mkPitchClass 6)) [P.mkPitchClass 0, P.mkPitchClass 4, P.mkPitchClass 7]
             dummyState = H.CadenceState (H.Cadence "maj" H.Unison [P.mkPitchClass 0, P.mkPitchClass 4, P.mkPitchClass 7]) P.C H.FlatSpelling
         matchesLive context dummyState fsharpmajCadence `shouldBe` False
@@ -564,12 +387,9 @@ spec = do
       
       it "handles three composers with equal weights" $ do
         let result = parseComposersWithOrder "bach stravinsky debussy"
-            expected = [("bach", 1/3), ("stravinsky", 1/3), ("debussy", 1/3)]
-        -- Use approximate equality for floating point
-        length result `shouldBe` 3
-        fst (result !! 0) `shouldBe` "bach"
-        fst (result !! 1) `shouldBe` "stravinsky"
-        fst (result !! 2) `shouldBe` "debussy"
+        map fst result `shouldBe` ["bach", "stravinsky", "debussy"]
+        -- approximate equality for floating point
+        all (\(_, w) -> abs (w - 1/3) < 1e-9) result `shouldBe` True
       
       it "handles wildcard" $ do
         parseComposersWithOrder "*"
@@ -631,14 +451,6 @@ spec = do
         takeFromMiddle "bach" 0.25 `shouldBe` "a"
 
   describe "Dissonance Drift" $ do
-
-    describe "Drift type" $ do
-      it "Dissonant /= Free" $ do
-        Dissonant `shouldNotBe` Free
-      it "Consonant /= Free" $ do
-        Consonant `shouldNotBe` Free
-      it "Dissonant /= Consonant" $ do
-        Dissonant `shouldNotBe` Consonant
 
     describe "dissonant/consonant modifiers" $ do
       it "dissonant sets drift to Dissonant" $ do
@@ -894,11 +706,15 @@ spec = do
       prog8 <- genSilent start 8 "none" 0.2 hContext
       Prog.progLength prog8 `shouldBe` 8
 
-    it "respects key context filter offline" $ do
+    it "respects key context filter offline: every chord lies in the key" $ do
       let ctx = hcKey "0#" hContext  -- C major
           start = H.initCadenceState 0 "C" [0,4,7]
-      prog <- genSilent start 4 "none" 0.3 ctx
-      Prog.progLength prog `shouldBe` 4
+          cMajor = [0, 2, 4, 5, 7, 9, 11]
+          tones cs = [ (P.unPitchClass i + P.unPitchClass (P.pitchClass (H.stateCadenceRoot cs))) `mod` 12
+                     | i <- H.cadenceIntervals (H.stateCadence cs) ]
+      prog <- genSilent start 8 "none" 0.6 ctx
+      Prog.progLength prog `shouldBe` 8
+      all (all (`elem` cMajor) . tones) (toList (Prog.unProgression prog)) `shouldBe` True
 
     it "seek \"none\" modifier works end-to-end" $ do
       let start = H.initCadenceState 0 "C" [0,4,7]
@@ -1019,30 +835,325 @@ spec = do
         Nothing -> expectationFailure "empty progression"
         Just cs -> sort (barPCs cs) `shouldBe` [4,8,11]
 
+  describe "context warnings (what the filter strings could not mean)" $ do
+    let warnings = pcWarnings . parseContextOnce
+        about w  = filter (w `isInfixOf`)
+
+    it "a context that reads cleanly and admits chords says nothing" $ do
+      warnings hContext `shouldBe` []
+      warnings (hcRoots "0# fall1" (hcKey "0#" hContext)) `shouldBe` []
+      warnings (hcPedal "E B?" (hcOvertones "E A D G" hContext)) `shouldBe` []
+
+    it "a pedal token that is not a note name is named" $
+      length (about "pedal: unrecognised" (warnings (hcPedal "C' H G?" hContext))) `shouldBe` 2
+
+    it "a required pedal tone outside the allowed tones is named; a preferred one is not" $ do
+      about "no chord can hold it" (warnings (hcPedal "Db" (hcKey "0#" hContext)))
+        `shouldSatisfy` (\ws -> length ws == 1 && all ("Db" `isInfixOf`) ws)
+      about "no chord can hold it" (warnings (hcPedal "Db?" (hcKey "0#" hContext))) `shouldBe` []
+
+    it "under a rise or fall an allowed root outside the tones can still hold the pedal" $ do
+      -- the fall target is exempt from the tone set, so a chord can sit on C
+      about "no chord can hold it"
+        (warnings (hcPedal "C" (hcRoots "0# fall1" (hcOvertones "E A D G" hContext)))) `shouldBe` []
+      length (about "no chord can hold it"
+        (warnings (hcPedal "Bb" (hcRoots "0# fall1" (hcOvertones "E A D G" hContext))))) `shouldBe` 1
+
+    it "more required pedal tones than a triad holds is named" $ do
+      length (about "a triad holds three" (warnings (hcPedal "D F A B" (hcKey "0#" hContext)))) `shouldBe` 1
+      about "a triad holds three" (warnings (hcPedal "D F A B?" (hcKey "0#" hContext))) `shouldBe` []
+
+    it "a blank filter is not a wildcard, and says so" $ do
+      length (about "blank filter" (warnings (hcKey "" hContext))) `shouldBe` 1
+      length (about "blank filter" (warnings (hcOvertones "" hContext))) `shouldBe` 1
+      length (about "names no roots" (warnings (hcRoots "rise1" hContext))) `shouldBe` 1
+
+    it "filters that leave no chord to build are named once" $ do
+      length (about "no chord fits" (warnings (hcKey "C" hContext))) `shouldBe` 1
+      length (about "no chord fits" (warnings (hcRoots "F#" (hcKey "0#" hContext)))) `shouldBe` 1
+      -- a rise or fall may carry the bass outside the tones, so the roots need not meet them
+      about "no chord fits" (warnings (hcRoots "F# rise1" (hcKey "0#" hContext))) `shouldBe` []
+
+    it "a tristrata token that is not an index is named" $
+      length (about "tristrata: unrecognised" (warnings (hcTristrata "5 fifteen" hContext))) `shouldBe` 1
+
+    it "a token no filter reads is named with the filter and the string it stands in" $ do
+      warnings (hcOvertones "E A H" hContext)
+        `shouldBe` ["⚠ overtones: unrecognised token 'H' in \"E A H\" (ignored)"]
+      warnings (hcKey "0# Q" hContext)
+        `shouldBe` ["⚠ key: unrecognised token 'Q' in \"0# Q\" (ignored)"]
+      warnings (hcRoots "C Zz" hContext)
+        `shouldBe` ["⚠ roots: unrecognised token 'Zz' in \"C Zz\" (ignored)"]
+
+    it "the roots words key and tones are read as the sets they stand for, not named" $ do
+      warnings (hcRoots "key" (hcKey "1#" hContext)) `shouldBe` []
+      warnings (hcRoots "tones" (hcKey "1#" (hcOvertones "E A D G" hContext))) `shouldBe` []
+
+  describe "applyPedalFilter (a pedal thins the pool, never empties it)" $ do
+    let cur = H.initCadenceState 0 "C" [0,4,7]
+        cad mv ivs = H.Cadence "" mv (map P.mkPitchClass ivs)
+        pool = [ (cad H.Unison [0,4,7], 'a')                        -- C E G
+               , (cad (H.Desc (P.mkPitchClass 5)) [0,4,7], 'b')     -- G B D
+               , (cad (H.Asc (P.mkPitchClass 2)) [0,3,7], 'c') ]    -- D F A
+        held p = map snd (applyPedalFilter (parseContextOnce (hcPedal p hContext)) cur pool)
+
+    it "a required tone keeps only the chords that hold it" $
+      held "G" `shouldBe` "ab"
+
+    it "a required tone no candidate holds is given up for the step" $
+      held "Db" `shouldBe` "abc"
+
+    it "a preferred tone no candidate holds is given up too" $
+      held "Db?" `shouldBe` "abc"
+
+    it "required tones still bind when the preferred ones cannot be met" $
+      held "G Db?" `shouldBe` "ab"
+
+    -- preferred tones bind only while enough candidates hold them
+    let withG n = [ (cad H.Unison [0,4,7], i) | i <- [1 .. n :: Int] ]
+        other   = (cad (H.Asc (P.mkPitchClass 2)) [0,3,7], 0)
+        preferG p = map snd (applyPedalFilter (parseContextOnce (hcPedal "G?" hContext)) cur p)
+
+    it "a preferred tone binds while ten candidates hold it" $
+      preferG (other : withG 10) `shouldBe` [1 .. 10]
+
+    it "a preferred tone is given up when fewer than ten hold it" $
+      preferG (other : withG 9) `shouldBe` (0 : [1 .. 9])
+
+  describe "renderCandidate (the trace's Candidates line)" $ do
+    it "names each candidate on the root its own movement reaches, in the spelling given" $ do
+      renderCandidate P.flat 0 "( asc 5 -> maj )" `shouldBe` Just "F maj"
+      renderCandidate P.flat 0 "( pedal -> maj_1stInv )" `shouldBe` Just "C maj_1stInv"
+      renderCandidate P.flat 0 "( desc 2 -> min )" `shouldBe` Just "Bb min"
+      renderCandidate P.sharp 0 "( desc 2 -> min )" `shouldBe` Just "A# min"
+
+    it "leaves text that is not a graph key alone" $ do
+      renderCandidate P.flat 0 "maj" `shouldBe` Nothing
+      renderCandidate P.flat 0 "( sideways -> maj )" `shouldBe` Nothing
+
+  describe "fallback candidates (triadToCadenceFrom)" $ do
+    let onBass b f = H.CadenceState (H.Cadence "x" H.Unison (map P.mkPitchClass f))
+                                    (P.flat (P.mkPitchClass b)) H.FlatSpelling
+        -- a root-position bar, both inversions of a major triad, a diminished inversion
+        currents = [ onBass 0 [0,4,7], onBass 4 [0,3,8], onBass 7 [0,5,9], onBass 2 [0,3,9] ]
+        triads   = [ [b, b + x, b + y] | b <- [0 .. 11], x <- [1 .. 11], y <- [x + 1 .. 11] ]
+
+    it "a candidate lands on the very triad it was built from, whatever either chord's inversion" $
+      mapM_ (\frame ->
+        [ arrivalPitches frame cur (triadToCadenceFrom frame cur t) == map (`mod` 12) t
+        | cur <- currents, t <- triads ] `shouldSatisfy` and)
+        [H.RootMotion, H.BassMotion]
+
+    it "its movement is root motion in the root frame: C over E to F major is up a fourth" $ do
+      H.cadenceMovement (triadToCadenceFrom H.RootMotion (onBass 4 [0,3,8]) [5, 9, 0])
+        `shouldBe` H.Asc (P.mkPitchClass 5)
+      H.cadenceMovement (triadToCadenceFrom H.BassMotion (onBass 4 [0,3,8]) [5, 9, 0])
+        `shouldBe` H.Asc (P.mkPitchClass 1)
+
+    it "it is named as the corpus names its form" $
+      show (triadToCadenceFrom H.RootMotion (onBass 0 [0,4,7]) [4, 7, 0]) `shouldBe` "( pedal -> maj_1stInv )"
+
+  describe "generated bars store root motion (offline walks)" $ do
+    let layerBars sel s = toList (Prog.unProgression (sel s))
+        -- each bar's movement is the one that carries the bar before to it
+        rootFramed sts = and [ H.movementBetween H.RootMotion a b == H.cadenceMovement (H.stateCadence b)
+                             | (a, b) <- zip sts (drop 1 sts) ]
+        inverted = any (H.isInversion . H.stateCadence)
+        walks g = mapM (const (seek "none" $ entropy 0.6 $ len 24 $ g)) [1 :: Int, 2, 3]
+
+    it "gen: every bar, inverted or not, is reached by the movement it stores" $ do
+      ss <- walks gen
+      map (layerBars PC.triadLayer) ss `shouldSatisfy` all rootFramed
+      -- the walks do take inversions, so the frame is exercised
+      concatMap (layerBars PC.triadLayer) ss `shouldSatisfy` inverted
+
+    it "gen: a fallback bar is named as the corpus names its form, so its show is a graph key" $ do
+      ss <- walks gen
+      [ show (H.stateCadence b) == show (H.walkTriadCadence (H.stateCadence b))
+        | s <- ss, b <- drop 1 (layerBars PC.triadLayer s) ] `shouldSatisfy` and
+
+    it "genE: the foundation and both partner chains keep the root frame" $ do
+      ss <- walks genE
+      [ layerBars sel s | s <- ss, sel <- [PC.triadLayer, PC.strataLayer, PC.modeLayer] ]
+        `shouldSatisfy` all rootFramed
+
+    it "genFrom: the bars either side of a regenerated range keep the root frame" $ do
+      s  <- seek "none" $ entropy 0.6 $ len 12 $ gen
+      s' <- seek "none" $ entropy 0.6 $ genFrom s 4 7
+      layerBars PC.triadLayer s' `shouldSatisfy` rootFramed
+      e  <- seek "none" $ entropy 0.6 $ len 12 $ genE
+      e' <- seek "none" $ entropy 0.6 $ genFrom e 4 7
+      [ layerBars sel e' | sel <- [PC.triadLayer, PC.strataLayer, PC.modeLayer] ]
+        `shouldSatisfy` all rootFramed
+
+  describe "a rise or fall whose exact root is out of reach (offline walk)" $ do
+    let basses s = map (P.pitchClass . H.stateCadenceRoot) (toList (Prog.unProgression (PC.triadLayer s)))
+        steps s  = zipWith H.toMovement (basses s) (drop 1 (basses s))
+        rising m  = case m of { H.Asc _ -> True; _ -> False }
+        falling m = case m of { H.Desc _ -> True; _ -> False }
+
+    it "rise1 keeps rising past a chromatic root no chord can be built on" $ do
+      -- from D the next root is D#, outside the key's tones
+      let start = H.initCadenceState 0 "G" [0,4,7]
+      s <- seek "none" $ cue start $ len 8 $ entropy 0.3
+             $ tonal (hcRoots "1# D# rise1" (hcKey "1#" hContext)) $ gen
+      steps s `shouldSatisfy` all rising
+
+    it "fall1 keeps falling past a root outside the overtone set" $ do
+      -- from D the next root down is C, which no string or partial gives
+      let start = H.initCadenceState 0 "E" [0,3,7]
+      s <- seek "none" $ cue start $ len 8 $ entropy 0.3
+             $ tonal (hcRoots "0# fall1" (hcOvertones "E A D G" hContext)) $ gen
+      steps s `shouldSatisfy` all falling
+
+  describe "a chord the context holds in place" $ do
+    it "is stored as held on every bar after the first, whatever motion brought the cue" $ do
+      -- the key names one pitch, so no chord fits and the walk holds its cue
+      let arrived = H.toMovement (P.mkPitchClass 7) (P.mkPitchClass 0)
+          cueUp   = H.CadenceState (H.Cadence "maj" arrived (map P.mkPitchClass [0,4,7])) P.C H.FlatSpelling
+      arrived `shouldNotBe` H.Unison
+      pc <- seek "none" $ cue cueUp $ tonal (hcKey "C" hContext) $ len 4 $ gen
+      map (H.cadenceMovement . H.stateCadence) (toList (Prog.unProgression (PC.triadLayer pc)))
+        `shouldBe` [arrived, H.Unison, H.Unison, H.Unison]
+
+  describe "memoised (a source that asks once)" $ do
+    it "asks the source it wraps once for each key, and answers the same after" $ do
+      asked <- newIORef ([] :: [T.Text])
+      let cad    = H.Cadence "maj" H.Unison (map P.mkPitchClass [0,4,7])
+          source key = modifyIORef' asked (key :) >> pure [(cad, fromIntegral (T.length key))]
+      remembered <- memoised source
+      answers <- mapM remembered ["a", "bb", "a", "a", "bb", "ccc"]
+      map (map snd) answers `shouldBe` [[1], [2], [1], [1], [2], [3]]
+      reverse <$> readIORef asked `shouldReturn` ["a", "bb", "ccc"]
+
+    it "a generation handed a source draws on it and opens none of its own" $ do
+      asked <- newIORef (0 :: Int)
+      let source _ = modifyIORef' asked (+ 1) >> pure []
+          cueC = H.initCadenceState 0 "C" [0,4,7]
+      -- the seek names a graph; with a source in hand it is never opened
+      _ <- execGenConfig ((cue cueC (len 5 gen)) { _gcSeek = "*", _gcSource = Just source })
+      readIORef asked `shouldReturn` 4
+
+  describe "crossOff (the seek spell-check)" $ do
+    it "a blend name is seen on an edge whatever case the edge key is written in" $ do
+      let unseen = Set.fromList ["bach", "debussy"]
+          rows   = [((), Map.fromList [("Bach", 2.0)]), ((), Map.fromList [("mozart", 1.0)])]
+      crossOff unseen rows `shouldBe` Set.fromList ["debussy"]
+
+  describe "genFrom's inferred cue" $ do
+    let bar nn mv = H.CadenceState (H.Cadence "maj" mv (map P.mkPitchClass [0,4,7])) nn H.FlatSpelling
+        -- C F G Bb as a walk from C stores them: bar 1 keeps its cue's pedal
+        src = PC.fromProgression (Prog.fromCadenceStates
+                [bar P.C H.Unison, bar P.F (H.Asc (P.P 5)), bar P.G (H.Asc (P.P 2)), bar P.Bb (H.Asc (P.P 3))])
+        cueOf gc = (\cs -> (H.stateCadenceRoot cs, H.cadenceMovement (H.stateCadence cs))) <$> _gcCue gc
+
+    it "is the bar before the range, as the walk left it" $
+      cueOf (genFrom src 3 4) `shouldReturn` (P.F, H.Asc (P.P 5))
+
+    it "is keyed by the motion that closes the loop when it is bar 1" $
+      -- Bb to C: a tone up, not the pedal the first cue began with
+      cueOf (genFrom src 2 3) `shouldReturn` (P.C, H.Asc (P.P 2))
+
+    it "is keyed by the order the bars now stand in, whatever a combinator left stored" $ do
+      let turned = PC.fromProgression (Prog.fromCadenceStates
+                     [bar P.G (H.Asc (P.P 2)), bar P.Bb (H.Asc (P.P 3)), bar P.C H.Unison, bar P.F (H.Asc (P.P 5))])
+      -- G now follows F: a tone up; C follows Bb
+      cueOf (genFrom turned 2 2) `shouldReturn` (P.G, H.Asc (P.P 2))
+      cueOf (genFrom turned 4 4) `shouldReturn` (P.C, H.Asc (P.P 2))
+
+  describe "cueEscape (the notice for a bar 1 outside R)" $ do
+    -- C major with Bb allowed as a root: Bb major is Bb D F, its root the
+    -- one tone outside the key.
+    let ctx = hcRoots "Bb" (hcKey "0#" hContext)
+        bbMaj = H.initCadenceState 0 "Bb" [0,4,7]
+
+    it "names a given cue's tone outside the key" $
+      cueEscape False ctx bbMaj `shouldSatisfy` maybe False ("contains Bb outside the key/overtone set" `isInfixOf`)
+
+    it "lets a drawn cue's root stand outside the key, as the draw takes it from the roots filter" $
+      cueEscape True ctx bbMaj `shouldBe` Nothing
+
+    it "still names a drawn cue's other tones and a root outside the allowed roots" $ do
+      let cMin = H.initCadenceState 0 "C" [0,3,7]   -- Eb is outside C major; C is not an allowed root
+      cueEscape True ctx cMin `shouldSatisfy`
+        maybe False (\m -> "contains Eb" `isInfixOf` m && "root C outside the allowed roots" `isInfixOf` m)
+
+  describe "freezeCue (one cue for every attempt)" $ do
+    let bar nn = H.CadenceState (H.Cadence "m7" H.Unison (map P.mkPitchClass [0,3,7,10])) nn H.FlatSpelling
+        jazzSrc = (PC.fromProgression (Prog.fromCadenceStates [bar P.D, bar P.G, bar P.C, bar P.F]))
+                    { PC.pcFamily = PC.FJazz }
+        override = H.initCadenceState 0 "Eb" [0,4,7]
+
+    it "marks a drawn cue as given, so no attempt draws again" $ do
+      gc <- freezeCue gen
+      _gcCueExplicit gc `shouldBe` True
+
+    it "leaves a regeneration saying whether its cue is the bar before or the caller's" $ do
+      inferred <- freezeCue (genFrom jazzSrc 2 3)
+      _gcCueExplicit inferred `shouldBe` False
+      (H.stateCadenceRoot <$> _gcCue inferred) `shouldReturn` P.D
+      given <- freezeCue (cue override (genFrom jazzSrc 2 3))
+      _gcCueExplicit given `shouldBe` True
+      (H.stateCadenceRoot <$> _gcCue given) `shouldReturn` P.Eb
+
   describe "directionViolations (attempt ranking compliance measure)" $ do
-    let bar mv = H.CadenceState (H.Cadence "" mv (map P.mkPitchClass [0,4,7])) P.C H.FlatSpelling
-        mkProg mvs = Prog.fromCadenceStates (bar H.Unison : map bar mvs)
+    -- 3b is Eb major: Eb F G Ab Bb C D. The spec steers the bass, so the
+    -- bars are told apart by the bass they sit on.
+    let on nn = H.CadenceState (H.Cadence "maj" H.Unison (map P.mkPitchClass [0,4,7])) nn H.FlatSpelling
+        mkProg = Prog.fromCadenceStates . map on
         pctxFor roots = parseContextOnce (hcRoots roots (hcKey "3b" hContext))
+        inC roots = parseContextOnce (hcRoots roots (hcKey "0#" hContext))
+        -- a whole generation: the cue is bar 1 and every later bar a step
+        whole pctx prog = directionViolations pctx 2 (Prog.progLength prog - 1) prog
 
     it "an all-falling walk under fall1 has zero violations" $
-      directionViolations (pctxFor "3b fall1") (mkProg [H.Desc (P.mkPitchClass 2), H.Desc (P.mkPitchClass 1), H.Desc (P.mkPitchClass 5)])
-        `shouldBe` 0
+      whole (pctxFor "3b fall1") (mkProg [P.Eb, P.D, P.C, P.Bb]) `shouldBe` 0
 
-    it "pedal and rising arrivals count against a fall spec, tritone too" $
-      directionViolations (pctxFor "3b fall1") (mkProg [H.Unison, H.Asc (P.mkPitchClass 2), H.Tritone, H.Desc (P.mkPitchClass 2)])
-        `shouldBe` 3
+    it "a repeated bass, a rising bass and a tritone count against a fall spec" $
+      whole (pctxFor "3b fall1") (mkProg [P.Eb, P.Eb, P.F, P.B, P.Bb]) `shouldBe` 3
 
-    it "a rise spec mirrors (rotate selector syntax)" $
-      directionViolations (pctxFor "3b rise<3,4>") (mkProg [H.Asc (P.mkPitchClass 3), H.Desc (P.mkPitchClass 2)])
-        `shouldBe` 1
+    it "a rise spec mirrors, and a random pick may land on any of its choices" $
+      whole (pctxFor "3b rise<3,4>") (mkProg [P.Eb, P.Ab, P.G]) `shouldBe` 1
+
+    it "landing on the spec's own target keeps it, however far round the target lies" $ do
+      -- the fifth allowed root below Eb is G: eight semitones down, so the
+      -- shorter path to it runs upward
+      whole (pctxFor "3b fall5") (mkProg [P.Eb, P.G]) `shouldBe` 0
+      whole (pctxFor "3b fall1") (mkProg [P.Eb, P.G]) `shouldBe` 1
+
+    it "an inverted arrival is judged on its bass, not on the movement it stores" $ do
+      -- Eb major to its own first inversion: the stored movement is a pedal
+      -- (the root holds) while the bass rises a third to G
+      let ebOverG = H.CadenceState (H.Cadence "maj_1stInv" H.Unison (map P.mkPitchClass [0,3,8])) P.G H.FlatSpelling
+          prog = Prog.fromCadenceStates [on P.Eb, ebOverG]
+      whole (pctxFor "3b rise2") prog `shouldBe` 0
+      whole (pctxFor "3b fall1") prog `shouldBe` 1
 
     it "no spec counts nothing" $
-      directionViolations (pctxFor "3b") (mkProg [H.Unison, H.Unison])
-        `shouldBe` 0
+      whole (pctxFor "3b") (mkProg [P.Eb, P.Eb, P.Eb]) `shouldBe` 0
 
     it "an optional (?) spec counts nothing" $
-      directionViolations (pctxFor "3b fall1?") (mkProg [H.Unison, H.Unison])
-        `shouldBe` 0
+      whole (pctxFor "3b fall1?") (mkProg [P.Eb, P.Eb, P.Eb]) `shouldBe` 0
+
+    it "a rotation gives each step its own choice, and another step's target does not excuse it" $ do
+      -- a bass falling by step lands on the sixth root above every time,
+      -- which is the asked target on the even steps only
+      let falling = mkProg [P.C, P.B, P.A, P.G, P.F, P.E, P.D, P.C]
+      whole (inC "0# rise1") falling `shouldBe` 7
+      whole (inC "0# rise<1 6>") falling `shouldBe` 4
+      -- C to F is the fourth root below, asked for on the second step, not the first
+      whole (inC "0# fall<1 4>") (mkProg [P.C, P.F, P.C, P.F]) `shouldBe` 2
+
+    it "a regeneration is judged on the bars it wrote, in the order it wrote them" $ do
+      let prog = mkProg [P.Eb, P.F, P.G, P.F, P.Eb]
+      whole (pctxFor "3b fall1") prog `shouldBe` 2
+      directionViolations (pctxFor "3b fall1") 4 2 prog `shouldBe` 0
+      -- a range that wraps: bar 5 from bar 4, then bar 1 from bar 5
+      directionViolations (pctxFor "3b fall1") 5 2 (mkProg [P.D, P.C, P.F, P.G, P.Eb]) `shouldBe` 0
+      -- the rotation starts with the regeneration's first step: G to Bb is
+      -- the fifth root below (its shorter path runs upward), then Bb to Ab the first
+      directionViolations (pctxFor "3b fall<5 1>") 3 2 (mkProg [P.Eb, P.G, P.Bb, P.Ab]) `shouldBe` 0
+      directionViolations (pctxFor "3b fall<1 5>") 3 2 (mkProg [P.Eb, P.G, P.Bb, P.Ab]) `shouldBe` 1
 
   describe "genJ guards (offline)" $ do
     it "genJ aliases carry JazzMode at each verbosity" $ do

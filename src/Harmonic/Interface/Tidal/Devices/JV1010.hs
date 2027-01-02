@@ -110,18 +110,18 @@ jv1010 = Rig
   , rigRidecymbal  = Just (59, 9)
   , rigChimes      = Just (84, 9)
   , rigSnaredrum   = Just ((60, 61, 62, 63, 64), 9)
-  , rigPizz       = ch 12
-  , rigSpicc      = ch 13
-  , rigMarc       = ch 14
-  , rigLegg       = ch 15
-  , rigArco       = ch 16
+  , rigPizz       = ch (12 :: Int)
+  , rigSpicc      = ch (13 :: Int)
+  , rigMarc       = ch (14 :: Int)
+  , rigLegg       = ch (15 :: Int)
+  , rigArco       = ch (16 :: Int)
   , rigContinuo   = 7
   , rigSetup      = []
   }
 
 -- | The kit answers on MIDI channel 10.
 kitChan :: Pattern ValueMap
-kitChan = ch 10
+kitChan = ch (10 :: Int)
 
 -- | One drum voice each, taking a boolean rhythm. The primed names are the
 -- +60 alternate kit; @kick''@ and @kick2'@ are the second bass drum.

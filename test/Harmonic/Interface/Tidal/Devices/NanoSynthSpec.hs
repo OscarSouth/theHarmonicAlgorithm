@@ -25,7 +25,7 @@ spec = describe "NanoSynth rig (the JV-1010 order, the Mother-32 on 6, pizzicato
       `shouldBe` [13, 14, 16, 15, 16]
 
   it "pizz re-routes to channel 12, as on the JV; the other articulations leave the line alone" $ do
-    let line = note 1 # ch 13 :: ControlPattern
+    let line = note 1 # ch (13 :: Int) :: ControlPattern
     [ field "midichan" e | e <- queryArc (line # pizz nanoSynth) (Arc 0 1) ] `shouldBe` [Just 11]
     [ map value (queryArc (line # art nanoSynth) (Arc 0 1)) | art <- [spicc, marc, legg, arco] ]
       `shouldBe` replicate 4 (map value (queryArc line (Arc 0 1)))

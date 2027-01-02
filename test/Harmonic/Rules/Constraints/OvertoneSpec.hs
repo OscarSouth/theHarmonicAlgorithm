@@ -1,5 +1,5 @@
 -- |
--- Module      : Harmonic.Core.OvertoneSpec
+-- Module      : Harmonic.Rules.Constraints.OvertoneSpec
 -- Description : Invariant tests for constructive generation
 --
 -- Validates that possibleTriads and overtoneSets produce ONLY valid
@@ -8,14 +8,10 @@
 module Harmonic.Rules.Constraints.OvertoneSpec (spec) where
 
 import Test.Hspec
-import Test.Hspec.QuickCheck
-import Test.QuickCheck
 
-import Data.List (nub, sort)
+import Data.List (nub)
 
-import Harmonic.Rules.Types.Pitch (PitchClass(..), mkPitchClass)
 import Harmonic.Rules.Constraints.Overtone
-import Harmonic.Evaluation.Scoring.Dissonance (dissonanceScore)
 
 -------------------------------------------------------------------------------
 -- Constructive Generation Invariants
@@ -45,6 +41,11 @@ spec = do
       let triads = possibleTriads (0, [4])  -- Only one overtone, need 2
       triads `shouldBe` []
     
+    it "lists the two upper tones of every triad in ascending order" $ do
+      let triads = possibleTriads (5, [0,4,7,9,2,11])
+      triads `shouldNotBe` []
+      all (isSortedAscending . drop 1) triads `shouldBe` True
+
     it "does not include root in overtone selections" $ do
       -- Even if root appears in overtones list, it shouldn't be doubled
       let triads = possibleTriads (0, [0,4,7,10])
@@ -79,13 +80,6 @@ spec = do
       -- C(5,3) = 10
       length (nCr 3 [1,2,3,4,5]) `shouldBe` 10
     
-  describe "possibleTriadsFrom (PitchClass version)" $ do
-    
-    it "agrees exactly with possibleTriads (same triads, not just the same count)" $ do
-      let triadsInt = possibleTriads (0, [4,7,10])
-          triadsPc  = map (map (\(P n) -> n)) (possibleTriadsFrom (P 0) [P 4, P 7, P 10])
-      sort triadsPc `shouldBe` sort triadsInt
-
   describe "annotateOvertones" $ do
 
     it "E2 produces B (pitch class 11)" $ do
@@ -108,25 +102,34 @@ spec = do
       -- G(7): D + 5? no — only G + 0 = 7 → OT1 within the OT1-OT3 domain
       result `shouldBe` [(7, [("G", 1)])]
 
-  describe "formatOvertoneAnnotation" $ do
+    it "a string sounds its root, fifth and major third and nothing more, on every root" $
+      mapM_ (\r -> [ (p, n) | p <- [0 .. 11], (p', srcs) <- annotateOvertones [("s", r)] [p]
+                            , p' == p, (_, n) <- srcs ]
+                      `shouldMatchList` [(r, 1), ((r + 7) `mod` 12, 2), ((r + 4) `mod` 12, 3)])
+            [0 .. 11]
 
-    it "formats single source" $ do
-      let tuning = [("G", 7)]
-          pcName pc = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"] !! pc
-      formatOvertoneAnnotation tuning [7] pcName `shouldBe` "{G: G1}"
+    it "a primed string is the string alone: its fundamental, shown without the prime" $ do
+      annotateOvertones [("E'", 4)] [4, 11, 8] `shouldBe` [(4, [("E", 1)]), (11, []), (8, [])]
+      annotateOvertones [("E'", 4), ("G", 7)] [11] `shouldBe` [(11, [("G", 3)])]
 
-    it "formats multiple sources with / separator" $ do
-      let tuning = [("E", 4), ("G", 7)]
-          pcName pc = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"] !! pc
-      formatOvertoneAnnotation tuning [11] pcName `shouldBe` "{B: E2/G3}"
+  describe "formatOvertoneAnnotationPipe" $ do
+    let pcName pc = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"] !! pc
 
-    it "returns empty string for unproducible pitches" $ do
-      let tuning = [("E", 4)]
-          pcName pc = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"] !! pc
-      formatOvertoneAnnotation tuning [3] pcName `shouldBe` ""
+    it "formats single source" $
+      formatOvertoneAnnotationPipe [("G", 7)] [7] pcName `shouldBe` "overtones=| G: G1 | "
 
-    it "returns empty string for empty tuning" $ do
-      formatOvertoneAnnotation [] [0, 4, 7] (\_ -> "?") `shouldBe` ""
+    it "separates sources on different strings with /" $
+      formatOvertoneAnnotationPipe [("E", 4), ("G", 7)] [11] pcName `shouldBe` "overtones=| B: E2/G3 | "
+
+    it "joins the overtone numbers of one string name with +" $
+      -- E is OT1 of the e string on E and OT2 of the e string on A
+      formatOvertoneAnnotationPipe [("e", 4), ("e", 9)] [4] pcName `shouldBe` "overtones=| E: e1+2 | "
+
+    it "returns empty string for unproducible pitches" $
+      formatOvertoneAnnotationPipe [("E", 4)] [3] pcName `shouldBe` ""
+
+    it "returns empty string for empty tuning" $
+      formatOvertoneAnnotationPipe [] [0, 4, 7] (\_ -> "?") `shouldBe` ""
 
 -------------------------------------------------------------------------------
 -- Helpers

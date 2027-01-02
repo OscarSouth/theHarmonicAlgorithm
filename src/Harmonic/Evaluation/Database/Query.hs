@@ -13,6 +13,8 @@ module Harmonic.Evaluation.Database.Query
   ( -- * Composer Weight Parsing
     ComposerWeights
   , parseComposerWeights
+  , parseComposerTokens
+  , isOfflineSeek
   , normalizeWeights
   , parseWeightsJson
   
@@ -22,12 +24,17 @@ module Harmonic.Evaluation.Database.Query
 
     -- * Jazz (Change) Graph Queries
   , ChangeCandidate(..)
+  , parseCandidate
   , fetchChangeTransitions
   , fetchChangeAggregate
   , fetchChangeStarts
   , resolveChangeCue
   , fetchJazzComposers
   , splitSeekByCorpus
+  , resolveSeekSplit
+  , unmatchedNotes
+  , SeekSplit(..)
+  , bothCorporaNotes
 
     -- * Weight Resolution
   , resolveWeights
@@ -40,13 +47,12 @@ import           Data.Map.Strict (Map)
 import qualified Data.Text as T
 import           Data.Text (Text)
 import qualified Data.Text.Encoding as TE
-import           Data.Maybe (fromMaybe, mapMaybe)
+import           Control.Monad (filterM)
+import           Data.Maybe (fromMaybe, isJust, mapMaybe)
 import           Data.Either (partitionEithers)
 import           Data.List (sortBy)
 import           Data.Ord (Down(..))
 import           Data.Function (on)
-import qualified Data.Aeson as Aeson
-import           Data.Aeson (Value(..))
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
@@ -56,6 +62,7 @@ import qualified Data.Set as Set
 import           Harmonic.Database (DbActionT, runQuery, runQueryP)
 import           Text.Read (readMaybe)
 import qualified Harmonic.Rules.Types.Harmony as H
+import qualified Harmonic.Rules.Import.Jazz as J
 
 -- | Map from composer name to weight (e.g., "bach" -> 0.7)
 type ComposerWeights = Map Text Double
@@ -85,28 +92,57 @@ type ComposerWeights = Map Text Double
 parseComposerWeights :: Text -> ComposerWeights
 parseComposerWeights input
   | T.strip input == "*" = Map.empty  -- wildcard: empty → aggregate path
-  | otherwise =
-      let tokens = filter (not . T.null) $ T.split isSeparator input
-          parsed = mapMaybe parseToken tokens
-       in normalizeWeights $ Map.fromListWith (+) parsed
+  | otherwise = normalizeWeights (Map.fromListWith (+) (fst (parseComposerTokens input)))
+
+-- |The tokens of a composer selection string in the order written, as
+-- (lower-cased name, weight as typed), and a note for each token left out.
+-- Every reader of a seek string goes through here, so the blend, the
+-- header and the mode line cannot read the same string differently.
+--
+-- A weight is any positive number (@30@, @0.3@, @.3@, @30%@). A token
+-- whose weight is not a number, or is not positive, has no share to give
+-- and is left out with a note, never read as 1.
+parseComposerTokens :: Text -> ([(Text, Double)], [String])
+parseComposerTokens input = partitionEithers' (map parseToken tokens)
   where
-    isSeparator c = c == ' ' || c == ','
+    -- A weight belongs to the name before its colon however the two are
+    -- spaced, so "bach: 30, debussy: 70" reads as it is meant.
+    closed = T.intercalate ":" (map T.strip (T.splitOn ":" input))
+    tokens = filter (not . T.null) (T.split (\c -> c == ' ' || c == ',') closed)
+    partitionEithers' es = ([ ok | Right ok <- es ], [ note | Left note <- es ])
 
-    parseToken :: Text -> Maybe (Text, Double)
-    parseToken tok =
-      case T.splitOn ":" tok of
-        [name]        -> Just (T.toLower (T.strip name), 1.0)  -- Equal weight
-        [name, wStr]  ->
-          let weight = parseWeight (T.strip wStr)
-           in Just (T.toLower (T.strip name), weight)
-        _             -> Nothing
+    parseToken :: Text -> Either String (Text, Double)
+    parseToken tok = case T.splitOn ":" tok of
+      [name] -> named name 1.0
+      [name, wStr] -> case parseWeight wStr of
+        Just w | w > 0 -> named name w
+        Just _         -> leftOut "a weight must be above zero"
+        Nothing        -> leftOut "its weight is not a number"
+      _ -> leftOut "write a name, or name:weight"
+      where
+        leftOut why = Left ("seek: \"" ++ T.unpack tok ++ "\" left out — " ++ why)
+        -- A number standing alone is a weight that lost its composer, never
+        -- a composer: read as a name it would match nothing and empty the walk.
+        named name w
+          | T.null name                = leftOut "write a name, or name:weight"
+          | isJust (parseWeight name)  = leftOut "a number with no composer name"
+          | otherwise                  = Right (T.toLower name, w)
 
-    parseWeight :: Text -> Double
+    -- "30", "0.3", ".3" and "30%" (thirty hundredths); only a finite number
+    -- is a weight.
+    parseWeight :: Text -> Maybe Double
     parseWeight wStr =
-      let str = T.unpack wStr
-       in case reads str of
-            [(d, "")] -> d
-            _         -> 1.0  -- Default to 1.0 if parse fails
+      let (digits, scale) = case T.stripSuffix "%" wStr of
+            Just d  -> (d, 0.01)
+            Nothing -> (wStr, 1)
+          padded = if "." `T.isPrefixOf` digits then "0" <> digits else digits
+      in case readMaybe (T.unpack padded) :: Maybe Double of
+           Just w | not (isNaN w || isInfinite w) -> Just (w * scale)
+           _                                      -> Nothing
+
+-- |A seek string that asks for no graph at all.
+isOfflineSeek :: Text -> Bool
+isOfflineSeek s = T.toLower (T.strip s) == "none"
 
 -- |Normalize weights so they sum to 1.0
 normalizeWeights :: ComposerWeights -> ComposerWeights
@@ -222,12 +258,11 @@ resolveWeights blend candidates =
           -- Wildcard "*": use aggregate (sum of all composer weights = r.confidence equivalent)
           (cadence, sum (Map.elems edgeWeights))
       | otherwise =
-          -- Case-fold both sides so the match is robust regardless of corpus
-          -- case convention (current corpus is lowercase; doc example showed
-          -- capitalised) and regardless of how the user constructed the blend
-          -- (parseComposerWeights lower-cases at parse time, but a directly-
-          -- constructed Map bypassing the parser may have arbitrary case).
-          -- Sum on collision so two case-variant keys merge rather than drop.
+          -- Case-fold both sides so the match holds whatever case the corpus
+          -- keys were written in (the corpus is lower-case) and however the
+          -- blend was built (parseComposerWeights lower-cases at parse time,
+          -- but a Map built by hand may have any case). Sum on collision so
+          -- two case-variant keys merge rather than drop.
           let edgeLower = Map.fromListWith (+)
                             [ (T.toLower k, v) | (k, v) <- Map.toList edgeWeights ]
               score = sum
@@ -245,19 +280,16 @@ applyComposerBlend blend = filter ((> 0) . snd) . resolveWeights blend
 -------------------------------------------------------------------------------
 
 -- |Parse the weights JSON string from Neo4j.
--- Format: '{"Debussy":3.0,"Stravinsky":2.0}'
+-- Format: @{"debussy":3.0,"stravinsky":2.0}@
 parseWeightsJson :: Text -> ComposerWeights
 parseWeightsJson jsonStr =
-  case Aeson.decode (BL.fromStrict $ TE.encodeUtf8 jsonStr) of
-    Just (Object obj) -> 
+  case A.decode (BL.fromStrict $ TE.encodeUtf8 jsonStr) of
+    Just (A.Object obj) ->
       Map.fromList [(Key.toText k, extractNum v) | (k, v) <- KM.toList obj]
     _ -> Map.empty
   where
-    extractNum (Number n) = realToFrac n
-    extractNum _          = 0
-
--- |Convert Aeson Key to Text
--- (Aeson uses Key type for object keys in newer versions)
+    extractNum (A.Number n) = realToFrac n
+    extractNum _            = 0
 
 -------------------------------------------------------------------------------
 -- Result Value Extractors
@@ -321,7 +353,10 @@ fetchChangeAggregate showKey = do
       conf <- extractDouble =<< Map.lookup "confidence" record
       pure (cand, conf)
 
--- Shared row parser for Change node columns (show, movement, chord).
+-- | A jazz node read back from a result row's @show@, @movement@ and
+-- @chord@ columns, as the ingest writes them
+-- ("Harmonic.Rules.Import.Graph"); 'Nothing' when a column is missing or
+-- does not parse.
 parseCandidate :: Map Text A.Value -> Maybe ChangeCandidate
 parseCandidate record = do
   showTxt  <- extractText =<< Map.lookup "show" record
@@ -364,29 +399,95 @@ resolveChangeCue functionality = do
         , "RETURN s ORDER BY (CASE WHEN s STARTS WITH '( pedal' THEN 1 ELSE 0 END) DESC, out DESC"
         , "LIMIT 1"
         ]
-      suffix = "-> " <> functionality <> " )"
+      suffix = J.jazzKeyTail functionality
   records <- runQueryP query (Map.fromList [("suffix", A.String suffix)])
   pure $ case records of
     (r:_) -> extractText =<< Map.lookup "s" r
     []    -> Nothing
 
--- | Split a parsed seek blend into its (jazz, classical-steer) halves
--- against the jazz graph's key set. A token names a jazz composer when
--- it matches a key exactly or as a substring (@"monk"@ matches
--- @"theloniousmonk"@ and co-credits); its weight is split equally across
--- all matching keys. Unmatched tokens are classical steer names. Both
--- halves are renormalised. Pure — callers fetch the key set once
--- ('fetchJazzComposers') and reuse it.
-splitSeekByCorpus :: Set.Set Text -> ComposerWeights -> (ComposerWeights, ComposerWeights)
-splitSeekByCorpus jazzKeys blend =
+-- | Split a parsed seek blend into its (jazz, classical-steer) halves.
+-- A token that is exactly a classical composer's key steers. Any other
+-- token names a jazz composer when its letters
+-- ('Harmonic.Rules.Import.Jazz.composerLetters', the rule jazz keys are
+-- written by) match a jazz key exactly or as a substring (@"monk"@
+-- matches @"theloniousmonk"@ and co-credits); its
+-- weight is split equally across all matching keys. What matches neither
+-- is a classical steer name. Both halves are renormalised. Classical keys
+-- come first because they are whole names: @"bach"@ is a composer, and
+-- only by accident four letters of @"burtbacharach"@. Pure — callers
+-- resolve both key sets once ('resolveSeekSplit').
+splitSeekByCorpus :: Set.Set Text -> Set.Set Text -> ComposerWeights
+                  -> (ComposerWeights, ComposerWeights)
+splitSeekByCorpus classicalKeys jazzKeys blend =
   let expand (tok, w)
-        | Set.member tok jazzKeys = Left [(tok, w)]
-        | not (null subs)         = Left [ (k, w / fromIntegral (length subs)) | k <- subs ]
-        | otherwise               = Right (tok, w)
-        where subs = [ k | k <- Set.toList jazzKeys, tok `T.isInfixOf` k ]
+        | Set.member tok classicalKeys = Right (tok, w)
+        | Set.member jtok jazzKeys     = Left [(jtok, w)]
+        | not (null subs)              = Left [ (k, w / fromIntegral (length subs)) | k <- subs ]
+        | otherwise                    = Right (tok, w)
+        where jtok = J.composerLetters tok
+              subs = jazzCredits jazzKeys tok
       (js, cs) = partitionEithers (map expand (Map.toList blend))
   in ( normalizeWeights (Map.fromListWith (+) (concat js))
      , normalizeWeights (Map.fromList cs) )
+
+-- The jazz keys holding a seek name's letters. A name with no letters
+-- holds none.
+jazzCredits :: Set.Set Text -> Text -> [Text]
+jazzCredits jazzKeys tok =
+  [ k | let j = J.composerLetters tok, not (T.null j)
+      , k <- Set.toList jazzKeys, j `T.isInfixOf` k ]
+
+-- | A seek blend resolved against both graphs.
+data SeekSplit = SeekSplit
+  { ssJazz      :: ComposerWeights   -- ^ The jazz half, renormalised.
+  , ssClassical :: ComposerWeights   -- ^ The classical-steer half, renormalised.
+  , ssNotes     :: [String]          -- ^ One line per name read as a classical composer that also sits inside jazz credits, and per name found in neither graph.
+  }
+
+-- | Names of a blend that are classical composers and are also found in
+-- jazz credits, each with a line saying how it was read and how to ask
+-- for the other.
+bothCorporaNotes :: Set.Set Text -> Set.Set Text -> ComposerWeights -> [String]
+bothCorporaNotes classicalKeys jazzKeys blend =
+  [ "seek: \"" ++ T.unpack tok ++ "\" read as the classical composer, who steers the jazz walk — for the jazz credit write "
+    ++ T.unpack (T.intercalate " or " (map (\k -> "\"" <> k <> "\"") (take 3 credits)))
+  | tok <- Map.keys blend
+  , Set.member tok classicalKeys
+  , let credits = filter (/= tok) (jazzCredits jazzKeys tok)
+  , not (null credits) ]
+
+-- | Names of a blend that are in neither graph: no classical composer has
+-- the key and no jazz credit holds it. Such a name steers nothing, so the
+-- walk it was meant to shape runs without it.
+unmatchedNotes :: Set.Set Text -> Set.Set Text -> ComposerWeights -> [String]
+unmatchedNotes classicalKeys jazzKeys blend =
+  [ "⚠ seek: \"" ++ T.unpack tok ++ "\" matched no composer in either corpus — check the spelling against"
+    ++ " documents/COMPOSERS.md (the walk continues without it)"
+  | tok <- Map.keys blend
+  , not (Set.member tok classicalKeys)
+  , null (jazzCredits jazzKeys tok) ]
+
+-- | 'splitSeekByCorpus' against the live graphs: which of the blend's
+-- names are classical composers, and every jazz key. An empty blend asks
+-- nothing.
+resolveSeekSplit :: ComposerWeights -> DbActionT SeekSplit
+resolveSeekSplit blend
+  | Map.null blend = pure (SeekSplit Map.empty Map.empty [])
+  | otherwise = do
+      classical <- Set.fromList <$> filterM isClassicalComposer (Map.keys blend)
+      jazzKeys  <- fetchJazzComposers
+      let (jazz, steer) = splitSeekByCorpus classical jazzKeys blend
+      pure (SeekSplit jazz steer (bothCorporaNotes classical jazzKeys blend
+                                  ++ unmatchedNotes classical jazzKeys blend))
+
+-- | Whether a lower-cased name is a composer key of the classical graph:
+-- one edge carrying it is enough, so the scan stops at the first.
+isClassicalComposer :: Text -> DbActionT Bool
+isClassicalComposer name = do
+  records <- runQueryP
+    "MATCH (:Cadence)-[r:NEXT]->(:Cadence) WHERE r.weights CONTAINS $needle RETURN 1 AS hit LIMIT 1"
+    (Map.fromList [("needle", A.String ("\"" <> name <> "\":"))])
+  pure (not (null records))
 
 -- | Every composer key present in the jazz graph — the corpus membership
 -- test that splits a mixed seek spec into its jazz-blend and

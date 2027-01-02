@@ -5,7 +5,6 @@
 module Harmonic.Interface.Tidal.OrnamentSpec (spec) where
 
 import Test.Hspec
-import Control.Exception (evaluate)
 import Data.List (sort)
 
 import Harmonic.Interface.Tidal.Ornament
@@ -70,5 +69,6 @@ spec = describe "orn" $ do
   it "carries both words' positions, so the editor lights the sign" $ do
     [ length (contextPosition (T.context x)) | x <- take 1 (queryArc (orn "tr" "0") (Arc 0 1)) ] `shouldBe` [2]
 
-  it "names a sign it does not know" $
-    evaluate (length (notes 1 (orn "trill" "0"))) `shouldThrow` anyErrorCall
+  it "leaves the note as written under a word that is no sign" $ do
+    notes 1 (orn "trill" "0") `shouldBe` notes 1 "0"
+    notes 1 (orn "trill" "[0, 2, 4]") `shouldBe` notes 1 "[0, 2, 4]"

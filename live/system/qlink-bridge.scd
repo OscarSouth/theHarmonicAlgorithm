@@ -4,14 +4,21 @@
 	~osc = NetAddr.new("127.0.0.1", 6010);
 	// The Q-Links (CC 100-110) and the 12 Step's expression pedal (CC 111) arrive
 	// on MIDI channel 10. Channel 10 is filtered out of the JV-1010's feed at the
-	// U6, so these CCs never reach a JV part. Tidal sends nothing on CC 100-111
-	// of channel 10, so its own stream (heard back via Midi Through) cannot alias them.
+	// U6 (home: the U6MIDI hub after the X3; studio: they reach the NanoSynth,
+	// which ignores them), so these CCs never reach a JV part. Tidal sends nothing
+	// on CC 100-111 of channel 10 (the S-1's CCs 102-107 travel on the S-1's
+	// channel), so its own stream (heard back via Midi Through) cannot alias them.
 	~qlinkChan = 9;  // MIDI channel 10, zero-based
 
 	// --- INITIALIZATION: 4 encoders, 7 new absolute CCs ---
-	~qlinkValues =
-		(~maxVal / 2).asInteger.dup(4) ++ // 4 Encoders starting at midpoint
-		Array.fill(7, 64);                // 7 Absolute CCs starting at midpoint (64)
+	// The four encoders start at the midpoint, or where the MPC Studio's
+	// controls stand when its bridge (mpc-studio.scd) holds the same four values.
+	// A bridge sent again into a running session keeps the values it had, so
+	// the controls do not jump.
+	~qlinkValues = ~qlinkValues ?? {
+		(~mpcQ !? { |q| q * ~maxVal } ?? { (~maxVal / 2).asInteger.dup(4) }) ++
+		Array.fill(7, 64)                 // 7 Absolute CCs starting at midpoint (64)
+	};
 
 	// This function remains UNCHANGED. It only monitors the first 4 values.
 	~updateStatusLine = {
@@ -39,7 +46,9 @@
 	MIDIIn.connectAll;
 
 	// --- NEW: Logic to handle both encoders and absolute CCs ---
-	MIDIFunc.cc({ |val, num, chan, src|
+	// Keyed, so a bridge sent again replaces this responder: a second one
+	// beside it would count every encoder step twice.
+	MIDIdef.cc(\qlinkBridge, { |val, num, chan, src|
 		var index, oscValue;
 		// Listen for all CCs from 100 to 110
 		if (chan == ~qlinkChan and: { (100..110).includes(num) }) {

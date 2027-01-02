@@ -8,7 +8,7 @@ Code → TidalCycles → SuperDirt → MIDI → the declared rig → orchestral 
 
 ## Rigs
 
-Every instrument function reads its channel and range from a `Rig`
+Every instrument function reads its channel from a `Rig`
 (`Harmonic.Interface.Tidal.Orchestra`), and the boot file declares which module
 is on the port. The tracked default is the JV-1010; a machine with another module
 keeps a one-line, gitignored `live/local/rig.hs`, which the boot file reads when
@@ -21,7 +21,7 @@ rig = nanoSynth   -- live/local/rig.hs in the studio: Alesis NanoSynth
 
 The plain names (`flute`, `violin1`, `pizz` …) are bound to that rig in
 `live/BootTidal.hs`, so a performance file never names a channel and the same
-block plays on either module. A rig is channels only: an instrument's range is
+block plays on either module. A rig holds channels, drum notes, articulation tags and a cold setup, never ranges: an instrument's range is
 its own and lives with the instrument, whatever module plays it. `setupRig` sends a module its cold configuration
 where it has one (the NanoSynth); `rigName rig` is printed at boot.
 
@@ -93,7 +93,7 @@ in `documents/LIVE_ENVIRONMENT.md`. No two of these programs are ever live toget
 
 The orchestra is a fixed, deliberate configuration — it is not extended.
 The one permitted variation is the continuo channel (`rigContinuo`: **7** on
-both rigs), which may be voiced as any pitched polyphonic
+every rig), which may be voiced as any pitched polyphonic
 plucked, keyboard, mallet or choral colour. Set it **once per movement** in
 the launcher; never hot-swap it mid-flow.
 
@@ -148,13 +148,13 @@ use the voices of the rig you declared.
 
 Voice leading (cyclic DP) is expensive. With 16+ stacked `arrange` calls (full orchestral mode), naive per-frame recomputation causes TidalCycles "skip" messages.
 
-The fix is a construction-time voicing cache: `arrange` and `arrange'` query `kProg k` once when the pattern is registered, pre-compute voicings for all unique progressions (~2–3 in a typical form), and store them in an association list. Per-frame lambdas do O(1) lookup instead of running the DP solver. Result: ~800 voice leading solves/second → 2–3 (once at construction).
+The fix is a construction-time voicing cache: `arrange` and `arrange'` pre-compute, when the pattern is built, the voicings of every distinct progression the form can emit (`kProgs`, listed by the form itself rather than sampled from `kProg`; ~2–3 in a typical form), and store them in an association list. Per-frame lambdas do O(1) lookup instead of running the DP solver. Result: ~800 voice leading solves/second → 2–3 (once at construction).
 
 Frame timespan is set to `1/30` (~33ms frames). At `oLatency = 0.15` (150ms SuperDirt latency), timing resolution is dominated by output latency — 33ms frames give more than sufficient musical precision.
 
 ## Two Separate Concerns
 
-1. **`(-9, 9)` register** — pattern index trimming. A compositional parameter passed to `arrange`. Controls how many scale degrees above/below the input patterns can reach. This is the composer's domain.
+1. **`(-9, 9)` register** — pattern index trimming. A compositional parameter passed to `arrange`. Controls how many scale degrees above/below the input patterns can reach. The orchestral instrument functions fix it at `(-9, 9)`; to narrow every line at once apply `isolate (lo, hi)` (keep lo..hi) or `isolate' (lo, hi)` (drop it) to `k`, and the two ranges intersect.
 
 2. **`clip`** — MIDI range enforcement. Filters events whose MIDI note falls outside the physical instrument range. Internal to each instrument function — invisible to the composer.
 
@@ -202,13 +202,13 @@ Each instrument applies `instrument` to its own range (Tidal note space) and
 the channel it reads from the rig:
 
 ```haskell
-instrument :: (Int, Int) -> Int -> Instrument
+instrument :: String -> (Int, Int) -> Int -> Instrument   -- section, range, channel
 flute, oboe, clarinet, … :: Rig -> Instrument
-flute = instrument (-12, 26) . rigFlute   -- C3–D6 (MIDI 48–86)
-piccolo = instrument (14, 48) . rigFlute  -- D5–C8 (MIDI 74–108): the flute's channel, the piccolo's sounding range
+flute = instrument "wind" fluteRange . rigFlute     -- (-12, 26): C3–D6 (MIDI 48–86)
+piccolo = instrument "wind" piccoloRange . rigFlute -- (14, 48): D5–C8 (MIDI 74–108), the flute's channel, the piccolo's sounding range
 ```
 
-Pipeline: `arrange` → `# ch` → `|+ oct` → `clip`. The boot file binds the
+Pipeline: `arrange` (the continuo realisation for `Continuo`/`Basso`) → `# ch` → `|+ oct` → `clip` → `staff` (the section label score mode reads). The boot file binds the
 rig (`flute = O.flute rig`), so in a session `flute T (0,1) k vl flow Soprano`
 is the whole call.
 
@@ -230,7 +230,7 @@ snaredrum :: Rig -> Pattern String -> ControlPattern
 
 ### Pitched Instruments
 
-| Instrument | Ch | Tidal Range | MIDI Range | Pitch Range | Section |
+| Instrument | JV-1010 ch | Tidal Range | MIDI Range | Pitch Range | Section |
 |---|---|---|---|---|---|
 | Flute | 1 | (-12, 26) | 48–86 | C3–D6 | Wind |
 | Piccolo | 1 | (14, 48) | 74–108 | D5–C8 | Wind (the flautist doubling) |
@@ -247,6 +247,7 @@ snaredrum :: Rig -> Pattern String -> ControlPattern
 | Viola | 16 | (-12, 28) | 48–88 | C3–E6 | Strings (arco) |
 | Cello | 16 | (-24, 24) | 36–84 | C2–C6 | Strings (arco) |
 | Contrabass | 16 | (-36, 0) | 24–60 | C1–C4 | Strings (arco) |
+| Harpsichord | 7 (continuo) | (-31, 29) | 29–89 | F1–F6 | Continuo (`ctuo`; `setContinuo harpsichordV`) |
 
 Tidal note 0 = MIDI 60 = middle C. Ranges are enforced by `clip` inside each instrument function.
 
@@ -298,7 +299,7 @@ either module. Where each JV-1010 patch sounds:
 
 `snaredrum` takes a symbol grid, not a boolean one. A roll (`r`) sounds for the
 length of its step, so `r@3` rolls for three steps. The NanoSynth's kit keeps
-its snares inside the MPC's note band, so the snare drum is silent there.
+its snares (37, 38, 40) clear of the MPC's band, but they are unauditioned, so the snare drum is silent there.
 
 The studio rig's MPC instruments — `subKick` (ch 10), `hmnx` (ch 11), `slce` (ch 12) — are
 not JV-1010 voices; they are documented in [LIVE_ENVIRONMENT.md](LIVE_ENVIRONMENT.md).
@@ -394,7 +395,7 @@ instrument line, and the rest of the line stays as it was:
 ```
 
 - All the settings have defaults and can be patterned (`basso = "<2 4>/8"`). `continuo = "~"`
-  leaves the bass alone.
+  leaves the bass alone under `plain` and `sweep`; under `broken`, `brise` and `alberti` the bass comes from the `continuo` values, so `"~"` silences the part. A note value outside 1 2 3 4 6 8 12 16 silences that hand.
 - Chords and bass are struck at every change of chord, whatever the note value.
 - `style` is how the two hands play each chord. `continuo` sets the speed of its figures, and a
   misspelt style plays `plain`. On a C major chord with `continuo = "1"`:
@@ -411,14 +412,14 @@ instrument line, and the rest of the line stays as it was:
   in `plain` and `sweep`, and in `broken` and `brise` when `basso` and `continuo` are equal.
 - The style can follow the form: `style = kinPick k ["brise", "plain", "broken"]` plays the first at
   low kinetics and the last at high.
-- `suspend` holds one note of the old chord over the change, then steps it down.
+- `suspend` holds one note of the old chord over the change, then steps it down (not under `sweep`).
 - The voice function chooses the bass: `grid` and `root` take the chord's written bass, `fund` its
-  root, `flow` any inversion.
+  root, `flow` any inversion, on the T layer; on a layer whose states have five or more tones (S, M) the bass is the state's root.
 - The texture follows the form's dynamic: fewer notes when soft, more when loud.
 - Two lines double exactly when they share the layer, voice function, `basso` and `graces`.
 - In a score piece the line works inside a `bars` block. `k` needs a progression: under `inKey` the
   part repeats the tonic chord.
-- The harpsichord shares channel 7 with the harp, so the launcher needs `setContinuo harpsichordV`.
+- The harpsichord shares channel 7 with the harp, so the launcher needs `setContinuo harpsichordV` (`nanoHarpsichordV` on the NanoSynth).
 
 ## Voice Octave Variants
 
@@ -446,7 +447,7 @@ equal-power loudness compensation (`1/√n`), in three composable forms.
 
 Each SATB voice has three divisi tiers held in one `voiceLines` record — base,
 `'`, and `''` — all ordinary degree patterns (same syntax as the base fields).
-Unset tiers default one/two degrees above the base, so an undeclared `divisi 3`
+Unset tiers keep fixed defaults one/two degrees above the base's default (not above a base you override), so an undeclared `divisi 3`
 already voices a chord:
 
 ```haskell
@@ -472,7 +473,9 @@ octave suffix — octave and divisi tier are orthogonal:
 ### `divisi N` — auto-wrap
 
 Prefix an instrument (space form, not `$`) to stack `N` desks reading successive
-tiers, scaled `1/√N`. Octave rides the `Voice` arg as usual:
+tiers, scaled `1/√N`. The desks stop at the voice's last tier and `N` counts only
+those (`divisi 4` on `Soprano` is three desks at `1/√3`); a continuo voice stays
+one line at full level. Octave rides the `Voice` arg as usual:
 
 ```tidal
 , divisi 3 violin1 T (0, 1) k vl grid Soprano       -- Soprano / Soprano' / Soprano''
@@ -480,15 +483,15 @@ tiers, scaled `1/√N`. Octave rides the `Voice` arg as usual:
 , violin1 T (0, 1) k vl grid Soprano                -- drop `divisi N` → plain single voice
 ```
 
-### `# divisi2` / `# divisi3` — volume tags
+### `|* divisi2` / `|* divisi3` — volume tags
 
 For hand-built desks that differ in articulation or entry (not uniform divisi),
-duplicate the line and tag each with the matching scaler. Postfix like the
+duplicate the line and tag each with the matching scaler. Multiply it in (`|*`): under `#` it would replace the form's dynamic on that line. Postfix like the
 articulation aliases, composes with `# pizz`:
 
 ```tidal
-, violin1 T (0, 1)   k vl flow Soprano  # divisi2   -- desk 1
-, violin1 T (0.9, 1) k vl grid Soprano' # divisi2   -- desk 2 (primed tier)
+, violin1 T (0, 1)   k vl flow Soprano  |* divisi2  -- desk 1
+, violin1 T (0.9, 1) k vl grid Soprano' |* divisi2  -- desk 2 (primed tier)
 ```
 
 ## String Articulations
@@ -543,22 +546,28 @@ progression is the same slot: a key written as a one-bar context, or anything `g
 
 | Piece | What it does |
 |---|---|
-| `inKey D "major"` | a one-bar `ProgressionContext`: the tonic triad on T (the mode's degrees 1 3 5), the key's pentatonic on S (its parent major key's, rooted on the tonic where it belongs to it — A minor gives A C D E G), the mode on M. Names: `major`/`ionian`, `minor`/`aeolian`, the church modes, `melodic minor`, `harmonic minor`, `harmonic major`, any `ModeQuality` constructor, `chromatic` (all twelve, a degree is a semitone). An unknown name is an error at declaration. Round-trips through `save`. |
+| `inKey D "major"` | a one-bar `ProgressionContext`: the tonic triad on T (the mode's degrees 1 3 5), the key's pentatonic on S (its parent major key's, rooted on the tonic where it belongs to it — A minor gives A C D E G; for the melodic and harmonic families the mode's degrees 1 2 3 5 6), the mode on M. Names: `major`/`ionian`, `minor`/`aeolian`, the church modes, `melodic minor`, `harmonic minor`, `harmonic major`, any `ModeQuality` constructor, `chromatic` (all twelve, a degree is a semitone). An unknown name is an error at declaration. Round-trips through `save`. |
 | `flute' M 1 "p" k degrees` | the literal form of each instrument: a layer, an octave, a dynamic mark (or a pattern of marks, sampled at every onset) and a degree pattern read against that layer of the chord current at the onset — the selection rule of `arrange`. Degree 0 is the bar's root at the lattice's bass anchor (the root in [-12,-1]), so `flute T` and `flute' T` agree on where 0 sits; `n` indexes the bar's closed position above it and wraps by octave. The octave pattern lands before the clip: `1` the melodic register, `0` the bass, `"[1,2]"` two flutes, `"[[1] [~]]/16"` drops the notes under its rest. Same range, channel and tags as the plain form (`# pizz`); amp = mark × the form's dynamic, as in `arrange`. |
+| `orn signs degrees` | the ornament signs of a line: a row of words over the degree row it decorates, `~` where a note has none (`tr` `trt` `trm` `mor` `turn` `app` `pdv` `acc` `sl` `sld` `arp` `arpd`). Each sign replaces its note, inside the note's span, with the ornament in degree space, so on M the auxiliary is the step of the key state in force. A cycle is the crotchet: trills and mordents move in 32nds, turns, slides and arpeggios in 16ths, after Nandi, *Skill and Style on the Harpsichord*, ch. IV; `ornAt` takes the crotchet's length in cycles where a bar is stretched. `Harmonic.Interface.Tidal.Ornament` documents each realisation. |
 | `bars b1 b2 $ pat` | a block on score bar numbers, end inclusive, four cycles per bar, bar 1 at cycle 0 and bar 0 the four cycles before it; a `seqP` triple, so each block's pattern starts from its own cycle 0 at the block's first beat |
 | `score blocks` | the blocks as one stream (`seqP`). BootTidal's `runSync tempo` opens the session on bar 0, the pre-roll, at half tempo: silent in a piece, where the launcher's `preroll 4 $ d 0.5` counts in over two bars of the pulse |
-| `dyn`, `ramp` | the mark table (`ffff` 1.0 … `p` 0.40 … `pppp` 0.25); a 64-step line across one cycle (`slow 16 $ ramp 1 1.2` is a four-bar swell on one line; the form's nodes are the arc) |
+| `assemble order` | the order the printed bars are played in, written as printed: `"\|: 1-8 :\| \|: 9-16 :\|"`, endings `"\|: 1-6 [1. 7] :\| [2. 8] 9-12"`; `piece k = assemble order $ score [...]`, and `display order k` in the launcher shows the printed bar on every pass. `""` plays the score as written; a token it cannot read is an error |
+| `dyn`, `ramp` | the mark table (`ffff` 1.0 … `p` 0.40 … `pppp` 0.25; a mark not in the table drops its note); a 64-step line across one cycle (`slow 16 $ ramp 1 1.2` is a four-bar swell on one line; the form's nodes are the arc) |
 
 **The format.** A piece is written once, top to bottom in bar order: every family's lines sit
 together in each bar block, so the file reads like the score and the editor's highlighting runs
 down the page as it plays. One equation above it unpacks a launcher function per section, each the
 same shape as a kinetic section (`f k d`) and on its own stream, so the launcher is the same as a
 kinetic piece's: one line per section with its own balance, a commented line mutes that section
-(`launch` silences every stream but the MIDI clock), and Tidal's `solo "strg"` / `mute "wind"`
-work by name. The piece sits in the equation's `where`, so the whole of it is one evaluation (no
+(`launch` silences every stream but the MIDI clock), and `solo "strg"` / `mute "wind"`
+work by name (a solo leaves the clock playing). The piece sits in the equation's `where`, so the whole of it is one evaluation (no
 blank lines inside it; comment lines are fine). A block that recurs is `let`-bound at the top of
 the piece. The tempo is the `"t"` stream, as in every launcher: `setbpm tempo`, or `tempi [bars a b
-$ bpm t, …]` when it changes (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar). `tempo` also
+$ bpm t, …]` when it changes (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar). `setbpm`
+puts bar 0 at half the tempo; a `tempi` map sets bar 0 itself with a `bars 0 0` block, and
+otherwise leaves it at the half tempo `runSync` set. `preroll ks d` clicks only in bar 0, ks times
+a bar through its first half and twice as often through its third quarter, the last quarter
+silent; `metronome ks d` clicks ks times a bar throughout. `tempo` also
 drives `iK`, so the display clock agrees with the base tempo.
 
 Each orchestral instrument plays in its family's section; `staff "name" $ …` labels any line, or a
@@ -625,13 +634,14 @@ do
     ]
 ```
 
-**Rehearsing.** `runSync tempo` starts from bar 1. `runSyncFrom a tempo` starts at bar `a`,
+**Rehearsing.** Every `runSync…` form first silences every stream and stops a running clock, so
+it is evaluated before the launcher's sections are sent. `runSync tempo` starts from bar 1. `runSyncFrom a tempo` starts at bar `a`,
 `runSyncBetween a b tempo` plays bars `a`–`b` once and stops, `runSyncLoop a b tempo` repeats them;
 each keeps bar 0 (the count-in) as written. They re-time every stream at once through Tidal's
 global transform (`all`), so the sections, the tempo stream, the form's dynamics and the display
-move together, and a section re-sent while one runs stays in it. With the `runSync…` line
-commented out, re-running the launcher replaces the sections at the current bar without touching
-the clock: edit a section, evaluate it, evaluate the launcher. A note that begins before the
+move together, and a section re-sent while one runs stays in it. With `runWith tempo` in the
+`runSync…` line's place (or the line commented out), re-running the launcher replaces the sections
+at the current bar without touching the clock: edit a section, evaluate it, evaluate the launcher. A note that begins before the
 start bar is not heard; a note held across the loop's end keeps its length; after
 `runSyncBetween`'s last bar the MIDI clock is silent too. A `runSync…` form replaces any `all`
 transform set by hand, and `stopSync` clears it. External hardware still counts its bar 1 from
@@ -683,11 +693,11 @@ every bar — restate an idea at a new pitch by transposing the harmony under a 
 
 ### Motivic development — one tool each
 
-The classic developments are just TidalCycles; only inversion and combination are added:
+The classic developments are just TidalCycles; only inversion, combination and a bar-long retrograde are added:
 
 | Development    | Tool                | Example                     |
 |----------------|---------------------|-----------------------------|
-| Retrograde     | `rev`               | `rev contour`               |
+| Retrograde     | `retro` / `retroN`  | `retro contour`             |
 | Inversion      | `mirror axis`       | `mirror 3 contour` (about degree 3) |
 | Augmentation   | `slow n`            | `slow 2 motif`              |
 | Diminution     | `fast n`            | `fast 2 motif`              |
@@ -698,6 +708,11 @@ The classic developments are just TidalCycles; only inversion and combination ar
 `>:<` (= `struct`) gates a fragment with a rhythm — the rhythm's onsets sample the contour's pitches.
 `mirror axis d = 2*axis - d`. The clave/bell rhythm shorthands (`son32`, `rumba32`, `bossa32`,
 `bellpat32`, and their `23` rotations) live in `Harmonic.Interface.Tidal.Groove`.
+
+A bar-length contour spans four cycles, and Tidal's `rev` reverses each cycle on its own, which
+leaves the phrase in order; `retro` reverses the whole bar (`retro . retro = id`) and `retroN n`
+reverses over n cycles. Rotation also works in cycles, so a shift by a whole period of the figure
+lands back on itself.
 
 ### The motif panel (per-piece swap)
 
@@ -741,8 +756,8 @@ Prime = snap; `rh` = bar-aligned nodes (bar = 4 beats). Mix freely in one form:
 ```tidal
 form =
   [ at   0   0.0  0.0  s     -- 0s, smooth
-  , rh   9   0.5  0.5  s     -- bar 8, smooth ramp
-  , rh'  17  0.9  0.9  s     -- bar 16, hard SNAP (scene cut)
+  , rh   9   0.5  0.5  s     -- bar 9, smooth ramp
+  , rh'  17  0.9  0.9  s     -- bar 17, hard SNAP (scene cut)
   , at'  120 0.2  0.2  s     -- 120s, snap
   ]
 ```

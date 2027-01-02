@@ -1,6 +1,6 @@
 -- |
--- Module      : Harmonic.Core.FilterSpec
--- Description : Tests for the Filter parsing and matching module
+-- Module      : Harmonic.Rules.Constraints.FilterSpec
+-- Description : Tests for the Filter parsing module
 --
 -- Validates the legacy filter notation from the original README:
 --
@@ -23,11 +23,7 @@
 module Harmonic.Rules.Constraints.FilterSpec (spec) where
 
 import Test.Hspec
-import Test.Hspec.QuickCheck
-import Test.QuickCheck
 
-import qualified Data.Text as T
-import Data.Text (Text)
 import Data.List (sort)
 import qualified Data.IntSet as IntSet
 
@@ -40,30 +36,30 @@ import Harmonic.Rules.Constraints.Filter
 spec :: Spec
 spec = do
   describe "subtraction and prime notation across all contexts" $ do
-    it "\"* -C'\" removes C in the key context (previously a silent no-op)" $
-      sort (parseKey' "* -C'") `shouldBe` [1..11]
+    it "\"* -C'\" removes C in the key context" $
+      sort (parseKey "* -C'") `shouldBe` [1..11]
 
-    it "\"* -Bb'\" removes Bb in the roots context (previously a silent no-op)" $
-      sort (parseFunds' "* -Bb'") `shouldBe` ([0..9] ++ [11])
+    it "\"* -Bb'\" removes Bb in the roots context" $
+      sort (parseFunds "* -Bb'") `shouldBe` ([0..9] ++ [11])
 
     it "prime inclusion in key/roots yields single pitches, not an empty rule set" $ do
-      sort (parseKey' "C' E' G'") `shouldBe` [0, 4, 7]
-      sort (parseFunds' "C' E' G'") `shouldBe` [0, 4, 7]
+      sort (parseKey "C' E' G'") `shouldBe` [0, 4, 7]
+      sort (parseFunds "C' E' G'") `shouldBe` [0, 4, 7]
 
-    it "\"* -C'\" works in the tuning context (previously produced [])" $
-      sort (parseTuning' 3 "* -C'") `shouldBe` [1..11]
+    it "\"* -C'\" works in the tuning context" $
+      sort (parseTuning "* -C'") `shouldBe` [1..11]
 
     it "tuning subtraction removes a named pitch from the expansion" $ do
-      let full  = sort (parseTuning' 3 "E A D G")
-          less  = sort (parseTuning' 3 "E A D G -A'")
+      let full  = sort (parseTuning "E A D G")
+          less  = sort (parseTuning "E A D G -A'")
       less `shouldBe` filter (/= 9) full
 
     it "the documented removal grammar agrees across overtones/key/roots" $ do
       let expected = [0..11] `del` 7
           del xs x = filter (/= x) xs
-      sort (parseOvertones' 3 "* -G'") `shouldBe` expected
-      sort (parseKey' "* -G'")         `shouldBe` expected
-      sort (parseFunds' "* -G'")       `shouldBe` expected
+      sort (parseOvertones "* -G'") `shouldBe` expected
+      sort (parseKey "* -G'")         `shouldBe` expected
+      sort (parseFunds "* -G'")       `shouldBe` expected
 
   describe "bracketed direction specs tolerate whitespace" $ do
     it "\"fall <1,2>\" parses as a random-pick fall (the checked-in orchestrate.tidal form)" $
@@ -89,7 +85,15 @@ spec = do
 
     it "accepts every valid form silently" $ do
       unrecognizedTokens parseUnifiedToken True "0# 1b C -G' rise<1,2>" `shouldBe` []
-      unrecognizedTokens (parseGeneralToken 3) False "E A D G -A' 2#" `shouldBe` []
+      unrecognizedTokens parseGeneralToken False "E A D G -A' 2#" `shouldBe` []
+
+    it "a bracket group after a pitch is its own token and keeps the pitch" $ do
+      unrecognizedTokens parseUnifiedToken True "C E G <1,2>" `shouldBe` ["<1,2>"]
+      sort (parseFunds (stripDirectionToken "C E G <1,2>")) `shouldBe` [0, 4, 7]
+
+    it "names a second direction token, which nothing reads" $ do
+      unrecognizedTokens parseUnifiedToken True "* rise fall2" `shouldBe` ["fall2"]
+      parseBassDirectionSpec "* rise fall2" `shouldBe` Just (BassDirectionSpec RiseK [1] BDFixed False)
 
     it "wildcard input never warns" $
       unrecognizedTokens parseUnifiedToken False "*" `shouldBe` []
@@ -99,10 +103,21 @@ spec = do
       sort (resolveRoots "*" "0#" "key") `shouldBe` sort (parseKey "0#")
 
     it "\"tones\" is the key-filtered overtone set" $ do
-      let ot = parseOvertones' 3 "E A D G"
+      let ot = parseOvertones "E A D G"
           ks = parseKey "0#"
       sort (resolveRoots "E A D G" "0#" "tones")
         `shouldBe` sort (filter (`elem` ks) ot)
+
+    it "the words combine with the grammar: subtraction, other tokens, a direction" $ do
+      sort (resolveRoots "*" "1#" "key -G") `shouldBe` [0, 2, 4, 6, 9, 11]
+      sort (resolveRoots "*" "0#" "tones -E'") `shouldBe` [0, 2, 5, 7, 9, 11]
+      sort (resolveRoots "*" "0#" "key 1b") `shouldBe` [0, 2, 4, 5, 7, 9, 10, 11]
+      sort (resolveRoots "*" "1#" (stripDirectionToken "key fall2")) `shouldBe` sort (parseKey "1#")
+
+    it "the words are roots tokens, not typos" $ do
+      unrecognizedTokens parseUnifiedToken True "key -G fall<1,2>" `shouldBe` []
+      unrecognizedTokens parseUnifiedToken True "tones 2#" `shouldBe` []
+      unrecognizedTokens parseUnifiedToken False "key" `shouldBe` ["key"]
 
     it "plain pitch strings parse as roots" $
       sort (resolveRoots "*" "*" "C G") `shouldBe` [0, 7]
@@ -139,6 +154,10 @@ spec = do
       it "E generates [4,8,11] = E,G#,B" $ do
         sort (parseTuning "E") `shouldBe` [4, 8, 11]
     
+    it "every string gives exactly its root, fifth and major third" $
+      mapM_ (\(name, r) -> sort (parseTuning name) `shouldBe` sort [r, (r + 7) `mod` 12, (r + 4) `mod` 12])
+            (zip ["C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"] [0 .. 11])
+
     describe "Bass tuning example (E A D G)" $ do
       it "E A D G combines overtones of all four strings" $ do
         let result = parseTuning "E A D G"
@@ -168,16 +187,16 @@ spec = do
   describe "Prime notation (single pitch, no overtones)" $ do
     
     it "C' gives just pitch class 0" $ do
-      parseTuning' 3 "C'" `shouldBe` [0]
+      parseTuning "C'" `shouldBe` [0]
     
     it "E' gives just pitch class 4" $ do
-      parseTuning' 3 "E'" `shouldBe` [4]
+      parseTuning "E'" `shouldBe` [4]
     
     it "A#' gives just pitch class 10" $ do
-      parseTuning' 3 "A#'" `shouldBe` [10]
+      parseTuning "A#'" `shouldBe` [10]
     
     it "Combined: G E' A' A#' (from README example)" $ do
-      let result = sort $ parseTuning' 3 "G E' A' A#'"
+      let result = sort $ parseTuning "G E' A' A#'"
       -- G overtones: 7, 11, 2
       -- E' = 4 (single pitch)
       -- A' = 9 (single pitch)
@@ -198,6 +217,13 @@ spec = do
 
     it "returns empty for wildcard" $
       parseTuningNamed "*" `shouldBe` []
+
+    it "keeps a primed string, the string alone, with its prime" $ do
+      parseTuningNamed "E' A' D' G'" `shouldBe` [("E'",4),("A'",9),("D'",2),("G'",7)]
+      parseTuningNamed "E A D G'" `shouldBe` [("E",4),("A",9),("D",2),("G'",7)]
+
+    it "a subtraction names no string" $
+      parseTuningNamed "E A D G -A'" `shouldBe` [("E",4),("A",9),("D",2),("G",7)]
 
     it "is case-preserving for string names" $ do
       let result = parseTuningNamed "e A"
@@ -270,69 +296,6 @@ spec = do
     describe "Wildcard" $ do
       it "\"*\" returns all 12 pitch classes" $ do
         sort (parseFunds "*") `shouldBe` [0..11]
-
-  describe "Matching predicates" $ do
-    
-    describe "matchesPitchSet" $ do
-      it "wildcard matches any pitch set" $ do
-        matchesPitchSet "*" [0, 4, 7] `shouldBe` True
-        matchesPitchSet "*" [1, 2, 3, 4, 5] `shouldBe` True
-      
-      it "C overtones contain C major triad [0,4,7]" $ do
-        matchesPitchSet "C" [0, 4, 7] `shouldBe` True
-      
-      it "C overtones do not contain [1, 5, 8]" $ do
-        matchesPitchSet "C" [1, 5, 8] `shouldBe` False
-    
-    describe "matchesKey" $ do
-      it "wildcard matches any pitch set" $ do
-        matchesKey "*" [0, 4, 7] `shouldBe` True
-      
-      it "G major (1#) contains G major triad" $ do
-        matchesKey "1#" [7, 11, 2] `shouldBe` True
-      
-      it "G major (1#) does not contain F (5)" $ do
-        matchesKey "1#" [5] `shouldBe` False
-    
-    describe "matchesRoots" $ do
-      it "wildcard matches any root" $ do
-        matchesRoots "*" 0 `shouldBe` True
-        matchesRoots "*" 7 `shouldBe` True
-      
-      it "\"E F# G\" matches E (4)" $ do
-        matchesRoots "E F# G" 4 `shouldBe` True
-      
-      it "\"E F# G\" matches F# (6)" $ do
-        matchesRoots "E F# G" 6 `shouldBe` True
-      
-      it "\"E F# G\" does not match C (0)" $ do
-        matchesRoots "E F# G" 0 `shouldBe` False
-
-  describe "Filter functions" $ do
-    
-    describe "filterPitchSet" $ do
-      it "wildcard preserves all pitches" $ do
-        filterPitchSet "*" [0, 4, 7] `shouldBe` [0, 4, 7]
-      
-      it "C filter keeps only C overtone pitches" $ do
-        sort (filterPitchSet "C" [0, 1, 2, 3, 4, 5, 6, 7]) 
-          `shouldBe` [0, 4, 7]  -- C, E, G
-    
-    describe "filterByKey" $ do
-      it "wildcard preserves all pitches" $ do
-        filterByKey "*" [0, 1, 2, 3] `shouldBe` [0, 1, 2, 3]
-      
-      it "G major (1#) removes F" $ do
-        sort (filterByKey "1#" [0, 2, 4, 5, 7, 9, 11])
-          `shouldBe` [0, 2, 4, 7, 9, 11]  -- removes F (5)
-    
-    describe "filterRoots" $ do
-      it "wildcard preserves all roots" $ do
-        filterRoots "*" [0, 4, 7] `shouldBe` [0, 4, 7]
-      
-      it "\"E G\" keeps only E and G" $ do
-        sort (filterRoots "E G" [0, 2, 4, 5, 7, 9])
-          `shouldBe` [4, 7]
 
   describe "Real-world examples from live/*.tidal" $ do
     
@@ -470,61 +433,61 @@ spec = do
       it "strips bracketed random-pick tokens" $
         stripDirectionToken "C E G fall<2,3>" `shouldBe` "C E G"
 
-  describe "Bass direction helpers (closestAbove/closestBelow)" $ do
+  describe "Bass direction helpers (the closest note: step 1)" $ do
     let cMajor = IntSet.fromList [0, 2, 4, 5, 7, 9, 11]
 
-    describe "closestAbove" $ do
+    describe "nthAbove 1" $ do
       it "G -> A in C major" $
-        closestAbove 7 cMajor `shouldBe` 9
+        nthAbove 1 7 cMajor `shouldBe` 9
 
       it "B -> C (wraps around) in C major" $
-        closestAbove 11 cMajor `shouldBe` 0
+        nthAbove 1 11 cMajor `shouldBe` 0
 
       it "C -> D in C major" $
-        closestAbove 0 cMajor `shouldBe` 2
+        nthAbove 1 0 cMajor `shouldBe` 2
 
       it "E -> F in C major" $
-        closestAbove 4 cMajor `shouldBe` 5
+        nthAbove 1 4 cMajor `shouldBe` 5
 
       it "single-element set returns self (pedal)" $
-        closestAbove 5 (IntSet.singleton 5) `shouldBe` 5
+        nthAbove 1 5 (IntSet.singleton 5) `shouldBe` 5
 
-    describe "closestBelow" $ do
+    describe "nthBelow 1" $ do
       it "G -> F in C major" $
-        closestBelow 7 cMajor `shouldBe` 5
+        nthBelow 1 7 cMajor `shouldBe` 5
 
       it "C -> B (wraps around) in C major" $
-        closestBelow 0 cMajor `shouldBe` 11
+        nthBelow 1 0 cMajor `shouldBe` 11
 
       it "D -> C in C major" $
-        closestBelow 2 cMajor `shouldBe` 0
+        nthBelow 1 2 cMajor `shouldBe` 0
 
       it "E -> D in C major" $
-        closestBelow 4 cMajor `shouldBe` 2
+        nthBelow 1 4 cMajor `shouldBe` 2
 
       it "single-element set returns self (pedal)" $
-        closestBelow 5 (IntSet.singleton 5) `shouldBe` 5
+        nthBelow 1 5 (IntSet.singleton 5) `shouldBe` 5
 
-    describe "closestAbove/Below with sparse set" $ do
+    describe "step 1 in a sparse set" $ do
       let sparse = IntSet.fromList [0, 4, 7]  -- C, E, G
 
-      it "closestAbove C -> E" $
-        closestAbove 0 sparse `shouldBe` 4
+      it "above C -> E" $
+        nthAbove 1 0 sparse `shouldBe` 4
 
-      it "closestAbove E -> G" $
-        closestAbove 4 sparse `shouldBe` 7
+      it "above E -> G" $
+        nthAbove 1 4 sparse `shouldBe` 7
 
-      it "closestAbove G -> C (wraps)" $
-        closestAbove 7 sparse `shouldBe` 0
+      it "above G -> C (wraps)" $
+        nthAbove 1 7 sparse `shouldBe` 0
 
-      it "closestBelow C -> G (wraps)" $
-        closestBelow 0 sparse `shouldBe` 7
+      it "below C -> G (wraps)" $
+        nthBelow 1 0 sparse `shouldBe` 7
 
-      it "closestBelow E -> C" $
-        closestBelow 4 sparse `shouldBe` 0
+      it "below E -> C" $
+        nthBelow 1 4 sparse `shouldBe` 0
 
-      it "closestBelow G -> E" $
-        closestBelow 7 sparse `shouldBe` 4
+      it "below G -> E" $
+        nthBelow 1 7 sparse `shouldBe` 4
 
   describe "nthAbove/nthBelow (step sizes)" $ do
     let cMajor = IntSet.fromList [0, 2, 4, 5, 7, 9, 11]  -- C D E F G A B

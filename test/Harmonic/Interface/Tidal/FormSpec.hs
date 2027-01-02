@@ -95,6 +95,35 @@ spec = do
     it "single-node form stays atemporal (kLoopSecs 0)" $ do
       kLoopSecs (formK 90 [at 0 0.7 0.9 testProgA]) `shouldBe` 0
 
+  describe "section boundaries fall on the beat" $ do
+    -- 124 bpm: 60 seconds is 124 cycles, which floating point reads as
+    -- 124.00000000000001. A boundary that late leaves the onset of the
+    -- note on that beat inside the section before.
+    let k124 = formK 124 [at' 0 0.2 0.2 testProgA, at' 60 0.8 0.8 testProgB, at 120 0 0 testProgA]
+        valueOn pat c = [ value e | e <- queryArc pat (Arc c (c + 1 / 1000000000000)) ]
+
+    it "the form is exactly 248 cycles long" $
+      kLoopCycles k124 `shouldBe` 248
+
+    it "the event on the boundary beat reads the new section" $ do
+      valueOn (kProg k124) 124 `shouldBe` [testProgB]
+      valueOn (kRow k124) 124 `shouldBe` [1]
+      valueOn (kSignal k124) 124 `shouldBe` [0.8]
+      -- and the form turns over on its last beat
+      valueOn (kProg k124) 248 `shouldBe` [testProgA]
+
+    it "holds at tempos whose beat length is not exact in binary" $
+      mapM_ (\bpm ->
+               let k = formK bpm [at' 0 0 0 testProgA, at' 30 0 0 testProgB, at' 90 0 0 testProgA, at 120 0 0 testProgA]
+                   beat secs = toRational secs * toRational bpm / 60
+               in map (valueOn (kRow k) . beat) [30 :: Double, 90] `shouldBe` [[1], [2]])
+            [66, 92, 124, 137]
+
+    it "a cue in seconds lands on the same instant as the section it marks" $ do
+      let starts = [ start w | e <- queryArc (mark' 60 (k124, pure 0) [pure (1 :: Int)]) (Arc 0 248)
+                             , Just w <- [whole e] ]
+      starts `shouldBe` [124]
+
   describe "Single-state form" $ do
     it "single node produces constant kinetics signal" $ do
       let k = formK 90 [at 0 0.7 0.9 testProgA]
@@ -126,26 +155,44 @@ spec = do
           sig k = map value (queryArc (kSignal k) (Arc 0 30))
       sig shuffled `shouldBe` sig ordered
 
+    it "a form whose first node is late holds that node's values until it" $ do
+      -- 60 bpm: nodes at cycles 8, 16 and 24
+      let k = formK 60 [at' 8 0.2 0.3 testProgB, at' 16 0.8 0.9 testProgA, at 24 0 0 testProgA]
+          vals sig c = map value (queryArc sig (Arc c (c + 1/1000)))
+      vals (kSignal k)  2  `shouldBe` [0.2]
+      vals (kDynamic k) 2  `shouldBe` [0.3]
+      vals (kProg k)    2  `shouldBe` [testProgB]
+      vals (kSignal k)  9  `shouldBe` [0.2]
+      vals (kSignal k)  17 `shouldBe` [0.8]
+      vals (kProg k)    17 `shouldBe` [testProgA]
+      kLoopCycles k `shouldBe` 24
+
+    it "two late nodes keep their own span" $ do
+      let k = formK 60 [at' 8 0.2 0 testProgA, at 16 1 0 testProgA]
+          vals c = map value (queryArc (kSignal k) (Arc c (c + 1/1000)))
+      (vals 4, vals 12) `shouldBe` ([0.2], [0.2])
+      map whole (queryArc (kSignal k) (Arc 12 (12 + 1/1000))) `shouldBe` [Just (Arc 8 16)]
+
     it "kProgs lists each distinct progression once" $ do
       let k = formK 120 [at 0 0 0 testProgA, at 10 1 1 testProgA]
       kProgs k `shouldBe` [testProgA]
 
   describe "ki (range gating)" $ do
     it "passes events when signal in range" $ do
-      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
+      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = ki (0.3, 0.7) ik (note "0")
           evs = queryArc result (Arc 0 1)
       length evs `shouldSatisfy` (> 0)
 
     it "blocks events when signal outside range" $ do
-      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
+      let kin = Kinetics (pure 0.5) (pure 1.0) (pure testProgA) [testProgA] 0 0 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = ki (0.6, 0.9) ik (note "0")
           evs = queryArc result (Arc 0 1)
       length evs `shouldBe` 0
 
-    let ikAt x = (Kinetics (pure x) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence, parseBP_E "1" :: Pattern Int) :: IK
+    let ikAt x = (Kinetics (pure x) (pure 1.0) (pure testProgA) [testProgA] 0 0 0 0 (const True) (pure 0) (sig id) silence, parseBP_E "1" :: Pattern Int) :: IK
         sounds band x = not (null (queryArc (ki band (ikAt x) (note "0")) (Arc 0 1)))
 
     it "includes its lower bound" $
@@ -166,22 +213,34 @@ spec = do
 
   describe "slate" $ do
     it "activates patterns when in range" $ do
-      let kin = Kinetics (pure 0.8) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
+      let kin = Kinetics (pure 0.8) (pure 1.0) (pure testProgA) [testProgA] 0 0 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = slate (0.5, 1.0) ik [note "0", note "1"]
           evs = queryArc result (Arc 0 1)
       length evs `shouldSatisfy` (> 0)
 
     it "blocks patterns when outside range" $ do
-      let kin = Kinetics (pure 0.2) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
+      let kin = Kinetics (pure 0.2) (pure 1.0) (pure testProgA) [testProgA] 0 0 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = slate (0.5, 1.0) ik [note "0", note "1"]
           evs = queryArc result (Arc 0 1)
       length evs `shouldBe` 0
 
+  describe "kinPick" $ do
+    let ikAt x = (Kinetics (pure x) (pure 1.0) (pure testProgA) [testProgA] 0 0 0 0 (const True) (pure 0) (sig id) silence, pure 1 :: Pattern Int) :: IK
+        picked n x = map value (queryArc (kinPick (ikAt x) (map pure [0 .. n - 1])) (Arc 0 1)) :: [Int]
+
+    it "hands a shared edge to the upper window, as the kinetics bands do" $ do
+      map (picked 2) [0, 0.49, 0.5, 1] `shouldBe` [[0], [0], [1], [1]]
+      map (picked 3) [1/3, 2/3, 1] `shouldBe` [[1], [2], [2]]
+
+    it "plays exactly one pattern at every value in [0, 1], and none outside" $ do
+      [ (n, x) | n <- [1 .. 7], x <- map (/ 420) [0 .. 420], length (picked n x) /= 1 ] `shouldBe` []
+      map (picked 4) [-0.01, 1.01] `shouldBe` [[], []]
+
   describe "withForm" $ do
     it "applies function using progression from kinetics" $ do
-      let kin = Kinetics (pure 1.0) (pure 1.0) (pure testProgA) [testProgA] 0 0 (const True) (pure 0) (sig id) silence
+      let kin = Kinetics (pure 1.0) (pure 1.0) (pure testProgA) [testProgA] 0 0 0 0 (const True) (pure 0) (sig id) silence
           ik = (kin, parseBP_E "1" :: Pattern Int) :: IK
           result = withForm ik (\_ -> note "42")
           evs = queryArc result (Arc 0 1)
@@ -191,10 +250,10 @@ spec = do
     it "formK produces kinetics from multi-node form" $ do
       let nodes = [at 0 0.0 0.0 testProgA, at 10.0 1.0 1.0 testProgA]
           k = formK 90 nodes
-          -- At the very start, kinetics should be near 0
           evs = queryArc (kSignal k) (Arc 0 (1/1000))
-      -- Should have events (signal exists)
-      length evs `shouldSatisfy` (>= 0)  -- Just verify it doesn't crash
+      -- the ramp from 0 has barely begun
+      map value evs `shouldSatisfy` (not . null)
+      map value evs `shouldSatisfy` all (\v -> v >= 0 && v < 0.01)
 
     it "discrete signal holds progression value" $ do
       let nodes = [at 0 0.0 0.0 testProgA, at 10.0 1.0 1.0 testProgB]

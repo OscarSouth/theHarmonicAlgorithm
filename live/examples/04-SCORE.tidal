@@ -1,12 +1,13 @@
 putStrLn ""
 
 tempo = 52             -- 4/4 at crotchet = 52: one cycle a beat, four a bar
-pianoChannel = 7       -- the MIDI channel the piano plays on: 7 reaches the MPC's grnd track (and the JV's continuo voice)
+pianoChannel = 7       -- the MIDI channel of your piano sound
 
  -- | SCORE MODE
  --
  -- Bach, Air from the Orchestral Suite No. 3 (BWV 1068), bars 1-6: the tune
- -- and the bass, written note for note as scale degrees of a key.
+ -- and the bass, written note for note as scale degrees of a key. First for
+ -- piano, then the same lines handed to the strings.
  --
  -- The key is a progression whose states work as key signatures:
  --   * one state is a key signature, and every line reads its degrees from it;
@@ -14,9 +15,6 @@ pianoChannel = 7       -- the MIDI channel the piano plays on: 7 reaches the MPC
  --     as an accidental: degree 3 is G in D major and G# in D lydian;
  --   * a new tonic re-reads the numbers: bar 3 visits E minor, and bar 4
  --     repeats its notes a step down in D major with the same numbers.
- -- `warp` picks the state, bar by bar (or beat by beat), on the piece's clock.
- -- Set it to "1" and the accidentals fall away; a moving pattern lets the
- -- harmony run on its own cycle under the written lines.
 
  -- THE KEY: three states
 key = fuse
@@ -25,29 +23,42 @@ key = fuse
   , inKey E "harmonic minor"       -- 3  E minor, with C natural and D#
   ]
 keys = warp "<1 [1 2 1 1] 3 1 2 1>"   -- a step a bar: G# on beat 2 of bar 2, E minor in bar 3, G# through bar 5
+-- keys = warp "1"                    -- D major throughout: the accidentals fall away
+
+ -- THE AIR: written once, for whoever plays it
+air tune bass = score
+   -- The long F# into the falling line.
+  [bars 1 2 $ stack [silence
+     ,tune "[9@18 12 10 8 7 6 7 6@4 4@4]/8"
+     ,bass "[[7 14 13 6 5 12 11 4] [3 10 10 3 4 11 10 3]]/8"
+     ]
+   -- One figure twice: in E minor, then a step down in D major.
+  ,bars 3 4 $ stack [silence
+     ,tune "[[10@9 8 5 4 7 6 10 9] [10@9 8 5 4 7 6 10 9]]/8"
+     ,bass "[[1 8 7 0 -1 6 4 11] [1 8 7 0 -1 6 4 11]]/8"
+     ]
+   -- Towards A, and the run that turns back to the top.
+  ,bars 5 6 $ stack [silence
+     ,tune "[[[9@6 10 11] [7@4 7 8 9@4 8@2 8@2 7@2]] [[6@2 5@2 5 6 7@6 6@2 5@2] 4]]/8"
+     ,bass "[[7 14 13 6 5 12 10 8] [11 7 8 1 [4 5 6 7 8 10 9 8]@4]]/8"
+     ]
+  ]
 
  -- PIANO INTERFACE
 grnd f k d = p "piano" $ do
-  let o      = ch pianoChannel
-      melody = note . degrees M 1 k        -- the tune: 0 is D4 (E4 in E minor)
-      bass   = note . degrees M (-1) k     -- the bass, in octaves: 0 is D2
-  f $ score
-     -- The long F# into the falling line.
-    [bars 1 2 $ stack [silence
-       ,melody "[9@18 12 10 8 7 6 7 6@4 4@4]/8"                     # vel (dyn "mp")
-       ,bass   "[[7 14 13 6 5 12 11 4] [3 10 10 3 4 11 10 3]]/8"    # vel (dyn "p") # legato 0.8
-       ]
-     -- One figure twice: in E minor, then a step down in D major.
-    ,bars 3 4 $ stack [silence
-       ,melody "[[10@9 8 5 4 7 6 10 9] [10@9 8 5 4 7 6 10 9]]/8"    # vel (dyn "mp")
-       ,bass   "[[1 8 7 0 -1 6 4 11] [1 8 7 0 -1 6 4 11]]/8"        # vel (dyn "p") # legato 0.8
-       ]
-     -- Towards A, and the run that turns back to the top.
-    ,bars 5 6 $ stack [silence
-       ,melody "[[[9@6 10 11] [7@4 7 8 9@4 8@2 8@2 7@2]] [[6@2 5@2 5 6 7@6 6@2 5@2] 4]]/8"   # vel (dyn "mp")
-       ,bass   "[[7 14 13 6 5 12 10 8] [11 7 8 1 [4 5 6 7 8 10 9 8]@4]]/8"                 # vel (dyn "p") # legato 0.8
-       ]
-    ] # o |* vel d
+  let o = ch pianoChannel
+      rightHand line = note (degrees M 1 k line)    # vel (dyn "mp")                -- 0 is D4 (E4 in E minor)
+      leftHand  line = note (degrees M (-1) k line) # vel (dyn "p") # legato 0.8    -- 0 is D2
+  f $ air rightHand leftHand # o |* vel d
+
+ -- THE SAME BARS, FOR STRINGS
+strg f k d = p "strg" $ do
+  let violins line = violin1' M 1 "mp" k line # legg       -- first violins: the same octave and dynamic, a smooth bow
+      basses  line = stack [silence
+        ,cello'      M (-1) "p" k line                     -- cellos where the left hand was
+        ,contrabass' M (-2) "p" k line                     -- basses an octave under them
+        ]
+  f $ air violins basses |* vel d
 
  -- LAUNCHER
 do
@@ -57,10 +68,13 @@ do
     k = iK tempo [rh 1 1 1 key] keys
   putStrLn "LAUNCH ¬¬"
   print key
-  runSync tempo     -- runSyncFrom 3 tempo · runSyncBetween 3 4 tempo · runSyncLoop 1 6 tempo · comment out to re-send in place
-  mapM_ id [launch, setbpm tempo, display "" k    -- the 12 Step counter; the bar, its harmony and the next bar's, the sounding sections: on the tidal-monitor
-    ,preroll 4 $ d 0.5
+  runSync tempo     -- runSyncFrom 3 tempo · runSyncBetween 3 4 tempo · runSyncLoop 1 6 tempo · runWith tempo re-sends in place
+  mapM_ id [launch, setbpm tempo
+    ,display "" k                -- the bar, its key and the next bar's, as it plays
+    -- ,follow                   -- the editor keeps to the block in play
+    ,preroll 4 $ d 0.5           -- the count-in, in bar 0
     ,grnd f k $ d 1
+    -- ,strg f k $ d 0.9
     ]
 
 stopSync >> hush

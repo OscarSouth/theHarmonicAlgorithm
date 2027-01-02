@@ -32,13 +32,9 @@ jobs:
           enable-stack: true
           stack-version: 'latest'
 
-      - name: Cache Stack store
-        uses: actions/cache@v6
-        with:
-          path: ~/.stack
-          key: ${{ runner.os }}-stack-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
-          restore-keys: ${{ runner.os }}-stack-
-
+      # No Stack cache: a fresh clone builds every dependency from source, as
+      # the installers do, so one that no longer builds or has left the index
+      # shows here.
       - name: Build
         run: stack build
 

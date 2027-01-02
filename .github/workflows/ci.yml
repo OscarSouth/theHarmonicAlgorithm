@@ -18,7 +18,9 @@ env:
   # stack.yaml sets `system-ghc: true`, so Stack uses the GHC this action installs.
   # lts-24.56 wants GHC 9.10.3; Stack's default compiler-check is `match-minor`,
   # so any 9.10.x works. Bumping the resolver means bumping this to a GHC in the
-  # same minor series, or the build refuses to start.
+  # same minor series, or the build refuses to start, and with it the same
+  # literal in crossplatform.yml, haddock.yml, release.yml, GHC_WANT in both
+  # scripts/install-*.sh, and README.md's prerequisites.
   GHC_VERSION: '9.10.3'
 
 jobs:
@@ -37,18 +39,33 @@ jobs:
 
       # Only ~/.stack. Deliberately NOT .stack-work: a stale object directory there
       # has previously poisoned builds on this project.
+      # The key names the dependency set the store holds: `test` with the test
+      # suite's, `lib` the library's alone. A saved key is never overwritten, so
+      # jobs that build different sets keep separate keys; any of them restores.
       - name: Cache Stack store
         uses: actions/cache@v6
         with:
           path: ~/.stack
-          key: ${{ runner.os }}-stack-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
+          key: ${{ runner.os }}-stack-test-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
           restore-keys: ${{ runner.os }}-stack-
 
       - name: Build
         run: stack build --test --no-run-tests
 
       - name: Test
-        run: stack test 2>&1 | tee test.log
+        run: |
+          set -o pipefail
+          stack test 2>&1 | tee test.log
+
+      # The docs deploy and the release run this same build once the work is on
+      # main. Run here, a crash in it shows on the pull request.
+      - name: API documentation builds
+        run: stack haddock --no-haddock-deps
+
+      - name: Editor package and launchers
+        run: |
+          node --test live/system/pulsar/ha-cues/spec/follow.test.js live/system/pulsar/ha-cues/spec/osc.test.js
+          for f in livecode ghci ghc-pkg; do sh -n "live/system/bin/$f"; done
 
       - name: Summarise
         if: always()
@@ -79,7 +96,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.stack
-          key: ${{ runner.os }}-stack-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
+          key: ${{ runner.os }}-stack-lib-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
           restore-keys: ${{ runner.os }}-stack-
 
       - name: Build library
@@ -92,7 +109,7 @@ jobs:
       - name: Type-check live/USER_GUIDE.tidal
         run: |
           set -o pipefail
-          python3 scripts/ci/check_guide.py | tee guide.log
+          python3 scripts/ci/check_guide.py 2>&1 | tee guide.log
 
       # The guide is written to the API as documented; the performance files are
       # written to the API as it behaves. They drift apart silently — `oct` was
@@ -103,7 +120,15 @@ jobs:
       - name: Type-check performance files
         run: |
           set -o pipefail
-          python3 scripts/ci/check_corpus.py | tee corpus.log
+          python3 scripts/ci/check_corpus.py 2>&1 | tee corpus.log
+
+      # The alternatives left commented beside each line in play are what a
+      # reader switches in, and no other gate reads a comment.
+      - name: Type-check commented alternatives
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          python3 scripts/ci/check_alternatives.py 2>&1 | tee alternatives.log
 
       - name: Summarise
         if: always()
@@ -116,6 +141,10 @@ jobs:
             echo "### Performance file type-check"
             echo '```'
             cat corpus.log 2>/dev/null || echo "(no output)"
+            echo '```'
+            echo "### Commented alternatives type-check"
+            echo '```'
+            cat alternatives.log 2>/dev/null || echo "(no output)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -137,28 +166,36 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.stack
-          key: ${{ runner.os }}-stack-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
+          key: ${{ runner.os }}-stack-lib-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
           restore-keys: ${{ runner.os }}-stack-
 
       - name: Guide lockstep
         id: lockstep
         continue-on-error: true
-        run: python3 scripts/ci/check_lockstep.py | tee -a docs.log
+        run: |
+          set -o pipefail
+          python3 scripts/ci/check_lockstep.py | tee -a docs.log
 
       - name: Snippet index
         id: snippets
         continue-on-error: true
-        run: python3 scripts/ci/check_snippets.py | tee -a docs.log
+        run: |
+          set -o pipefail
+          python3 scripts/ci/check_snippets.py | tee -a docs.log
 
       - name: Doc links
         id: links
         continue-on-error: true
-        run: python3 scripts/ci/check_links.py | tee -a docs.log
+        run: |
+          set -o pipefail
+          python3 scripts/ci/check_links.py | tee -a docs.log
 
       - name: Haddock quality
         id: haddock
         continue-on-error: true
-        run: python3 scripts/ci/check_haddock.py | tee -a docs.log
+        run: |
+          set -o pipefail
+          python3 scripts/ci/check_haddock.py | tee -a docs.log
 
       - name: Summarise
         if: always()

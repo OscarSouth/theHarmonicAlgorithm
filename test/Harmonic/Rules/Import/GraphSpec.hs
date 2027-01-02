@@ -12,6 +12,7 @@ import qualified Data.Text as T
 
 import Harmonic.Rules.Import.Graph
 import qualified Harmonic.Rules.Types.Harmony as H
+import qualified Harmonic.Rules.Import.Jazz as J
 import qualified Harmonic.Evaluation.Database.Query as Q
 
 cad :: [Int] -> [Int] -> H.Cadence
@@ -64,3 +65,16 @@ changeSpec =
       changeBatchCypher `shouldSatisfy` T.isInfixOf "(from:Change"
       changeBatchCypher `shouldSatisfy` T.isInfixOf "(to:Change"
       changeBatchCypher `shouldSatisfy` (not . T.isInfixOf ":Cadence")
+    it "writes each node in the shape the read side parses back to the same cadence" $ do
+      let from = J.JazzCadence H.Unison [0,3,7,10] "m7"
+          to   = J.JazzCadence (H.Asc 5) [0,4,7,10] "7"
+          row  = changeEdgeRow ((from, to), Map.fromList [("theloniousmonk", 1.0)])
+          node side = Map.fromList
+            [ (col, v) | (col, suffix) <- [("show", "Show"), ("movement", "Movement"), ("chord", "Chord")]
+                       , Just v <- [field row (side <> suffix)] ]
+          back c = Q.ChangeCandidate (J.jazzShow c) (J.jzMovement c) (J.jzSet c)
+      Q.parseCandidate (node "from") `shouldBe` Just (back from)
+      Q.parseCandidate (node "to")   `shouldBe` Just (back to)
+    it "reads no node from a row missing a column" $
+      Q.parseCandidate (Map.fromList [("show", A.String "( pedal -> m7 )"), ("movement", A.String "pedal")])
+        `shouldBe` Nothing

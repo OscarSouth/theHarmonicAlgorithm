@@ -13,7 +13,7 @@
 --   unless it moves a fourth, close together and close to the bass;
 -- * 'bassNotes' places the chord basses and 'walk' joins them through the
 --   state's own scale;
--- * 'voiced' plays each chord in a style, with its suspension;
+-- * @voiced@ plays each chord in a style, with its suspension;
 -- * 'continuoLine' puts them together.
 --
 -- Given Nivers's chord and the next bass, these weights choose his own next
@@ -59,20 +59,20 @@ data Hands = BothHands | BassOnly deriving (Eq, Show)
 -------------------------------------------------------------------------------
 
 -- | One period of a chord selection: its length and the (start, end, selector)
--- spans that fill it, in cycles. A selection may hold a chord for part of a
--- bar or for several; a gap reads chord 1, as 'lookupChordAt' does. The period
--- is the shortest repeating whole number of bars up to 64; a selection with
--- none (random, or longer) is Nothing.
+-- spans in it, in cycles. A selection may hold a chord for part of a bar or
+-- for several; a rest has no span, and nothing is realised over it. The
+-- period is the shortest repeating whole number of bars up to 64; a
+-- selection with none (random, or longer) is Nothing.
 chordSpans :: Pattern Int -> Maybe (Time, [(Time, Time, Int)])
 chordSpans pat = listToMaybe
   [ (p, cut 0 p) | n <- [1 .. 64 :: Int], let p = 4 * fromIntegral n, cut 0 (horizon - p) == cut p horizon ]
   where
     horizon = 512
     segs = fill 0 (sortOn (\(s, _, _) -> s) [ (start (part e), stop (part e), value e) | e <- queryArc pat (Arc 0 horizon) ])
-    fill t [] = [ (t, horizon, 1) | t < horizon ]
+    fill _ [] = []
     fill t ((s, e, v) : rest)
       | e <= t    = fill t rest
-      | s > t     = (t, s, 1) : fill s ((s, e, v) : rest)
+      | s > t     = fill s ((s, e, v) : rest)
       | otherwise = (t, e, v) : fill e rest
     cut a b = merge [ (max a s - a, min b e - a, v) | (s, e, v) <- segs, e > a, s < b ]
     merge ((a, b, v) : (c, d, w) : rest) | v == w && b == c = merge ((a, d, v) : rest)
@@ -232,7 +232,7 @@ data Realised = Realised
   { rPeriod  :: !Time
   , rStrokes :: [(Int, [Stroke])]
   , rBass    :: [(Int, [Played])]
-  , rLive    :: Maybe (V.Vector (Played, Stroke))        -- each from 0 to 1
+  , rLive    :: Maybe (V.Vector (Played, Stroke))        -- each a bar's note and chord, timed where it is struck
   }
 
 -- The note values a line may ask for: notes to the bar.
@@ -243,7 +243,8 @@ noteValues = [1, 2, 3, 4, 6, 8, 12, 16]
 -- function chooses: the note values of the chords and of the bass (notes to the
 -- bar), the style of the chords, and the shares of chords suspended and of notes
 -- ornamented. A chord or bass note is struck at every change of chord whatever
--- its value.
+-- its value. A selection with no steps (a continuous one, such as @irand@) has
+-- no changes to strike: it is read at each note of the value.
 --
 -- The texture follows the form's dynamic, a note fewer off the strong beats.
 -- The settings are read on the line's own clock, and the harmony on the piece's.
@@ -253,7 +254,7 @@ continuoLine hands band (kin, chordPat) lyr vf chordsP bassP styleP suspendP gra
   forced `seq` (|* pF "amp" (kDynamic kin)) (mask (fmap (inBand band) (kSignal kin)) line)
   where
     cache   = [ (ctx, realise hands lyr vf chordPat ctx) | ctx <- kProgs kin ]
-    forced  = sum [ n | (_, r) <- cache, v <- [1, 2, 4, 8]
+    forced  = sum [ n | (_, r) <- cache, v <- noteValues
                       , n <- map pMidi (at v (rBass r)) ++ [ m | x <- at v (rStrokes r), (m, _) <- sParts x ] ]
     at v = fromMaybe [] . lookup v
     found ctx = fromMaybe (realise hands lyr vf chordPat ctx) (lookup ctx cache)
@@ -265,10 +266,10 @@ continuoLine hands band (kin, chordPat) lyr vf chordsP bassP styleP suspendP gra
       _ | y `elem` ["broken", "brise"] -> stack [bassLine chordsP g, chords y g]      -- a bass note to each figure
         | otherwise                    -> stack [bassLine bassP g, chords y g]
     bassLine vals g = sounding vals $ \v r -> case rLive r of
-      Just bars_ -> struck v (\i -> [fst (bars_ V.! (i `mod` V.length bars_))])
+      Just bars_ -> struck v (\i on off -> [(fst (bars_ V.! (i `mod` V.length bars_))) { pOn = on, pOff = off }])
       Nothing    -> looped (rPeriod r) pOn pOff (graced g) (at v (rBass r))
     chords y g = innerJoin $ fmap (\h -> sounding chordsP $ \v r -> case rLive r of
-      Just bars_ -> struck v (\i -> voiced y 0 (snd (bars_ V.! (i `mod` V.length bars_))))
+      Just bars_ -> struck v (\i on off -> voiced y 0 (snd (bars_ V.! (i `mod` V.length bars_))) { sOn = on, sOff = off })
       Nothing    -> looped (rPeriod r) sOn sOff (concatMap (graced g) . voiced y h) (at v (rStrokes r))) suspendP
     sounding vals notesOf = innerJoin $ fmap (\v ->
       if v `notElem` noteValues then silence
@@ -278,12 +279,23 @@ continuoLine hands band (kin, chordPat) lyr vf chordsP bassP styleP suspendP gra
       [ p { pOn = pOn p + o, pOff = pOff p + o }
       | k <- [floor (a / period) .. floor (b / period) :: Int], let o = fromIntegral k * period
       , x <- xs, on x + o <= b, off x + o >= a, p <- notesOf x ]
-    -- the selected bar's notes at each place of the grid
+    -- the selected bar's notes at each place of the grid, and wherever the
+    -- selection steps to another chord between two places; each lasts until
+    -- the next, at its real length, so a style spreads and fills it as it
+    -- does in a loop
     struck v notesOf a b =
-      let d = 4 / fromIntegral v :: Time
-      in [ p { pOn = t + pOn p * d, pOff = t + pOff p * d }
-         | k <- [floor (a / d) .. floor (b / d) :: Int], let t = fromIntegral k * d
-         , p <- notesOf (lookupChordAt t (fmap (subtract 1) chordPat)) ]
+      let d       = 4 / fromIntegral v :: Time
+          lo      = fromIntegral (floor (a / d) :: Int) * d
+          hi      = fromIntegral (floor (b / d) :: Int) * d + d
+          sel t   = lookupChordAt t (fmap (subtract 1) chordPat)
+          places  = takeWhile (<= hi) (iterate (+ d) lo)
+          -- where a selected chord begins, and where one ends: after it
+          -- comes another, or a rest, in which nothing is struck
+          steps_  = [ t | e <- queryArc chordPat (Arc lo hi), Just w <- [whole e], t <- [start w, stop w], t > lo, t < hi ]
+          points  = Set.toAscList (Set.fromList (places ++ steps_))
+          strikes = [ t | (t, before) <- zip points (Nothing : map Just points)
+                        , t `elem` places || maybe True (\q -> sel q /= sel t) before ]
+      in concat [ notesOf i t next | (t, next) <- zip strikes (drop 1 strikes), Just i <- [sel t] ]
 
 -------------------------------------------------------------------------------
 -- Styles
@@ -370,10 +382,15 @@ voiced name share s
 
 -- A line without the notes another is already holding. Both play on one MIDI
 -- channel, where a second stroke of a sounding note ends the first.
+--
+-- The other line is asked under the same query state, so both are read on
+-- one clock: in a score block that state carries the block's place in the
+-- piece, and without it the other line would answer for a different bar.
 clearOf :: ControlPattern -> ControlPattern -> ControlPattern
-clearOf line other = line { query = filter free . query line, pureValue = Nothing }
-  where free e = case whole e of
-          Just w  -> Map.lookup "note" (value e) `notElem` [ Map.lookup "note" (value x) | x <- queryArc other (Arc (start w) (start w)) ]
+clearOf line other = line { query = \st -> filter (free st) (query line st), pureValue = Nothing }
+  where free st e = case whole e of
+          Just w  -> Map.lookup "note" (value e) `notElem`
+                       [ Map.lookup "note" (value x) | x <- query other st { arc = Arc (start w) (start w) } ]
           Nothing -> True
 
 -- Notes as a pattern, thinned to the dynamic at each onset.
@@ -458,7 +475,9 @@ realise hands lyr vf chordPat ctx
                         in zip on (drop 1 on ++ [b])
     bassAt v i s@(a, _, _) =
       let sl = slots v s
-          ps = walk (v >= 4) (scaleOf s) (tones V.! idx s) (bassSeq !! i) (nextOf i bassSeq) [ weight t | (t, _) <- drop 1 sl ]
+          -- into a rest the line has nowhere to lead: it keeps to its own bass
+          toward = if joinedAfter i then nextOf i bassSeq else bassSeq !! i
+          ps = walk (v >= 4) (scaleOf s) (tones V.! idx s) (bassSeq !! i) toward [ weight t | (t, _) <- drop 1 sl ]
       in [ Played t t' p 0 True (if t == a && t' - t >= 1 then "mor" else "") (scaleOf s) | ((t, t'), p) <- zip sl ps ]
     -- a downbeat wants a chord tone, the half-bar less so
     weight t | whole_ (t / 4) = 3
@@ -469,14 +488,23 @@ realise hands lyr vf chordPat ctx
     strokesAt v i s@(a, b, _) us feet =
       [ Stroke { sOn = t, sOff = t', sStrong = t == a || whole_ (t / 4), sPlace = a, sBass = bs
                , sParts = zip us (order chord bs us)
-               , sBefore = if t == a then uppers !! ((i - 1) `mod` length uppers) else []
-               , sAfter = if t' == b then nextOf i uppers else []
+               , sBefore = if t == a && joinedBefore i then uppers !! ((i - 1) `mod` length uppers) else []
+               , sAfter = if t' == b && joinedAfter i then nextOf i uppers else []
                , sFoot = pMidi foot
-               , sLeft = if t == a then let i' = (i - 1) `mod` length spans in close (bassSeq !! i') (tones V.! idx (spans !! i')) else []
+               , sLeft = if t == a && joinedBefore i then let i' = (i - 1) `mod` length spans in close (bassSeq !! i') (tones V.! idx (spans !! i')) else []
                , sTones = chord, sScale = scaleOf s, sOctave = True }
       | ((t, t'), foot) <- zip (slots v s) feet ]
       where bs = bassSeq !! i
             chord = tones V.! idx s
+
+    -- Whether a span follows straight on from the one before it, round the
+    -- loop. A rest between two spans parts them: nothing is held over it,
+    -- prepared across it or led into it.
+    joinedBefore i =
+      let (a, _, _)  = spans !! i
+          (_, b', _) = spans !! ((i - 1) `mod` length spans)
+      in b' == a || b' == a + period
+    joinedAfter i = joinedBefore ((i + 1) `mod` length spans)
 
     -- the order in which the upper parts stay as the texture thins: the third
     -- of the chord, then the top part, then the rest
