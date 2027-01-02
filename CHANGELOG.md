@@ -2,212 +2,114 @@
 
 __________________________________________________________________________________
 
-## Version 3.3.0 (2026)
+## Version 3.3.0 (2027)
 
-The orchestra plays on more than one module. Every instrument function reads
-its channel from a `Rig` (its range stays its own), and the boot file declares which one —
-`rig = jv1010` at home, `rig = nanoSynth` in the studio — so a performance
-file names instruments and never channels, and the same `strg f k $ d 0.8`
-block sounds on either. The Roland JV-1010 keeps its library-fixed map;
-the Alesis NanoSynth joins it with the 2021 concert voices in the JV-1010's
-channel order (one section per channel, pizzicato on 12 and the continuo on 7
-as on the JV, channel 6 left blank for the Moog Mother-32, the other
-articulation tags identity, channel
-10 shared with the MPC service lane by note band, the kit's tambourine, woodblock and
-triangle above the pads — `tambourine`, `woodblock`, `triangle` join `bassdrum` and
-`tamtam` as rig-named percussion) and a
-cold configuration — bank and program on every channel, then level, pan,
-depth, modulation and expression — sent once by `setupRig` or walked block
-by block in `live/docs/NANOSYNTH_CATALOGUE.tidal`. The module's program
-list and operating facts are in `documents/NANOSYNTH.md`.
+Version 3.3.0 brings written music into the system. A score can now be
+written note for note in the same language as generated harmony, and played
+by the same orchestra. That orchestra is no longer tied to one sound module,
+the user guide has been rebuilt from the ground up, and the whole library has
+been through a top-to-bottom review for musical correctness.
 
-Score mode writes note for note in the same blocks as the generated material.
-`inKey D "major"` is a one-bar progression (tonic triad on T, the key's
-pentatonic on S, the mode on M) that goes where any progression goes; every
-orchestral instrument gains a literal form — `flute' M 1 "p" k degrees` beside
-`flute T (0,1) k vl flow Soprano` — that reads written degrees against a layer
-of the chord current at each onset, with the same range, channel, articulation
-tags and bass anchor, so a transcription, a fixed bass line or a hook follows
-a generated or recalled progression as readily as a key. `bars b1 b2 $ pat`
-places a block on score bar numbers (each on its own clock), `score pre` and
-`preroll pre` run the piece and the form behind a pre-roll, the form's nodes
-are the dynamic arc, `dyn` the mark table and `ramp` a bar-length line. The
-2021 concert files port onto it line for line (`live/examples/04-SCORE.tidal`).
+### Score Mode
 
-Kinetics bands are half-open: a line's `(lo, hi)` plays from `lo` up to but not
-including `hi` (a band reaching 1 includes 1), so bands that meet hand over at
-the shared value and a voice written in both never sounds twice. The MiDiNiNjA
-X3 firmware the home rig runs now lives in `firmware/x3/`, and the display
-protocol (CC 113–118 on channel 10) stays inside SuperCollider: it drives the
-LEDs and never reaches the wire.
+**Written lines beside generated ones** — Every orchestral instrument gains
+a primed form (`flute'`, `violin1'` and so on) that plays written scale
+degrees against whatever chord, scale or mode is sounding. A transcribed
+melody, a fixed bass line or a hook then follows a generated progression as
+readily as a fixed key.
 
-A pad controller plays the harmony: `pads "harp"` points an MPC Studio's sixteen
-pads at one of the rig's instruments, a third up each row and a fourth across
-each column on a fixed letter anchor, re-pitched and lit by the chord,
-pentatonic and mode in play. `pads` also takes a `blend` of several instrument
-lines, each stepping from the pad's note through its own layer inside its own
-kinetics band. Pad pressure shapes a held note's dynamics, and
-`strip` reads its touch strip as a control for live kinetics, the strip's
-lights showing a form's progress or the level in force.
+**`inKey`** — `inKey D "major"` is a key to write in. It behaves as a one-bar
+progression, so it goes anywhere a generated one does.
 
-__________________________________________________________________________________
+**Scores by the bar** — `bars 5 8 $ pattern` places a block on the bar
+numbers of a score, with dynamic marks (`dyn`, `ramp`) alongside.
+`live/examples/04-SCORE.tidal` is a worked example.
+
+### Orchestra
+
+**Rigs** — Instruments read their MIDI channels from a `Rig` declared once
+at boot, so the same performance file plays on any setup. Maps for the Roland
+JV-1010, the Alesis NanoSynth and a sampled orchestra in a DAW are included.
+
+### Progressions
+
+**Readable `save` and `recall`** — A saved chart is now just its chords, one
+bar to a line, short enough to read and to write by hand
+(`recall "triad" ["C E G", "%", "F A C"]`). Charts saved by earlier versions
+still load.
+
+### Documentation
+
+**User guide, rebuilt** — `USER_GUIDE.md` is rewritten as 31 short sections
+and 56 examples, every one playable as written, mirrored block for block in
+`live/USER_GUIDE.tidal`.
+
+**macOS** — `scripts/install-macos.sh` sets up the live environment on a Mac,
+beside the Linux installer.
+
+### Housekeeping
+
+**Correctness review** — A full review of the library against its own theory
+brought a long list of fixes across generation, key analysis, the walking
+bass and scoring, plus various bugfixes, tweaks, optimisations and
+improvements.
+
+**Renamed and removed** — `reverse` is `reverseP`, and the old positional
+`generate`, `generateWith` and `genPrint` are removed in favour of the
+modifier chain.
 
 ## Version 3.2.0 (2026)
 
-Progressions outlive the session. `save "verse" s` prints a generated or
-hand-built context as a chart — one bar per line, the T | S | M layers side
-by side, a strata column for `genP` material — shaped as a complete
-`verse = recall …` statement. Pasted into the live file, that block binds
-the identical context in any later session: every note in its stored
-spelling, every chord name (the graph key `genFrom` and `seek` depend on),
-every approach movement and every bar of strata provenance. `recall` is
-pure, so saved progressions re-evaluate freely and can be hand-written in
-the same lead-sheet idiom (`"C E G | C E G | C E G"` names itself through
-the corpus namer). The emitted text is parsed back and compared before it
-is printed, so a block that would not round-trip is reported, never
-emitted.
+A small release with two additions.
 
-The sub grows with the form. `subKick'` takes a list in each of the four
-slots (maximum length, onsets, manual offs, kick) and walks every list across
-the kinetics range on its own grid, the way `lineHarmony` already walks its
-pattern list — N items, N equal windows — so a held drone, a sparse
-euclidean groove and a rotating, phasing peak pattern are one block, and the
-kick can interlock with the sub where the energy is. `subKick` is unchanged,
-the all-singletons case.
+**`save` / `recall`** — Progressions outlive the session. `save "verse" s`
+prints any progression as a chart, and pasted into a file that chart rebuilds
+the same progression in any later session. Charts can also be written by hand.
 
-__________________________________________________________________________________
+**`subKick'`** — The sub and kick can change with the form. Each slot takes a
+list of patterns and the kinetics level chooses between them, so a held
+drone, a sparse groove and a busy peak are one block.
 
 ## Version 3.1.1 (2026)
 
-A consolidation patch. The rig now runs from two machines: the Linux port
-lands with an installer, the studio rig gets one channel map with one owner
-per channel, and the AIRA units arrive on it as four performable layers.
-Alongside, the sub holds by note duration, the harmonic instrument `hmnx`
-plays the harmony as cittern overtones, and form-relative cues place
-one-shots on the bar.
+Version 3.1.1 is a consolidation release. The live environment becomes
+portable, with Linux support, and a handful of new performance tools arrive.
 
 ### Live Environment
 
-**Portable layout** — everything the Pulsar plugin does not resolve by name
-moves one level down: `live/system/` (the `ghci`/`ghc-pkg` wrappers, the
-launcher, `SafeMIDIOut.sc`, the LED coordinator, the Q-Link bridge, the
-Pulsar reference copies and the snippet library) and `live/docs/` (the
-interactive guides). `SafeMIDIOut.sc` is a tracked file installed by
-symlink, not a comment block to paste; `livecode` is POSIX `sh` and finds
-Pulsar on either platform; `superdirt_startup.scd` locates its own files and
-chooses sample rate and MIDI binding per platform.
+**Linux support** — `scripts/install-linux.sh` sets up the whole live
+environment on a fresh machine (`--check` reports without changing
+anything). The launcher, the SuperCollider startup and the editor pieces work
+on either platform from one layout under `live/system/`, and
+`documents/PORTING_NOTES.md` records what differs between them.
 
-**Linux installer** — `scripts/install-linux.sh` wires a fresh machine
-idempotently (`--check` reports without writing); `scripts/pulsar_config.py`
-and `scripts/pulsar-apply-patches` keep the editor settings, the console
-bridge (`scripts/tidal-monitor/`) and the atom-hydra patch (no audio
-analysis, 60 fps default, whole-file eval) in step. `documents/PORTING_NOTES.md`
-records every divergence the port found — most fail silently.
+### Instruments
 
-**Studio rig channel map** — one owner per channel: soft synths on 1/2/7,
-DFAM on 3/4/5, Mother-32 on 6, bass on 8, drum machines on 9, the MPC
-programs on 10/11/12, the AIRA units on 13–16. The launcher snippets
-(`grnd`, `mini`, `jura`, `hmnx`, `slce`, `kgrv`, the AIRA four) carry the
-map; the studio rig and the JV-1010 orchestra are never live together.
-`documents/LIVE_ENVIRONMENT.md` documents the rig end to end — editor, boot,
-channel map, MPC programs, AIRA — and `ALGORITHMIC_ORCHESTRATION.md` is the
-JV-1010 orchestra alone again.
+**Natural harmonics** — Play a progression as the natural harmonics of a set
+of strings. `composite` reaches every harmonic of the tuning that belongs to
+the current chord, `harmonics` does the same for a single string, and
+`overtoneMap` prints what each one sounds.
 
-**The AIRA program** — The Roland S-1 and P-6 become four performable
-layers rather than two unused CC maps: `s101` (S-1 synth voice, ch 13),
-`gnlr` (P-6 granular engine, ch 14), `smpl` (P-6 pads, ch 15) and `auto`
-(P-6 focused pad played chromatically, ch 16), each with its own Pulsar
-block and its own stream in `launch`. The P-6's three channels are
-received independently, so its layers sound together.
+**Roland S-1 and P-6** — Control maps for both AIRA Compact units
+(`Devices.S1`, `Devices.P6`), with every parameter in the unit the device
+itself displays.
 
-The P-6 carries one control-change set, shared between the granular and
-auto layers; every control defaults to the granular channel and a postfix
-channel retargets it. Composite controls sit over the raw CCs where
-several parameters move as one musical thing — `p6scrub` (playhead),
-`p6cloud` (grain density), `p6chaos` (instability), `p6src` (granular
-source by pad number, so the source is sequenceable) and `p6env`; on the
-S-1, `s1chord`, `s1env` and `s1mix`. `Devices.P6` is renamed throughout
-to the library's all-lowercase convention, and `p6pad` is corrected to
-the 1-based indexing `p6trig` already used — the two disagreed by one.
+**`pump`** — A ghost sidechain: a ducking gain envelope built from a rhythm,
+a depth and a release time.
 
-A `cc` insertion snippet drops a modulation line into a synth stack, the
-counterpart to `rr` and `slate` that the snippet library's own
-methodology note had described but never carried.
+### Form
 
-**Device parameters speak their own units** — every control on the S-1 and
-P-6 now takes the unit the device uses, calibrated against Roland's parameter
-documentation rather than a normalised 0-1 guess. `p6coarse 2` is two
-semitones, `p6headspeed 1` is normal speed (`0` freezes, `-1` reverses),
-`p6spread 50` is fifty percent, `s1chord 4 7 11` is a major seventh.
+**Form-relative cues (`mark` / `mark'`)** — Place a one-shot at a bar or a
+second of the form, once per loop, in step with the kinetics signal but not
+gated by it.
 
-Sixteen controls turned out to be discrete selectors typed as continuous, with
-no reliable way to choose a filter type, LFO waveform, oscillator range,
-polyphony mode or envelope mode; `s1chorus` is a chorus TYPE and was
-documented as a level. These now take 1-indexed integers with the ordered list
-in each Haddock. `s1chord`'s key shifts are semitones, which closes its
-outstanding TODO — Roland gives Voice Key Shift as -12 to +12.
+**Bars and seconds** — One convention across the library: the plain form of
+a function counts in bars and the primed form in seconds, so `display k`
+shows the bar number and `display' k` the elapsed time.
 
-Each abstracted control also gains a primed variant taking the exact number
-the device displays — `p6cutoff' 127.5` is `p6cutoff 0.5` — for dialling in a
-patch read off the unit. Most are 0-255; `p6level'` is 0-127 (100 = 0 dB), the
-two delay times are 1-740 ms, and `s1oscbend'` is 0-240 (120 = ±1 octave).
-Controls already in device units take no prime, since they are already the
-number on the display.
+### Housekeeping
 
-Controls whose device scale is opaque, or whose taper Roland leaves unstated,
-keep their 0-1 input: cutoff, resonance, sends, and every envelope time.
-`p6headpos` and `p6grainsize` stay fractions because Roland defines them as
-"0.000 to sample end", which depends on the loaded sample. `p6raw` and `s1raw`
-send any CC with a raw 0-1 value, since the CC-to-parameter mapping is
-inference — Roland publishes the two halves in separate documents.
-
-**Ghost sidechain** — `Harmonic.Interface.Tidal.Utils.pump` builds a ducking
-gain envelope from a struct pattern, a depth and a release: every onset drops
-the gain to `1 - depth`, which recovers exponentially over the release. A
-cycle is a beat (`cps = bpm/60`), so the release reads in beats. `s1pump` and
-`p6pump` drive it into each device's gain stage — expression (CC 11) on the
-S-1, which has no CC 7, and Level (CC 7) on the P-6, which is the granular
-engine's own gain.
-
-The envelope is a stack element, never applied to a note pattern: Tidal splits
-every note once per overlapping envelope step, so `|*`, `*|` and `#` all
-fragment what they touch — a held note re-triggers once per step. Ducking note
-velocities instead wants a gain pattern coarser than, and aligned to, the note
-grid. Nothing clamps a release longer than the gap between onsets; two
-envelopes then interleave and the older tail cancels the newer duck.
-
-**No launcher-named wrappers** — the named channel wrappers in
-`Harmonic.Interface.Tidal.Instruments` (`moog`, `s101`, `juno`) are gone,
-and none took their place: a wrapper and a launcher block of the same name
-shadow each other in the session, and the corpus gate caught exactly that.
-Blocks own their channel with the `ch N` postfix; the module keeps `ch`,
-`p10`–`p16`, the studio-rig channel map and `pad`.
-
-### Groove, Instruments and Form
-
-**subKick holds by note duration** — each sub note runs from its onset to
-the next kill boundary with `legato 1` (`holdToNext`); no CC64 is sent. The
-MPC sub program does not treat the pedal as a damper, so a pedal-held note
-was unkillable; the LED coordinator follows the real note-offs.
-
-**`hmnx`** — the Harmonic Algorithm's own instrument: the harmony as natural
-harmonics of the Electric Contrabass Cittern through the MPC keygroup on
-channel 11. `composite` indexes the thesis's composite overtone series —
-every harmonic the fixed instrument `ecbc` holds (A2 E3 G3, lever B3 and C4,
-as the keymap does), filtered to the bar's voiced tones and compressed to
-`0, 1, 2 …` from the bottom, looping so `-1, -2, -3` reads from the top. Only
-the harmonic context limits the space; no voice function or tuning is
-stated. `harmonics` is the same mapping restricted to one string (isolate,
-mute, sustain), and `overtoneMap s T [pat]` prints what the ints hit in
-thesis notation for each chord of a progression. `mono'` / `retrig` is
-latest-note-priority monophony, the opposite of Tidal's `mono`.
-
-**Form-relative cues** — `mark` / `mark'` (`markbar` / `marksec`) place a
-stacked list once per form loop at a bar or a second, in lockstep with the
-kinetics signal and not gated by it; `pad n` is an MPC misc-sample pad on
-channel 12 (`padbank n b` addresses it by the MPC's banks of sixteen).
-Time-unit doctrine across the library: unprimed = bars, primed = seconds,
-so `display k` now shows the bar number and `display' k` elapsed seconds.
+Various bugfixes, tweaks, optimisations and improvements.
 
 ## Version 3.1.0 (2026)
 

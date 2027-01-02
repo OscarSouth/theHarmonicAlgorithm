@@ -55,7 +55,6 @@ module Harmonic.Framework.Builder.JazzGen (
 
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
-import           Data.Char (toLower)
 import           Data.List (sortBy)
 import           Data.Ord (Down(..), comparing)
 import           Control.Monad (when)
@@ -63,14 +62,13 @@ import           Data.IORef (IORef, newIORef, readIORef, modifyIORef')
 import           System.Random.MWC (GenIO, createSystemRandom, uniformRM)
 import qualified Data.IntSet as IntSet
 
-import           Harmonic.Database (DbConn, runDb)
+import           Harmonic.Database (DbConn, connectNeo4jLive, runDb)
 import qualified Harmonic.Evaluation.Database.Query as Q
 import qualified Harmonic.Rules.Import.Jazz as J
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as P
 import qualified Harmonic.Rules.Types.Progression as Prog
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
-import           Harmonic.Rules.Import.Graph (connectNeo4j)
 import           Harmonic.Framework.Builder.Types
 import           Harmonic.Evaluation.Analysis.KeyArea (chordscale)
 import           Harmonic.Framework.Builder.Core (matchesContextWithTarget, rootPositionCue, applyDriftFilter, applyPedalFilter, resolveBassDirection)
@@ -89,6 +87,7 @@ data JazzEnv = JazzEnv
   , jeVerbose  :: Bool
   , jeSingle   :: Bool               -- ^ Single-pass run (no attempt loop): warnings may print immediately.
   , jeTrace    :: IORef [String]     -- ^ Walk-trace accumulator (reversed); drained into 'gdJazzTrace' so only the attempt winner's trace is emitted.
+  , jeNotes    :: [String]           -- ^ What the seek resolution has to say; travels in 'gdNotes'.
   }
 
 -- Collect one trace line; emitFinalised prints the winner's collected
@@ -101,7 +100,7 @@ trace' env l = modifyIORef' (jeTrace env) (l :)
 -- can guard before opening its scoring connection.
 jazzGuardSeek :: GenConfig -> IO ()
 jazzGuardSeek gc =
-  when (map toLower (_gcSeek gc) == "none") $
+  when (Q.isOfflineSeek (T.pack (_gcSeek gc))) $
     error "genJ: seek \"none\" has no meaning here — the jazz graph IS the generator (no offline fallback exists). Use seek \"*\" or a composer spec."
 
 -- | Execute a 'JazzMode' 'GenConfig': fresh jazz generation. The cue is
@@ -118,12 +117,13 @@ runJazzGen gc = do
   let allStates = cue0 : states
       prog      = Prog.fromCadenceStates allStates
       pc        = chordscale ((PC.fromProgression prog) { PC.pcFamily = PC.FJazz })
-  pure (pc, jazzDiag gc cue0 prog traceLines)
+  pure (pc, (jazzDiag gc cue0 prog traceLines) { gdNotes = jeNotes env })
 
 -- | Regenerate bars @s..e@ (1-indexed, wrap-aware; @len@ expands the
 -- range like the classical 'Harmonic.Framework.Builder.genFrom') of a
 -- jazz-family source in place. The cue is the bar before @s@ (or the
--- caller's override); regenerated bars are spliced back via
+-- caller's override, which departs from its functionality's hub as a
+-- fresh walk does); regenerated bars are spliced back via
 -- 'PC.pcSplice', whose triad-layer path applies the standard seam
 -- movement-fix — the bar after the range keeps its chord but its
 -- movement metadata is corrected to the actual arrival interval, exactly
@@ -133,10 +133,11 @@ runJazzGenFrom :: PC.ProgressionContext -> Int -> Int -> GenConfig
 runJazzGenFrom srcPC s _e gc = do
   env  <- mkEnv gc
   cue0 <- _gcCue gc
-  startKey <- resolveStart env True cue0
+  -- The bar before the range arrived by a real motion; a cue the caller
+  -- gave in its place carries a made-up one, and departs as a fresh walk.
+  startKey <- resolveStart env (not (_gcCueExplicit gc)) cue0
   let n     = PC.pcLength srcPC
-      rSize = max 1 (_gcLen gc)
-      effE  = ((s - 1 + rSize - 1) `mod` n) + 1
+      (rSize, effE) = Prog.regenRange n s (_gcLen gc)
   newBars <- jazzWalk env startKey cue0 rSize
   traceLines <- drainTrace env
   let insertPC = (PC.fromProgression (Prog.fromCadenceStates newBars))
@@ -148,7 +149,7 @@ runJazzGenFrom srcPC s _e gc = do
       spliced  = chordscale ((PC.fromProgression
                     (PC.triadLayer (PC.pcSplice srcPC s effE insertPC)))
                    { PC.pcFamily = PC.FJazz })
-  pure (spliced, jazzDiag gc cue0 (PC.triadLayer spliced) traceLines)
+  pure (spliced, (jazzDiag gc cue0 (PC.triadLayer spliced) traceLines) { gdNotes = jeNotes env })
 
 -- Reverse-accumulated trace back into emission order.
 drainTrace :: JazzEnv -> IO [String]
@@ -160,26 +161,26 @@ drainTrace env = Prelude.reverse <$> readIORef (jeTrace env)
 mkEnv :: GenConfig -> IO JazzEnv
 mkEnv gc = do
   jazzGuardSeek gc
-  conn <- connectNeo4j
+  conn <- connectNeo4jLive
   gen  <- createSystemRandom
   traceRef <- newIORef []
   let blend   = Q.parseComposerWeights (T.pack (_gcSeek gc))
       verbose = _gcVerbosity gc /= Silent
-  (jazzBlend, steerBlend) <-
-    if Map.null blend
-      then pure (Map.empty, Map.empty)
-      else do
-        keys <- runDb conn Q.fetchJazzComposers
-        pure (Q.splitSeekByCorpus keys blend)
+  split <- maybe (runDb conn (Q.resolveSeekSplit blend)) pure (_gcSeekSplit gc)
+  let jazzBlend  = Q.ssJazz split
+      steerBlend = Q.ssClassical split
   let env = JazzEnv
         { jeConn = conn, jeGen = gen
         , jeBlend = jazzBlend, jeSteer = steerBlend
         , jeStrength = _gcSteer gc
         , jeEntropy  = _gcEntropy gc
-        , jePctx     = parseContextOnce (_gcTonal gc)
+        -- Jazz movements are bass motion: the Change graph keys each node on
+        -- its notated bass, so the shared filters place candidates bass to bass.
+        , jePctx     = (parseContextOnce (_gcTonal gc)) { pcMovementFrame = H.BassMotion }
         , jeVerbose  = verbose
         , jeSingle   = _gcMaxAttempts gc <= 1
         , jeTrace    = traceRef
+        , jeNotes    = Q.ssNotes split
         }
   when (verbose && not (Map.null blend)) $ do
     trace' env $ "genJ seek resolution: jazz blend " ++ showBlend jazzBlend
@@ -204,13 +205,14 @@ mkEnv gc = do
 --   bar 1 verbatim; only the walk's departure point changes.
 -- * REGEN walks ('runJazzGenFrom') keep the exact (movement, name) key
 --   when the graph has it — their cue is a real previous bar whose
---   arrival movement is genuine.
+--   arrival movement is genuine. A 'Harmonic.Framework.Builder.cue'
+--   given in its place resolves as a fresh walk does.
 resolveStart :: JazzEnv -> Bool -> H.CadenceState -> IO T.Text
 resolveStart env exactFirst cue0 = do
   let conn    = jeConn env
       cueSet  = map P.unPitchClass (H.cadenceIntervals (H.stateCadence cue0))
       cueMv   = H.cadenceMovement (H.stateCadence cue0)
-      exactKey nm = "( " <> T.pack (show cueMv) <> " -> " <> nm <> " )"
+      exactKey = J.jazzKey cueMv
   case J.jazzFunctionality cueSet of
     Nothing -> do
       let notice = "genJ: cue chord is outside the jazz vocabulary — starting from ( pedal -> m7 )"
@@ -239,12 +241,21 @@ resolveStart env exactFirst cue0 = do
 -- The walk: n steps of fetch → blend → R-filter → steer → gamma pick.
 jazzWalk :: JazzEnv -> T.Text -> H.CadenceState -> Int
          -> IO [H.CadenceState]
-jazzWalk env key0 cue0 total = go key0 cue0 total
+jazzWalk env key0 cue0 total = go key0 (classicalKey Nothing cue0) cue0 total
   where
     conn = jeConn env
     verbose = jeVerbose env
-    go _ _ 0 = pure []
-    go key prevState remaining = do
+    -- The bar's key in the classical graph, for the steer: its walk triad
+    -- under the corpus name, reached by ROOT motion from the bar before
+    -- (the classical graph's frame), not by the bass motion the jazz bar
+    -- itself stores. A cue has no bar before it and keeps its own movement.
+    classicalKey mBefore st =
+      let shadow = H.stateCadence (H.walkTriadState st)
+          mv = maybe (H.cadenceMovement shadow)
+                     (\before -> H.movementBetween H.RootMotion before st) mBefore
+      in T.pack (show shadow { H.cadenceMovement = mv })
+    go _ _ _ 0 = pure []
+    go key triadKey prevState remaining = do
       -- 1-based like the classical chain, so BDRotate <a b> selectors
       -- stay phase-identical across families.
       let stepNum = total - remaining + 1
@@ -326,7 +337,6 @@ jazzWalk env key0 cue0 total = go key0 cue0 total
                           $ withCad pool2a
       -- E: classical steer.
       pool <- if Map.null (jeSteer env) then pure pool2 else do
-        let triadKey = T.pack (show (H.stateCadence (H.walkTriadState prevState)))
         recs0 <- runDb conn (Q.fetchTransitions triadKey)
         -- Steer on the blend's strongest recommendations only: the top
         -- of the classical ranking is "what this composer would most
@@ -334,10 +344,14 @@ jazzWalk env key0 cue0 total = go key0 cue0 total
         -- nearly everything and discriminate nothing.
         let recs = take 12 (filter ((> 0) . snd) (Q.resolveWeights (jeSteer env) recs0))
             maxW = maximum (1 : map snd recs)
+            -- A recommendation matches a candidate that lands on the same
+            -- bass and holds its triad. The recommendation's movement is
+            -- root motion and the candidate's is bass motion, so both are
+            -- placed before they are compared.
+            candBass cand = P.pitchClass (H.stateCadenceRoot prevState) + H.fromMovement (Q.ccMovement cand)
             matches cand (rc, _) =
-              fst (H.deconstructCadence rc) == Q.ccMovement cand
-              && let triad = map P.unPitchClass (snd (H.deconstructCadence rc))
-                 in length (filter (`elem` Q.ccSet cand) triad) == length triad
+              H.arrivalBass H.RootMotion prevState rc == candBass cand
+              && all (`elem` Q.ccSet cand) (map P.unPitchClass (H.cadenceIntervals rc))
             boost (cand, sc) =
               (cand, sc * (1 + jeStrength env * sum [ w / maxW | r@(_, w) <- recs, matches cand r ]))
             boosted = map boost pool2
@@ -364,7 +378,7 @@ jazzWalk env key0 cue0 total = go key0 cue0 total
         trace' env $ "  " ++ T.unpack key ++ " -> " ++ T.unpack (Q.ccShow cand)
                  ++ "  [pick " ++ show (idx + 1) ++ "/" ++ show (length pool)
                  ++ ", score " ++ show (fromIntegral (round (score * 100) :: Int) / 100 :: Double) ++ "]"
-      rest <- go (Q.ccShow cand) nextState (remaining - 1 :: Int)
+      rest <- go (Q.ccShow cand) (classicalKey (Just prevState) nextState) nextState (remaining - 1 :: Int)
       pure (nextState : rest)
 
 -- Minimal diagnostics record: the jazz walk renders its trace during
@@ -380,6 +394,7 @@ jazzDiag gc cue0 prog traceLines = GenerationDiagnostics
   , gdSteps        = []
   , gdProgression  = prog
   , gdJazzTrace    = traceLines
+  , gdNotes        = []
   }
 
 
@@ -396,7 +411,7 @@ jazzDiag gc cue0 prog traceLines = GenerationDiagnostics
 jazzStartCue :: GenConfig -> IO H.CadenceState
 jazzStartCue gc = do
   jazzGuardSeek gc
-  conn <- connectNeo4j
+  conn <- connectNeo4jLive
   rng  <- createSystemRandom
   starts0 <- runDb conn Q.fetchChangeStarts
   when (null starts0) $

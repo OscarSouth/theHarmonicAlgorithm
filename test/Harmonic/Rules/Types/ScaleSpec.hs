@@ -161,6 +161,12 @@ spec = do
       parseRelStrata "[1 1 2 2 3 3]"     `shouldBe` [1, 1, 2, 2, 3, 3]
       parseRelStrata "4 0"               `shouldBe` []
 
+    it "each reader names the tokens it could not read" $ do
+      tristrataRejects "1 13 five 5"     `shouldBe` ["13", "five"]
+      relStrataRejects "[1, 4, 2 x]"     `shouldBe` ["4", "x"]
+      absStrataRejects "I V Q X XII"     `shouldBe` ["Q", "XII"]
+      tristrataRejects "[1, 2, 5]"       `shouldBe` []
+
     it "parseAbsStrata accepts Roman numerals" $ do
       parseAbsStrata "I V X"             `shouldBe` [I, V, X]
       parseAbsStrata "[I V X]"           `shouldBe` [I, V, X]
@@ -199,6 +205,21 @@ spec = do
       -- Whole-tone hexatonic [0,2,4,6,8,10,1] — 7 PCs but not a 28-mode pattern
       -- pinned to 0
       classifyModeAt 0 (map P [0,2,4,6,8,10,1]) `shouldBe` Nothing
+
+    it "two strata make a major, harmonic minor or harmonic major scale, and never a melodic minor" $ do
+      let pairs  = [ (s1, s2) | s1 <- allStrataLabels, s2 <- allStrataLabels, s1 < s2 ]
+          union' (s1, s2) = nub (strataChroma s1 ++ strataChroma s2)
+          sevens = filter ((== 7) . length . union') pairs
+          family = fmap (snd . parentKey) . classifyMode . union'
+          count f = length (filter ((== Just f) . family) sevens)
+      length pairs `shouldBe` 55
+      length sevens `shouldBe` 32
+      (count Major, count HarmonicMinor, count HarmonicMajor, count MelodicMinor) `shouldBe` (12, 10, 10, 0)
+
+    it "two strata of one tristrata always make seven notes" $
+      [ length (nub (strataChroma a ++ strataChroma b))
+      | t <- validTristrata
+      , (a, b) <- [(ts1 t, ts2 t), (ts1 t, ts3 t), (ts2 t, ts3 t)] ] `shouldSatisfy` all (== 7)
 
     it "classifies every 7-PC strata-pair union at all 7 of its tones" $ do
       -- The theorem that makes modeForTriad total on walk-legal input:

@@ -67,6 +67,8 @@ hush
 -- ══════════════════════════════════════════════════════════
 -- A starting chord, a length and an entropy value are all it takes
 -- to generate a progression. A piano and a launcher play it.
+-- The progression is kept in s, which takes the name from Tidal's
+-- own s: in these sessions the sample parameter is written sound.
 
  -- 1.1 FOUR BARS, AND PLAY THEM
 
@@ -472,9 +474,9 @@ s <- lead "C maj" >>=
   $ entropy 0.5
   $ gen
 
-s <- seek "*" $ entropy 0.5 $ genFrom s 3 4                     -- bars 3 and 4 again, the rest as they were
--- s <- seek "*" $ entropy 0.5 $ genFrom s 7 2                  -- round the end: bars 7, 8, 1 and 2
--- s <- seek "*" $ attempt 3 12 $ entropy 0.5 $ genFrom s 3 4   -- the best of several patches
+s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ entropy 0.5 $ genFrom s 3 4                     -- bars 3 and 4 again, the rest as they were
+-- s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ entropy 0.5 $ genFrom s 7 2                  -- round the end: bars 7, 8, 1 and 2
+-- s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ attempt 3 12 $ entropy 0.5 $ genFrom s 3 4   -- the best of several patches
 
  -- LAUNCHER
 do
@@ -532,10 +534,10 @@ save "cadence" s      -- prints the block below, ready to paste into a file
 
  -- saved 2026-12-27 · 4 bars · triad
 cadence = recall "triad"
-  [ "C Eb G min (pedal)     | C Eb G min (pedal)     | C Eb G min (pedal)"
-  , "Ab C Eb maj (pedal)    | Ab C Eb maj (pedal)    | Ab C Eb maj (pedal)"
-  , "Db F Ab maj (pedal)    | Db F Ab maj (pedal)    | Db F Ab maj (pedal)"
-  , "G B D F 7 (pedal) flat | G B D F 7 (pedal) flat | G B D F 7 (pedal) flat"
+  [ "C Eb G               | = | ="   -- C min
+  , "Ab C Eb (pedal)      | = | ="   -- Ab maj
+  , "Db F Ab (pedal)      | = | ="   -- Db maj
+  , "G B D F (pedal) flat | = | ="   -- G 7
   ]
 
  -- LAUNCHER
@@ -552,7 +554,8 @@ do
     ]
 
  -- further: save a generation you like and paste what it prints under its own name. A bar is
- -- a line and its three columns are the layers of Section 24; the block can be edited by hand.
+ -- a line: its notes, and % for the bar before again. A generation saves as notes alone; the
+ -- block can be edited by hand, or written from nothing.
 
 hush
 
@@ -701,6 +704,7 @@ do
     -- k = iK tempo [at 0 1 1 s] (warp "[1 1 2 1]/4")       -- by number: A A B A over four bars
     -- k = iK tempo [at 0 1 1 s] (warp "[1 <2 3> 1 4]/4")   -- any pattern: bars 2 and 3 take turns
     -- k = iK tempo [at 0 1 1 s] (warp "[1 2 3 4]/8")       -- the four of them over eight bars
+    -- k = iK tempo [at 0 1 1 s] (warp "[1 % 4 ~]/4")       -- as a chart writes it: % the bar before again, ~ a bar of silence
   putStrLn "LAUNCH ¬¬"
   print s
   mapM_ id [launch, setbpm tempo
@@ -1011,7 +1015,8 @@ do
     ]
 
  -- further: a band takes in its lower edge and leaves out its upper one, so (0, 0.5) and (0.5, 1)
- -- hand over cleanly. kinPick k [a, b, c] plays one of a list, by where the kinetics stand.
+ -- hand over cleanly. kinPick k [a, b, c] plays one of a list, by where the kinetics stand,
+ -- and its windows hand over the same way: at 0.5, [a, b] plays b.
 
 hush
 
@@ -1187,7 +1192,7 @@ walk f k d = p "lineHarmony"
       -- ,"[1 2 3 [4 4]]/4"        -- and above that, a skip into the next bar
     ]# ch pianoChannel # legato 0.95
 
-pads f k d = p "piano" $ f
+keys f k d = p "piano" $ f
   $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"
     ,"[0,1,2]/4"                   -- the chord, held
   ]# ch pianoChannel |* vel 0.5 |+ oct 1 # legato 0.99 |* vel d
@@ -1212,7 +1217,7 @@ do
   print s
   mapM_ id [launch, setbpm tempo
     ,display "" k
-    ,pads f k $ d 0.9
+    ,keys f k $ d 0.9
     ,walk f k $ d 0.9
     ]
 
@@ -1552,8 +1557,9 @@ do
     ,lyrs f k $ d 0.9
     ]
 
- -- further: the walking bass of Section 20 reads the same scales, which is why its passing
- -- notes fit. documents/CHORDSCALE.md has how the keys are found.
+ -- further: the walking bass of Section 20 reads the same keys: a third beat can take a note
+ -- of the key, and a passing note that fills a minor third is favoured when it belongs to it.
+ -- documents/CHORDSCALE.md has how the keys are found.
 
 hush
 
@@ -1976,7 +1982,7 @@ hush
 -- A line gives one a layer, a band, a voicing and a voice.
 
  -- 28.1 INSTRUMENTS AND VOICE LINES
-orch f k d = p "orch" $ do
+orchestra f k d = p "orch" $ do
   let vl = voiceLines {_vl = "~"
         ,soprano = "[3 4 3 2]/4"                   -- the top line moves
         ,alto    = "[1]/4"
@@ -2012,7 +2018,7 @@ do
   print s
   mapM_ id [launch, setbpm tempo
     ,display "" k
-    ,orch f k $ d 0.9
+    ,orchestra f k $ d 0.9
     ]
 
  -- further: a note outside an instrument's range is left out. Under a form (Section 14) the
@@ -2302,7 +2308,7 @@ hush
 --   prog (notesToPCs <$> [[C,E,G], [F,A,C]]) · fromChords [[0,4,7], [5,9,0]]
 --   save "name" s · name = recall "triad" [...] · chordscale s
 -- Reshape
---   rotate · excerpt · transposeP · fuse · fuse2 · interleave · expandP
+--   rotate · excerpt · reverseP · transposeP · fuse · fuse2 · interleave · expandP
 --   switch · clone · extract · insert
 -- Reports
 --   print s · chordscaleReport s · genPReport s · genEReport s · overtoneMap s T [pats]

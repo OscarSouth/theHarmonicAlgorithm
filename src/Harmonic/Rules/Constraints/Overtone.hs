@@ -18,7 +18,7 @@
 -- == Design
 --
 -- Constructive generation: only valid combinations are produced in the
--- first place, avoiding O(n³) generate-then-filter.
+-- first place, rather than every 3-note set generated and then filtered.
 --
 -- The overtone series provides the "palette" of available tones, and
 -- the combinatorial generator produces all valid 3-note subsets rooted
@@ -30,24 +30,18 @@ module Harmonic.Rules.Constraints.Overtone
   ( -- * Triad Generation
     possibleTriads
   , possibleTriads''   -- ^ Legacy alias for MusicData compatibility
-  , possibleTriadsFrom
   , overtoneSets
 
     -- * Combination Utilities
   , nCr
-  , combinations
-
-    -- * Triad Selection
 
     -- * Overtone Annotation
+  , overtoneOffsets
   , annotateOvertones
-  , formatOvertoneAnnotation
   , formatOvertoneAnnotationPipe
   ) where
 
 import Data.List (sort, nub, intercalate)
-
-import Harmonic.Rules.Types.Pitch (PitchClass(..), mkPitchClass, unPitchClass)
 
 -------------------------------------------------------------------------------
 -- Combination Generator (nCr)
@@ -66,10 +60,6 @@ nCr :: Int -> [a] -> [[a]]
 nCr 0 _      = [[]]
 nCr _ []     = []
 nCr n (x:xs) = map (x:) (nCr (n-1) xs) ++ nCr n xs
-
--- |Alias for nCr with more descriptive name
-combinations :: Int -> [a] -> [[a]]
-combinations = nCr
 
 -------------------------------------------------------------------------------
 -- Overtone Set Generation
@@ -126,14 +116,6 @@ possibleTriads (root, overtones) =
       -- Generate 2-element combinations from available overtones
   in overtoneSets 3 fundList (nub $ map (`mod` 12) availableOvertones)
 
--- |Alternative signature taking PitchClasses
-possibleTriadsFrom :: PitchClass -> [PitchClass] -> [[PitchClass]]
-possibleTriadsFrom root overtones =
-  let rootInt = unPitchClass root
-      overtoneInts = map unPitchClass overtones
-      triads = possibleTriads (rootInt, overtoneInts)
-  in map (map mkPitchClass) triads
-
 -------------------------------------------------------------------------------
 -- Legacy Compatibility Aliases
 -------------------------------------------------------------------------------
@@ -155,15 +137,24 @@ possibleTriads'' (r, ps) =
 -- Overtone Annotation
 -------------------------------------------------------------------------------
 
+-- |The overtones a string sounds, as intervals above it: the fundamental,
+-- the fifth and the major third (OT1, OT2, OT3). These are the distinct
+-- pitch classes of the playable tapped-harmonic domain (sounding partials
+-- 1-5: root, root, fifth, root, third); the overtone palette and its
+-- annotation both read them from here.
+overtoneOffsets :: [Int]
+overtoneOffsets = [0, 7, 4]
+
 -- |Annotate pitch classes with their possible overtone sources from a tuning.
 --
 -- For each pitch in the chord, finds all (stringName, overtoneNumber) pairs
 -- where that string's overtone series contains the pitch class.
 --
 -- Overtone numbering follows the thesis convention:
---   OT1 = fundamental (offset 0), OT2 = P5 (offset 7), OT3 = M3 (offset 4)
--- Annotation covers OT1-OT3 — the distinct pitch classes of the playable
--- tapped-harmonic domain.
+--   OT1 = fundamental (offset 0), OT2 = P5 (offset 7), OT3 = M3 (offset 4),
+-- as 'overtoneOffsets' lists them. A string named with a trailing prime
+-- (@"E'"@, the string alone) sounds only its fundamental, and is shown
+-- under its name without the prime.
 --
 -- Example:
 -- @
@@ -173,42 +164,19 @@ possibleTriads'' (r, ps) =
 annotateOvertones :: [(String, Int)] -> [Int] -> [(Int, [(String, Int)])]
 annotateOvertones tuning pitches = map annotate pitches
   where
-    -- OT1-OT3 only: the playable tapped-harmonic domain (root, P5, M3)
-    otOffsets = zip [1..3] [0, 7, 4 :: Int]
     annotate p = (p, concatMap (sourcesFor p) tuning)
     sourcesFor p (name, fund) =
-      [ (name, otNum)
-      | (otNum, offset) <- otOffsets
-      , (p - fund) `mod` 12 == offset
-      ]
-
--- |Format overtone annotation for a chord as a display string.
---
--- Uses thesis notation:
---   @"\/"@ separates alternative sources from different strings
---   @"+"@ connects multiple overtone numbers from the same string
---
--- Example output: @"{B: E2\/D4, G: G1, D: E5\/D1}"@
-formatOvertoneAnnotation :: [(String, Int)] -> [Int] -> (Int -> String) -> String
-formatOvertoneAnnotation tuning pitches pcToName =
-  let annotated = annotateOvertones tuning pitches
-      entries = [ pcToName p ++ ": " ++ formatSources sources
-                | (p, sources) <- annotated
-                , not (null sources)
-                ]
-  in if null entries then "" else "{" ++ intercalate ", " entries ++ "}"
-  where
-    formatSources sources =
-      let grouped = groupByString sources
-      in intercalate "/" [ name ++ formatNums nums | (name, nums) <- grouped ]
-    formatNums [n] = show n
-    formatNums ns  = intercalate "+" (map show ns)
-    groupByString sources =
-      let names = nub [name | (name, _) <- sources]
-      in [ (name, [num | (n, num) <- sources, n == name]) | name <- names ]
+      let (shown, sounding) = case reverse name of
+            '\'' : rest -> (reverse rest, take 1 overtoneOffsets)
+            _           -> (name, overtoneOffsets)
+      in [ (shown, otNum)
+         | (otNum, offset) <- zip [1 ..] sounding
+         , (p - fund) `mod` 12 == offset
+         ]
 
 -- |Format overtone annotation in pipe-delimited style for inline display.
--- Produces: @"overtones=| Bb: E2 | D: G3\/A4 |"@  (empty string if no annotations)
+-- Produces, for the EADG tuning over @[11,7,2]@:
+-- @"overtones=| B: E2\/G3 | G: G1 | D: D1\/G2 | "@  (empty string if no annotations)
 formatOvertoneAnnotationPipe :: [(String, Int)] -> [Int] -> (Int -> String) -> String
 formatOvertoneAnnotationPipe tuning pitches pcToName =
   let annotated = annotateOvertones tuning pitches
@@ -218,6 +186,8 @@ formatOvertoneAnnotationPipe tuning pitches pcToName =
                 ]
   in if null entries then "" else "overtones=| " ++ concatMap (\e -> e ++ " | ") entries
   where
+    -- Thesis notation: "/" separates alternative sources on different
+    -- strings, "+" joins overtone numbers from the same string.
     formatSources sources =
       let grouped = groupByString sources
       in intercalate "/" [ name ++ formatNums nums | (name, nums) <- grouped ]

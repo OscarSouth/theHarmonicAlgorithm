@@ -24,9 +24,14 @@ is therefore ONE key area: the iiø7 bar realises the harmonic form
 (Locrian ♮6), the V7♭9 bar the harmonic form from its own root (Phrygian
 dominant), an altered V7, which fits no form, the altered scale of the
 override ladder below, the tonic bars the melodic or
-natural forms. Melodic minor is never an independent key whose ii-V-i sits
+natural forms. Where a bar fits two forms alike it reads the later one:
+harmonic for the iiø7, which states the flat sixth, and melodic for a
+minor-major seventh, which states the raised seventh. A bar that fits all
+three states neither and reads natural, so a bare tonic triad is Aeolian.
+Melodic minor is never an independent key whose ii-V-i sits
 on its own degrees. Harmonic major and other exotic parents are available
-only as per-bar overrides, never as keys.
+only as per-bar overrides, never as keys. Between keys that score alike,
+major is read before minor and the lower tonic first.
 
 **Detection.** A cyclic Viterbi walk over the lattice: per-bar emission
 scores weight each chord tone's key-membership by structural importance
@@ -92,12 +97,23 @@ chord tones the pentatonic keeps — an anchor-tone selection.
   mean something else. Provenance stays `Nothing`, so `attempt` scoring and
   genP dispatch are untouched.
 - Reshaping a derived context leaves its key reading stale. The bar-aligned
-  combinators (`rotate`, `excerpt`, `reverse`, `expandP`, `interleave`, `fuse`,
+  combinators (`rotate`, `excerpt`, `reverseP`, `expandP`, `interleave`, `fuse`,
   `transposeP` by octaves) carry each bar's S and M layers with it, and the
   bar-substituting ones (`insert`, `switch`, `clone`) map them like any
   other bars, but either way the key boundaries are those of the
   progression before the edit. Re-apply `chordscale` for a fresh reading:
   `chordscale (rotate 2 s)`.
+- Two other routes fill the S and M layers, each by its own rule. `inKey`
+  (score mode) declares a key where `chordscale` detects one: M is the
+  named mode, and S is the parent major key's pentatonic, rooted on the
+  tonic where the tonic belongs to it (A minor gives A C D E G). For a
+  mode of the melodic minor, harmonic minor or harmonic major scale its
+  S is the mode's degrees 1 2 3 5 6, which need not be an anhemitonic
+  pentatonic (A melodic minor gives A B C E F#, where D Lydian dominant
+  gives D E F# A B). `save` and `recall` carry whatever layers a
+  context holds: a chart leaves them out where this analysis gives them
+  and writes them out where it does not. Layers written by hand last until a `genFrom`
+  on the context, which analyses the whole spliced progression again.
 - `Harmonic.Interface.Tidal.ChordscaleT` — `chordscaleReport`: per bar the
   chord, key area, form, mode name, pentatonic, and flags (`<` boundary,
   `!` override, `?` gap, `*` out-of-key pentatonic).
@@ -106,8 +122,12 @@ chord tones the pentatonic keeps — an anchor-tone selection.
   replacing the old vote-window key inference. Under identity chord
   selection the bass walks the sets the layers display; under a reordering
   selection it re-analyses the performed sequence — deliberately — and its
-  lines add chromatic approach tones beyond any stored set. The genP walk
-  is untouched (strata chroma, not key detection).
+  lines add chromatic approach tones beyond any stored set. An M layer the
+  analysis would not derive from the context's own chords (from `inKey`, a
+  recalled chart's own M column, or written by hand) is declared: the walk
+  takes its palettes from it, each bar's set travelling with its bar into
+  performed order. The genP walk is untouched (strata chroma, not key
+  detection).
 - Silent bars are key-neutral: a bar with no chord tones casts no votes and
   inherits its span's key through the switch penalty.
 
@@ -122,7 +142,7 @@ chord tones the pentatonic keeps — an anchor-tone selection.
 - `archive/analysis/{keyarea,penta,walk_diff,mt_narrow}.md` — the viability
   study, calibration sweeps, and walk-unification measurements.
 
-## Status (V3.1.0)
+## Status (V3.3.0)
 
 Shipped 2026-08-29 alongside the walk unification; hardened the same day
 (analysis forced at generation time, silent-bar neutrality, switch-cost

@@ -33,7 +33,7 @@ for a in "$@"; do
     --check)      CHECK=1 ;;
     --no-build)   BUILD=0 ;;
     --with-graph) GRAPH=1 ;;
-    -h|--help)    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $a (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -208,15 +208,10 @@ else
 fi
 
 # ppm replaces the whole package directory, so local patches must follow it.
-# --check reports whether the patch is present rather than announcing an action,
-# so an already-correct install shows nothing pending.
+# --check asks the patch script which of its edits are present rather than
+# announcing an action, so an already-correct install shows nothing pending.
 if [ "$CHECK" -eq 1 ]; then
-  if grep -q "async sendToListener" "$PKG/lib/console-view.js" 2>/dev/null &&
-     grep -q "this.eventIds = \[null\]" "$PKG/lib/event-highlighter.js" 2>/dev/null; then
-    ok "listener + highlight patches: present"
-  else
-    ok "would: scripts/pulsar-apply-patches"
-  fi
+  "$REPO/scripts/pulsar-apply-patches" --check || ok "would: scripts/pulsar-apply-patches"
 else
   "$REPO/scripts/pulsar-apply-patches"
 fi
@@ -293,8 +288,11 @@ else
       [ -f "$D/ycacl-graph.dump" ] || curl -L --progress-bar -o "$D/ycacl-graph.dump" "$B/ycacl-graph.dump"
       curl -sL -o "$D/SHA256SUMS" "$B/SHA256SUMS"
       ( cd "$D" && sha256sum -c SHA256SUMS ) || die "corpus checksum mismatch"
+      # The dump is loaded by the server docker-compose.yml runs.
+      IMAGE=$(sed -n 's/^ *image: *//p' "$REPO/docker-compose.yml")
+      [ -n "$IMAGE" ] || die "no image named in docker-compose.yml"
       docker compose stop neo4j
-      docker run --rm -i -v "$REPO/neo4j/data:/data" neo4j:5.26 \
+      docker run --rm -i -v "$REPO/neo4j/data:/data" "$IMAGE" \
         neo4j-admin database load neo4j --from-stdin --overwrite-destination < "$D/ycacl-graph.dump"
       docker compose up -d neo4j
       ok "corpus loaded"

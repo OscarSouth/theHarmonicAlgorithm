@@ -55,9 +55,16 @@ spec = describe "continuo" $ do
       fmap snd (chordSpans (rep diatonic 0.5)) `shouldBe` Just [(0, 2, 1), (2, 4, 2), (4, 6, 3), (6, 8, 4)]
       fmap (length . snd) (chordSpans (warp "[1 2 3 4]/4")) `shouldBe` Just 4
       chordSpans (warp "[1 2 3 4]/8") `shouldBe` Just (32, [(0, 8, 1), (8, 16, 2), (16, 24, 3), (24, 32, 4)])
-    it "takes the first chord through a gap, and gives nothing for a random selection" $ do
-      chordSpans (warp "[1 ~ 3 ~]/4") `shouldBe` Just (16, [(0, 8, 1), (8, 12, 3), (12, 16, 1)])
+    it "has no span for a rest, and gives nothing for a random selection" $ do
+      chordSpans (warp "[1 ~ 3 ~]/4") `shouldBe` Just (16, [(0, 4, 1), (8, 12, 3)])
+      chordSpans (warp "[~ ~]/2") `shouldBe` Just (4, [])
       chordSpans (degradeBy 0.5 (irand 4)) `shouldBe` Nothing
+    it "realises nothing over a rest of the selection, in either hand" $ do
+      let k'   = ik diatonic (warp "[1 ~ 3 %]/4") 0.5
+          bars pat = nub [ floor (o / 4) :: Int | (o, _, _) <- heard 16 pat ]
+      bars (play' Continuo grid k' voiceLines { continuo = "4", basso = "4" }) `shouldBe` [0, 2, 3]
+      bars (play' Basso grid k' voiceLines { basso = "4" }) `shouldBe` [0, 2, 3]
+      heard 16 (play' Continuo grid (ik diatonic (warp "[~ ~]/2") 0.5) voiceLines { continuo = "4", basso = "4" }) `shouldBe` []
 
   describe "the right hand" $ do
     it "moves without consecutive fifths or octaves, the last chord into the first included" $ do
@@ -165,6 +172,60 @@ spec = describe "continuo" $ do
     it "follows a random selection with the chord that is sounding" $ do
       let k' = ik diatonic (1 + irand 4) 0.5
       heard 16 (play' Continuo grid k' voiceLines) `shouldSatisfy` (not . null)
+    it "strikes at every step of a selection that has no loop" $ do
+      let sel     = segment 1 (1 + irand 4) :: Pattern Int
+          k'      = ik diatonic sel 0.5
+          at t    = [ value e | e <- queryArc sel (Arc t (t + 1 / 1000)) ]
+          changes = [ t | t <- [1 .. 15], at t /= at (t - 1) ]
+          line    = play' Basso grid k' voiceLines { basso = "1" }
+      -- the selection moves off the bar lines, where a whole note has no place
+      filter (`notElem` [4, 8, 12]) changes `shouldSatisfy` (not . null)
+      [ o | (o, _, _) <- heard 16 line ] `shouldBe` sort (nub ([0, 4, 8, 12] ++ changes))
+      -- each note lasts until the next is struck
+      [ o + l | (o, l, _) <- heard 16 line ] `shouldBe` drop 1 (sort (nub ([0, 4, 8, 12, 16] ++ changes)))
+      let sliced = sort [ (start w, stop w - start w, 60 + round (unNote x))
+                        | i <- [0 .. 16 * 30 - 1 :: Int], let a = fromIntegral i / 30
+                        , e <- queryArc line (Arc a (a + 1 / 30)), eventHasOnset e, Just w <- [whole e]
+                        , Just (VN x) <- [Map.lookup "note" (value e)] ]
+      sliced `shouldBe` heard 16 line
+    it "holds nothing over a rest and leads nothing into one" $ do
+      let sounding sel vl b = [ (o, p) | (o, _, p) <- heard 16 (play' Continuo grid (ik diatonic (warp sel) 0.5) vl)
+                                       , floor (o / 4) == (b :: Int) ]
+          plain' = voiceLines { continuo = "2", basso = "2" }
+          sus    = plain' { suspend = 1 }
+      -- G straight after F is suspended; G after a rest has nothing to hold
+      sounding "[2 3]/2" sus 1 `shouldNotBe` sounding "[2 3]/2" plain' 1
+      sounding "[2 ~ 3 ~]/4" sus 2 `shouldBe` sounding "[2 ~ 3 ~]/4" plain' 2
+      -- no passing note leads out of a bar into a rest
+      let graced = plain' { graces = 1 }
+      sounding "[1 2 3 4]/4" graced 0 `shouldNotBe` sounding "[1 2 3 4]/4" plain' 0
+      [ p | (o, p) <- sounding "[1 ~ 3 4]/4" graced 0, o >= 3 ] `shouldBe` [ p | (o, p) <- sounding "[1 ~ 3 4]/4" plain' 0, o >= 3 ]
+      -- the bass of a bar before a rest is the same whatever stands beyond the rest
+      let bassPcs sel = [ p `mod` 12 | (_, _, p) <- heard 4 (play' Basso grid (ik diatonic (warp sel) 0.5) voiceLines { basso = "4" }) ]
+      bassPcs "[1 ~ 3 4]/4" `shouldBe` bassPcs "[1 ~ 2 4]/4"
+
+    it "strikes nothing where such a selection falls silent, and strikes again where it resumes" $ do
+      -- two selections to the cycle, four in ten dropped: no loop, and rests
+      let sel   = degradeBy 0.4 (segment 2 (1 + irand 4)) :: Pattern Int
+          k'    = ik diatonic sel 0.5
+          chordAt t = case queryArc sel (Arc t (t + 1 / 1000)) of { (e : _) -> Just (value e); [] -> Nothing }
+          places = [0, 0.5 .. 15.5]
+          changes = [ t | t <- drop 1 places, chordAt t /= chordAt (t - 0.5) ]
+          rests   = [ t | t <- places, chordAt t == Nothing ]
+          onsets  = [ o | (o, _, _) <- heard 16 (play' Basso grid k' voiceLines { basso = "1" }) ]
+      rests `shouldSatisfy` (not . null)
+      onsets `shouldBe` sort (nub [ t | t <- [0, 4, 8, 12] ++ changes, chordAt t /= Nothing ])
+    it "rolls a chord there as narrowly as in a loop" $ do
+      -- one chord to the bar, drawn afresh each bar: whole notes, a bar long
+      let k'     = ik diatonic (segment (1 / 4) (1 + irand 4)) 0.5
+          spread = [ o - 4 * fromIntegral (floor (o / 4) :: Int)
+                   | (o, _, _) <- heard 16 (play' Continuo grid k' voiceLines { continuo = "1", basso = "1" }) ]
+      nub (sort spread) `shouldBe` [0, 1 / 32, 2 / 32, 3 / 32]
+    it "in a score block, a sweep leaves the bass it runs over alone" $ do
+      let k' = ik diatonic (warp "[1 2 3 4]/4") 0.5
+          vl = voiceLines { style = "sweep", basso = "1", continuo = "1" }
+          asWritten = [ n | n@(o, _, _) <- heard 16 (play' Continuo root k' vl), o >= 8 ]
+      heard 16 (score [bars 3 4 (play' Continuo root k' vl)]) `shouldBe` asWritten
     it "in a score block, reads the piece's chords and sits in the ctuo section" $ do
       let inPiece = score [bars 3 4 (play' Basso grid (ik diatonic (warp "[1 2 3 4]/4") 0.5) voiceLines { basso = "1" })]
       [ (o, p `mod` 12) | (o, _, p) <- heard 16 inPiece ] `shouldBe` [(8, 7), (12, 9)]

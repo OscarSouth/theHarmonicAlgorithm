@@ -3,8 +3,8 @@
 -- Description : Pitch class set filtering using legacy notation
 --
 -- This module implements the parsing and filtering system from the legacy
--- Overtone.hs, providing compatibility with the original command line app
--- and TidalCycles integration.
+-- Overtone.hs, for TidalCycles. Key and root filters take numbered
+-- signatures; a note name is a single pitch, never a key.
 --
 -- == Academic Lineage
 --
@@ -12,7 +12,8 @@
 -- systems EAeGB (Electric Contrabass Cittern), EAeGC (with B\/C re-tuner),
 -- and EADG (standard bass). The overtone series mapping
 -- @[0, 7, 4, 10, 2]@ (root, P5, M3, m7, M2) is the equal-temperament
--- approximation of the first five unique partials.
+-- approximation of the first five unique partials; the filters take the
+-- first three (root, P5, M3).
 --
 -- == Filter Notation
 --
@@ -91,16 +92,8 @@ module Harmonic.Rules.Constraints.Filter
   , tuning
   , wildcard
 
-    -- * High-level API
-  , filterPitchSet
-  , filterByKey
-  , filterRoots
-
-    -- * Filtering Predicates
+    -- * Wildcard
   , isWildcard
-  , matchesPitchSet
-  , matchesKey
-  , matchesRoots
 
     -- * Bass Direction
   , BassDirection(..)
@@ -109,8 +102,6 @@ module Harmonic.Rules.Constraints.Filter
   , BDSelector(..)
   , parseBassDirectionSpec
   , stripDirectionToken
-  , closestAbove
-  , closestBelow
   , nthAbove
   , nthBelow
 
@@ -118,12 +109,7 @@ module Harmonic.Rules.Constraints.Filter
   , unrecognizedTokens
   , parseUnifiedToken
   , parseGeneralToken
-  , parseOvertones'
-  , parseKey'
-  , parseFunds'
-  , parseTuning'
   , partitionTokens
-  , keyToPitchClasses
   , noteNameToPitchClass
 
     -- * Overtone Annotation Support
@@ -137,11 +123,14 @@ import           Data.List (nub, sort, sortBy, partition, (\\))
 import           Data.Maybe (mapMaybe)
 import qualified Data.IntSet as IntSet
 
+import           Harmonic.Rules.Constraints.Overtone (overtoneOffsets)
+
 -------------------------------------------------------------------------------
 -- Types
 -------------------------------------------------------------------------------
 
-type PitchClass = Int  -- 0-11
+-- | A pitch class as a plain integer, 0-11.
+type PCInt = Int
 
 -------------------------------------------------------------------------------
 -- Wildcard Handling
@@ -149,48 +138,36 @@ type PitchClass = Int  -- 0-11
 
 -- |Check if a filter string is a wildcard (matches everything)
 isWildcard :: Text -> Bool
-isWildcard t = t' `elem` ["*", "all", "chr"]
-  where t' = T.toLower $ T.strip t
+isWildcard t = T.toLower (T.strip t) `elem` wildcardWords
+
+-- |The words that stand for every pitch class, as a whole filter or as
+-- one of its tokens.
+wildcardWords :: [Text]
+wildcardWords = ["*", "all", "chr"]
 
 -- |The chromatic set (all 12 pitch classes)
-chromaticSet :: [PitchClass]
+chromaticSet :: [PCInt]
 chromaticSet = [0..11]
 
 -------------------------------------------------------------------------------
 -- Overtone Generation
 -------------------------------------------------------------------------------
 
--- |Generate first n overtones from a fundamental pitch class.
--- Uses the overtone series: root, P5, M3, m7, M2 (first 5 partials mapped to octave)
---
--- For example, C (0) generates: [0, 7, 4, 10, 2] = C, G, E, Bb, D
--- Default n=3 gives root, P5, M3 — the distinct pitch classes of the
--- playable tapped-harmonic domain (sounding partials 1-5: root, root,
--- fifth, root, third)
-overtoneSeriesFrom :: Int -> PitchClass -> [PitchClass]
-overtoneSeriesFrom n root = take n $ map ((`mod` 12) . (+ root)) [0, 7, 4, 10, 2]
+-- |The overtones of a fundamental pitch class, the three of
+-- 'Harmonic.Rules.Constraints.Overtone.overtoneOffsets' (root, P5, M3):
+-- C (0) gives [0, 7, 4] = C, G, E.
+overtoneSeries :: PCInt -> [PCInt]
+overtoneSeries root = map ((`mod` 12) . (+ root)) overtoneOffsets
 
 -- |Generate pitches from a major key (Ionian mode)
 -- Given a position on the circle of fifths (0 = C, 1 = G, -1 = F, etc.)
-keyPitches :: Int -> [PitchClass]
+keyPitches :: Int -> [PCInt]
 keyPitches fifths = sort $ nub $ map ((`mod` 12) . (+ fifths * 7)) [0, 2, 4, 5, 7, 9, 11]
 
 -------------------------------------------------------------------------------
 -- Parsing: Tuning\/Overtones
 -------------------------------------------------------------------------------
 
--- |Parse a tuning string into pitch class set (overtones of fundamentals).
--- 
--- Examples:
---   * @"E A D G"@ → overtones of E, A, D, G (bass tuning)
---   * @"C"@ → overtones of C
---   * @"*"@ → all pitch classes
--- Routed through the shared include\/exclude core, so subtraction
--- ("E A D G -A'") and token-level wildcards ("* -C'") work here exactly
--- as in the other contexts (previously both silently produced wrong sets).
-parseTuning' :: Int -> Text -> [PitchClass]
-parseTuning' n = parseWithTokens (parseGeneralToken n)
-    
 -- |Parse a tuning string preserving string names for overtone annotation.
 -- Case is preserved for string identification (uppercase = lower octave,
 -- lowercase = higher octave per thesis convention).
@@ -198,21 +175,27 @@ parseTuning' n = parseWithTokens (parseGeneralToken n)
 -- Examples:
 --   @"E A D G"@ → @[("E",4), ("A",9), ("D",2), ("G",7)]@
 --   @"E A e G B"@ → @[("E",4), ("A",9), ("e",4), ("G",7), ("B",11)]@
+--   @"E' A' D' G'"@ → @[("E'",4), ("A'",9), ("D'",2), ("G'",7)]@ (each
+--   string alone: the prime stays on the name, and
+--   'Harmonic.Rules.Constraints.Overtone.annotateOvertones' reads it)
 --   @"*"@ → @[]@ (wildcard has no named strings)
+--
+-- A subtraction (@-A'@) names no string: it removes a pitch, not a string.
 parseTuningNamed :: Text -> [(String, Int)]
 parseTuningNamed input
   | isWildcard input = []
   | otherwise = mapMaybe parseNamedToken (T.words input)
   where
     parseNamedToken tok =
-      case noteNameToPitchClass (T.toLower tok) of
-        Just pc -> Just (T.unpack tok, pc)
-        Nothing -> Nothing
+      let name = maybe tok id (T.stripSuffix "'" tok)
+      in case noteNameToPitchClass name of
+           Just pc -> Just (T.unpack tok, pc)
+           Nothing -> Nothing
 
 -- |Map note names to pitch classes
 -- Handles: c, c#, db, d, d#, eb, e, f, f#, gb, g, g#, ab, a, a#, bb, b
 -- Also: b# = c, cb = b, etc.
-noteNameToPitchClass :: Text -> Maybe PitchClass
+noteNameToPitchClass :: Text -> Maybe PCInt
 noteNameToPitchClass t = case T.toLower t of
   "c"   -> Just 0;  "b#"  -> Just 0;  "dbb" -> Just 0
   "c#"  -> Just 1;  "db"  -> Just 1;  "b##" -> Just 1
@@ -239,14 +222,14 @@ noteNameToPitchClass t = case T.toLower t of
 --   * Numbered key sig: @"0#"@ = C major, @"1#"@ = G major, @"2b"@ = Bb major
 --   * Wildcard: @"*"@
 --   * Removal: @"1b -G"@ (F major minus G), @"* -C'"@ (all minus C)
-parseKey' :: Text -> [PitchClass]
-parseKey' = parseWithTokens parseKeyToken
+parseKey :: Text -> [PCInt]
+parseKey = parseWithTokens parseUnifiedToken
 
 -- |Shared include\/exclude shape of every filter parser: wildcard guard,
 -- then 'partitionTokens' and the given per-token parser on both sides.
 -- One body means subtraction and prime notation cannot diverge between
 -- contexts again.
-parseWithTokens :: (Text -> [PitchClass]) -> Text -> [PitchClass]
+parseWithTokens :: (Text -> [PCInt]) -> Text -> [PCInt]
 parseWithTokens tokParse input
   | isWildcard input = chromaticSet
   | otherwise =
@@ -255,83 +238,35 @@ parseWithTokens tokParse input
           excludePcs = unique $ concatMap tokParse excludes
       in includePcs \\ excludePcs
 
--- |Convert a key specification to pitch classes
-keyToPitchClasses :: Text -> [PitchClass]
-keyToPitchClasses input =
-  let t = T.toLower $ T.strip input
-  in case parseKeySignature t of
-       Just fifths -> keyPitches fifths
-       Nothing -> case parseNamedKey t of
-         Just fifths -> keyPitches fifths
-         Nothing -> chromaticSet  -- Fallback to chromatic if unparseable
-
--- |Unified token parser for both key and roots contexts.
--- Note names always yield a single pitch class; numbered key signatures yield scales.
--- Prime notation is not supported in this context (returns empty).
-parseUnifiedToken :: Text -> [PitchClass]
-parseUnifiedToken token
+-- |Token parser shared by every context, given what a bare note name
+-- yields. A wildcard word is every pitch class, a primed note name (@E'@)
+-- one pitch class, a numbered key signature its major scale. One body
+-- means subtraction and prime notation cannot differ between contexts.
+tokenWith :: (PCInt -> [PCInt]) -> Text -> [PCInt]
+tokenWith noteName token
   | T.null token = []
-  | token == "*" || token == "all" || token == "chr" = chromaticSet
-  | "'" `T.isSuffixOf` token =
-      -- Prime = single pitch. Note names already yield single pitches in
-      -- key\/roots contexts, so E' ≡ E here — but the documented removal
-      -- form "* -Bb'" must work identically in every context, and it
-      -- previously parsed to [] (the exclusion silently no-opped).
-      case noteNameToPitchClass (T.init token) of
-        Just pc -> [pc]
-        Nothing -> []
-  | Just pc <- noteNameToPitchClass token = [pc]
-  | Just fifths <- parseKeySignature token = keyPitches fifths
+  | token `elem` wildcardWords = chromaticSet
+  | Just base <- T.stripSuffix "'" token = maybe [] pure (noteNameToPitchClass base)
+  | Just pc <- noteNameToPitchClass token = noteName pc
+  | Just fifths <- parseNumberedKeySig token = keyPitches fifths
   | otherwise = []
 
--- |Parse a single token in key context.
--- Note name: single pitch class. Numbered key sig: major key scale.
-parseKeyToken :: Text -> [PitchClass]
-parseKeyToken = parseUnifiedToken
+-- |Token parser for the key and roots contexts: a note name is a single
+-- pitch class, so @E'@ and @E@ agree here.
+parseUnifiedToken :: Text -> [PCInt]
+parseUnifiedToken = tokenWith pure
 
--- |Parse key signature notation: numbered form only: "1#", "2b", "4b", "0#", etc.
-parseKeySignature :: Text -> Maybe Int
-parseKeySignature = parseNumberedKeySig
-
--- |Parse numbered key signature: "1#", "2b", "0#", "11b", etc.
+-- |Parse numbered key signature: "1#", "2b", "0#", "11b", etc., as a
+-- position on the circle of fifths (flats negative).
 parseNumberedKeySig :: Text -> Maybe Int
-parseNumberedKeySig t
-  | "#" `T.isSuffixOf` t = 
-      let numPart = T.init t
-      in case reads (T.unpack numPart) :: [(Int, String)] of
-           [(n, "")] -> Just n
-           _ -> Nothing
-  | "b" `T.isSuffixOf` t =
-      let numPart = T.init t  
-      in case reads (T.unpack numPart) :: [(Int, String)] of
-           [(n, "")] -> Just (negate n)
-           _ -> Nothing
-  | otherwise = Nothing
-
--- |Parse named key: "C", "G", "F#", "Bb", "Am", "F#m", etc.
--- Returns position on circle of fifths (C=0, G=1, D=2, F=-1, Bb=-2)
-parseNamedKey :: Text -> Maybe Int
-parseNamedKey t =
-  let t' = T.toLower t
-      isMinor = "m" `T.isSuffixOf` t'
-      rootPart = if isMinor then T.init t' else t'
-  in case rootPart of
-       "c"  -> Just 0
-       "g"  -> Just 1
-       "d"  -> Just 2
-       "a"  -> Just 3
-       "e"  -> Just 4
-       "b"  -> Just 5
-       "f#" -> Just 6
-       "gb" -> Just (-6)
-       "db" -> Just (-5)
-       "ab" -> Just (-4)
-       "eb" -> Just (-3)
-       "bb" -> Just (-2)
-       "f"  -> Just (-1)
-       -- Also handle c#, etc.
-       "c#" -> Just 7
-       _    -> Nothing
+parseNumberedKeySig t = case T.unsnoc t of
+  Just (num, '#') -> count num
+  Just (num, 'b') -> negate <$> count num
+  _               -> Nothing
+  where
+    count num = case reads (T.unpack num) :: [(Int, String)] of
+      [(n, "")] -> Just n
+      _         -> Nothing
 
 -------------------------------------------------------------------------------
 -- Parsing: Fundamentals\/Roots
@@ -344,13 +279,8 @@ parseNamedKey t =
 --   * Numbered key sig: @"1b"@ = F major roots, @"2#"@ = D major roots
 --   * Wildcard: @"*"@
 --   * Removal: @"C G -G"@ (C and G minus G), @"* -E -A"@ (all except E,A)
-parseFunds' :: Text -> [PitchClass]
-parseFunds' = parseWithTokens parseFundsToken
-
--- |Parse a single token in fundamentals\/roots context.
--- Same unified rules as key context: note name = single pitch, numbered sig = scale.
-parseFundsToken :: Text -> [PitchClass]
-parseFundsToken = parseUnifiedToken
+parseFunds :: Text -> [PCInt]
+parseFunds = parseWithTokens parseUnifiedToken
 
 -- |Resolve roots with special options "key" and "tones".
 -- 
@@ -359,76 +289,58 @@ parseFundsToken = parseUnifiedToken
 --   * @"tones"@: Use the key-filtered overtones (effective upper structure)
 --   * Other values: Parsed via parseFunds as normal
 --
+-- The two words are tokens of the roots grammar, so they combine with
+-- the others and take subtraction: @"key -G"@ is the key without G.
+--
 -- Arguments:
 --   * overtoneFilter: The overtones\/tuning filter string
 --   * keyFilter: The key filter string  
---   * rootsFilter: The roots filter string (may be "key" or "tones")
+--   * rootsFilter: The roots filter string (may use "key" or "tones")
 --
 -- Examples:
---   resolveRoots "E A D G" "#" "key"   -> G major scale degrees [0,2,4,6,7,9,11]
---   resolveRoots "E A D G" "#" "tones" -> key-filtered overtones from E A D G
---   resolveRoots "E A D G" "#" "C G"   -> [0, 7]
-resolveRoots :: Text -> Text -> Text -> [PitchClass]
-resolveRoots overtoneFilter keyFilter rootsFilter
-  | T.toLower (T.strip rootsFilter) == "key" = parseKey keyFilter
-  | T.toLower (T.strip rootsFilter) == "tones" = 
-      let tones = parseOvertones' 3 overtoneFilter
-          keyPcs = parseKey keyFilter
-      in if isWildcard keyFilter
-         then tones
-         else Prelude.filter (`elem` keyPcs) tones
-  | otherwise = parseFunds' rootsFilter
+--   resolveRoots "E A D G" "1#" "key"    -> G major scale degrees [0,2,4,6,7,9,11]
+--   resolveRoots "E A D G" "1#" "tones"  -> key-filtered overtones from E A D G
+--   resolveRoots "E A D G" "1#" "key -G" -> [0,2,4,6,9,11]
+--   resolveRoots "E A D G" "1#" "C G"    -> [0, 7]
+resolveRoots :: Text -> Text -> Text -> [PCInt]
+resolveRoots overtoneFilter keyFilter = parseWithTokens rootToken
+  where
+    rootToken t = case lookup t (rootWords overtoneFilter keyFilter) of
+      Just pcs -> pcs
+      Nothing  -> parseUnifiedToken t
+
+-- |The roots words that stand for sets drawn from the other two filters.
+rootWords :: Text -> Text -> [(Text, [PCInt])]
+rootWords overtoneFilter keyFilter =
+  [ ("key", keyPcs)
+  , ("tones", if isWildcard keyFilter then tones else Prelude.filter (`elem` keyPcs) tones) ]
+  where
+    keyPcs = parseKey keyFilter
+    tones  = parseOvertones overtoneFilter
 
 -------------------------------------------------------------------------------
 -- Generalized Parsing (combines all notations)
 -------------------------------------------------------------------------------
 
--- |Parse an overtones filter with full notation support.
--- This is the most general parser, combining tuning notation with individual pitches.
--- Supports removal with '-' prefix: "C E -E'" removes E pitch from (C ∪ E) overtones
-parseOvertones' :: Int -> Text -> [PitchClass]
-parseOvertones' n = parseWithTokens (parseGeneralToken n)
-
--- |Parse a general token (could be note name, prime notation, or key signature)
-parseGeneralToken :: Int -> Text -> [PitchClass]
-parseGeneralToken n token
-  | T.null token = []
-  | token == "*" || token == "all" || token == "chr" = chromaticSet
-  | "'" `T.isSuffixOf` token =
-      -- Prime notation: single pitch class only (legacy behavior)
-      case noteNameToPitchClass (T.init token) of
-        Just pc -> [pc]
-        Nothing -> []
-  | otherwise =
-      -- Try as note name (generates overtones)
-      case noteNameToPitchClass token of
-        Just pc -> overtoneSeriesFrom n pc
-        Nothing -> 
-          -- Try as key signature
-          case parseKeySignature token of
-            Just fifths -> keyPitches fifths
-            Nothing -> []
+-- |Token parser for the overtones context: a note name is a string,
+-- yielding its overtones.
+parseGeneralToken :: Text -> [PCInt]
+parseGeneralToken = tokenWith overtoneSeries
 
 -------------------------------------------------------------------------------
--- Shortcut Functions (n=3 default, matching legacy)
+-- Overtone and Tuning Filters
 -------------------------------------------------------------------------------
 
--- |Parse tuning with 3 overtones (default: root, P5, M3 — the distinct
--- pitch classes of the playable tapped-harmonic domain)
-parseTuning :: Text -> [PitchClass]
-parseTuning = parseTuning' 3
+-- |Parse a tuning: the same grammar as 'parseOvertones'.
+parseTuning :: Text -> [PCInt]
+parseTuning = parseOvertones
 
--- |Parse key (overtone count not used for keys)
-parseKey :: Text -> [PitchClass]
-parseKey = parseKey'
-
--- |Parse fundamentals with 3 overtones (default)
-parseFunds :: Text -> [PitchClass]
-parseFunds = parseFunds'
-
--- |Parse overtones with 3 overtones (default: root, P5, M3)
-parseOvertones :: Text -> [PitchClass]
-parseOvertones = parseOvertones' 3
+-- |Parse an overtones filter with full notation support: a note name is a
+-- string yielding its three overtones (root, P5, M3), a primed name the one
+-- pitch, and a @-@ prefix removes: @"C E -E'"@ is the overtones of C and E
+-- without the pitch E.
+parseOvertones :: Text -> [PCInt]
+parseOvertones = parseWithTokens parseGeneralToken
 
 -------------------------------------------------------------------------------
 -- String-Friendly Versions (for Tidal live coding)
@@ -437,21 +349,21 @@ parseOvertones = parseOvertones' 3
 
 -- |Parse overtones from a String (Tidal-friendly)
 -- Example: overtones "E A D G" -> bass tuning overtones
-overtones :: String -> [PitchClass]
+overtones :: String -> [PCInt]
 overtones = parseOvertones . T.pack
 
 -- |Parse key from a String (Tidal-friendly)
--- Example: key "#" -> G major, key "bb" -> Bb major
-key :: String -> [PitchClass]
+-- Example: key "1#" -> G major, key "2b" -> Bb major
+key :: String -> [PCInt]
 key = parseKey . T.pack
 
 -- |Parse fundamentals from a String (Tidal-friendly)
 -- Example: funds "E F# G" -> [4, 6, 7]
-funds :: String -> [PitchClass]
+funds :: String -> [PCInt]
 funds = parseFunds . T.pack
 
 -- |Parse tuning from a String (Tidal-friendly)
-tuning :: String -> [PitchClass]
+tuning :: String -> [PCInt]
 tuning = parseTuning . T.pack
 
 -- |Check if a string is a wildcard (Tidal-friendly)
@@ -459,67 +371,11 @@ wildcard :: String -> Bool
 wildcard = isWildcard . T.pack
 
 -------------------------------------------------------------------------------
--- High-Level Filtering API
--------------------------------------------------------------------------------
-
--- |Filter a pitch class set by overtones\/tuning filter
-filterPitchSet :: Text -> [PitchClass] -> [PitchClass]
-filterPitchSet filterStr pcs
-  | isWildcard filterStr = pcs
-  | otherwise = 
-      let allowed = parseOvertones filterStr
-      in Prelude.filter (`elem` allowed) pcs
-
--- |Filter a pitch class set by key
-filterByKey :: Text -> [PitchClass] -> [PitchClass]
-filterByKey keyFilter pcs
-  | isWildcard keyFilter = pcs
-  | otherwise =
-      let keyPcs = parseKey keyFilter
-      in Prelude.filter (`elem` keyPcs) pcs
-
--- |Filter root candidates by roots filter
-filterRoots :: Text -> [PitchClass] -> [PitchClass]
-filterRoots rootsFilter pcs
-  | isWildcard rootsFilter = pcs
-  | otherwise =
-      let allowed = parseFunds rootsFilter
-      in Prelude.filter (`elem` allowed) pcs
-
--------------------------------------------------------------------------------
--- Matching Predicates (for Builder.hs integration)
--------------------------------------------------------------------------------
-
--- |Check if a pitch class set matches the overtones filter
-matchesPitchSet :: Text -> [PitchClass] -> Bool
-matchesPitchSet filterStr pcs
-  | isWildcard filterStr = True
-  | otherwise =
-      let allowed = parseOvertones filterStr
-      in all (`elem` allowed) pcs
-
--- |Check if a pitch class set matches the key filter
-matchesKey :: Text -> [PitchClass] -> Bool
-matchesKey keyFilter pcs
-  | isWildcard keyFilter = True
-  | otherwise =
-      let keyPcs = parseKey keyFilter
-      in all (`elem` keyPcs) pcs
-
--- |Check if a root pitch class matches the roots filter
-matchesRoots :: Text -> PitchClass -> Bool
-matchesRoots rootsFilter rootPc
-  | isWildcard rootsFilter = True
-  | otherwise =
-      let allowed = parseFunds rootsFilter
-      in rootPc `elem` allowed
-
--------------------------------------------------------------------------------
 -- Utilities
 -------------------------------------------------------------------------------
 
 -- |Remove duplicates and sort
-unique :: [PitchClass] -> [PitchClass]
+unique :: [PCInt] -> [PCInt]
 unique = sort . nub
 
 -- |Partition input tokens into positive and negative (those prefixed with '-')
@@ -536,21 +392,26 @@ partitionTokens input =
 -- "rise<1 2" with its bracket unclosed) simply vanishes from the rule
 -- set; this names the vanished tokens so the context boundary can warn
 -- once per generation. Subtraction prefixes are stripped before checking;
--- direction tokens are excluded when @allowDirections@ (the roots
--- context) since they are consumed by 'parseBassDirectionSpec', not the
--- pitch parsers.
-unrecognizedTokens :: (Text -> [PitchClass]) -> Bool -> Text -> [Text]
+-- when @allowDirections@ (the roots context) the first direction token is
+-- excluded, since 'parseBassDirectionSpec' consumes it, and any later one
+-- is named, since nothing reads it; the roots words @key@ and @tones@
+-- ('resolveRoots') are accepted there too.
+unrecognizedTokens :: (Text -> [PCInt]) -> Bool -> Text -> [Text]
 unrecognizedTokens tokParse allowDirections input
   | isWildcard input = []
   | otherwise =
       [ tok0
-      | tok0 <- splitBracketed (T.strip input)
-      , not (allowDirections && parseDirectionToken tok0 /= Nothing)
+      | (i, tok0) <- zip [0 :: Int ..] toks
+      , not (allowDirections && Just i == firstDirection)
       , let tok = T.toLower (maybe tok0 id (T.stripPrefix "-" tok0))
       , not (T.null tok)
       , not (isWildcard tok)
+      , not (allowDirections && tok `elem` map fst (rootWords "" ""))
       , null (tokParse tok)
       ]
+  where
+    toks = splitBracketed (T.strip input)
+    firstDirection = lookup True [ (parseDirectionToken t /= Nothing, i) | (i, t) <- zip [0 ..] toks ]
 
 -------------------------------------------------------------------------------
 -- Bass Direction
@@ -593,11 +454,12 @@ splitBracketed = go (0 :: Int) "" [] . T.unpack
     flushTok acc cur = if null cur then acc else T.pack (reverse cur) : acc
     go _ cur acc [] = reverse (flushTok acc cur)
     go 0 cur acc (c:cs)
-      -- Whitespace directly before a bracket group binds the group to the
-      -- preceding token: "fall <1,2>" reads as "fall<1,2>". Without this,
-      -- the checked-in form silently degraded to plain "fall" and the
-      -- orphaned "<1,2>" was dropped by the pitch parsers.
-      | Char.isSpace c, ('<':_) <- dropWhile Char.isSpace cs =
+      -- Whitespace directly before a bracket group binds the group to a
+      -- preceding bare direction word: "fall <1,2>" reads as "fall<1,2>".
+      -- After any other token the group stands alone, so "C E G <1,2>"
+      -- keeps G and names "<1,2>" as the token it does not understand.
+      | Char.isSpace c, ('<':_) <- dropWhile Char.isSpace cs
+      , map Char.toLower (reverse cur) `elem` ["rise", "fall"] =
           go 0 cur acc (dropWhile Char.isSpace cs)
       | Char.isSpace c = go 0 "" (flushTok acc cur) cs
       | c == '<'       = go 1 (c : cur) acc cs
@@ -723,11 +585,3 @@ nthBelow n current allowed =
      else let sorted = sortBy (\a b -> compare ((current - a) `mod` 12) ((current - b) `mod` 12))
                               (IntSet.toList others)
           in sorted !! ((n - 1) `mod` length sorted)
-
--- |Find the closest pitch class above. Equivalent to @nthAbove 1@.
-closestAbove :: Int -> IntSet.IntSet -> Int
-closestAbove = nthAbove 1
-
--- |Find the closest pitch class below. Equivalent to @nthBelow 1@.
-closestBelow :: Int -> IntSet.IntSet -> Int
-closestBelow = nthBelow 1

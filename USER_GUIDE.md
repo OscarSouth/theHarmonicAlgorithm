@@ -20,7 +20,7 @@ Without the graph, `seek "none"` runs every classical example on the built-in fa
 
 ### Setup
 
-You need [Haskell Stack](https://docs.haskellstack.org/en/latest/install_and_upgrade/), [TidalCycles](https://tidalcycles.org/) with SuperCollider and SuperDirt, and TidalCycles booted with [`live/BootTidal.hs`](live/BootTidal.hs). The README's [Installation](README.md#installation) has the steps and the scripts that do them.
+You need [Haskell Stack](https://docs.haskellstack.org/en/latest/install_and_upgrade/), [TidalCycles](https://tidalcycles.org/) with SuperCollider and SuperDirt, and TidalCycles booted with [`live/BootTidal.hs`](live/BootTidal.hs). The README's [Installation](README.md#installation) has the steps and the scripts that do them. Every MIDI line here goes to a SuperDirt target named `thru`, which [`live/superdirt_startup.scd`](live/superdirt_startup.scd) binds to the first MIDI output on its list; with SuperDirt started some other way, add the target yourself (`~dirt.soundLibrary.addMIDI(\thru, yourMIDIOut)`).
 
 ### Not in this guide
 
@@ -62,6 +62,8 @@ A starting chord, a length and an entropy value are all it takes to generate a p
 The piano is two hands and a pedal. Each hand is an `arrange` line, and what it plays is written as chord degrees, so `"[0 1 2 3]/2"` is the four lowest notes of whatever chord is sounding, twice a bar. One cycle is one beat here, which is why a pattern that lasts a bar carries `/4`.
 
 The launcher is the same in every example of this guide. `k` puts the progression in time, here one bar to a chord. Leave `f` and `d` as they are for now: `f` is where swing goes, and `d` scales the level of everything. Each instrument is a line in the list, and commenting a line out mutes it. The `T` in each piano line means the chord itself; [§24](#24-three-layers) has the other layers.
+
+The progression is kept in `s` in every example. That takes the name from Tidal's own `s`, so in these sessions the sample parameter is written `sound`.
 
 <!-- video 1.1: <a href="https://youtu.be/ID"><img src="https://img.youtube.com/vi/ID/maxresdefault.jpg" alt="Four bars, and play them" width="540"></a> -->
 
@@ -109,7 +111,7 @@ do
     ]
 ```
 
-Run the generation again for another four bars, then the launcher again. Change the right hand to `"[0 1 2 3 4 5 6 7]/2"` for twice the notes, or `"[0 2 1 3]/2"` for another shape, and swing it by switching the `f` lines.
+Run the generation again for another four bars, then the launcher again. Change the right hand to `"[0 1 2 3 4 5 6 7]/2"` for twice the notes, or `"[0 2 1 3]/2"` for another shape, and swing it by switching the `f` lines. In the printed grid a bar that repeats the one before it is written `%`, as on a chart.
 
 ___
 
@@ -386,12 +388,12 @@ s <- lead "C maj" >>=
   $ entropy 0.5
   $ gen
 
-s <- seek "*" $ entropy 0.5 $ genFrom s 3 4                     -- bars 3 and 4 again, the rest as they were
--- s <- seek "*" $ entropy 0.5 $ genFrom s 7 2                  -- round the end: bars 7, 8, 1 and 2
--- s <- seek "*" $ attempt 3 12 $ entropy 0.5 $ genFrom s 3 4   -- the best of several patches
+s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ entropy 0.5 $ genFrom s 3 4                     -- bars 3 and 4 again, the rest as they were
+-- s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ entropy 0.5 $ genFrom s 7 2                  -- round the end: bars 7, 8, 1 and 2
+-- s <- seek "*" $ tonal (hcKey "0#" $ hContext) $ attempt 3 12 $ entropy 0.5 $ genFrom s 3 4   -- the best of several patches
 ```
 
-The new bars carry on from the bar before them, so listen to the join into the bar after, and run the line again until it is right. `attempt` in front of `genFrom` picks the best of several patches.
+The new bars carry on from the bar before them, so listen to the join into the bar after, and run the line again until it is right. A patch is a run of its own and does not remember the key the progression was made in, so `tonal` is said again. `attempt` in front of `genFrom` picks the best of several patches.
 
 ___
 
@@ -428,14 +430,16 @@ save "cadence" s      -- prints the block below, ready to paste into a file
 
  -- saved 2026-12-27 · 4 bars · triad
 cadence = recall "triad"
-  [ "C Eb G min (pedal)     | C Eb G min (pedal)     | C Eb G min (pedal)"
-  , "Ab C Eb maj (pedal)    | Ab C Eb maj (pedal)    | Ab C Eb maj (pedal)"
-  , "Db F Ab maj (pedal)    | Db F Ab maj (pedal)    | Db F Ab maj (pedal)"
-  , "G B D F 7 (pedal) flat | G B D F 7 (pedal) flat | G B D F 7 (pedal) flat"
+  [ "C Eb G               | = | ="   -- C min
+  , "Ab C Eb (pedal)      | = | ="   -- Ab maj
+  , "Db F Ab (pedal)      | = | ="   -- Db maj
+  , "G B D F (pedal) flat | = | ="   -- G 7
   ]
 ```
 
-A bar is a line, and its three columns are the three layers of [§24](#24-three-layers). The block can be edited by hand, or written from nothing.
+A bar is a line: the chord's notes, root first, with its name beside it. `%` is the bar before again. A generation saves as its notes alone, since the rest follows from them, and what does not follow is written after the notes. This progression was written out by hand, so it stores no movement from chord to chord (`(pedal)`) and no scales over its chords (`=` is the chord itself, in the columns of the layers of [§24](#24-three-layers)); `flat` is the spelling, where the notes do not show it.
+
+The block can be edited by hand, or written from nothing: `recall "triad" ["C Eb G", "%", "Ab C Eb", "G B D"]`.
 
 ___
 
@@ -466,7 +470,7 @@ t = rotate 2 s                      -- begin on its third bar
 -- t = transposeP 7 $ rotate 2 $ s  -- they chain
 ```
 
-`fuse` takes a list of any number of progressions. What comes out is a progression like any other, so it can be saved, patched with `genFrom`, or reshaped again.
+`excerpt` counts bars from 1 and takes both ends: `excerpt 3 6 s` is bars 3 to 6, and with the larger number first it runs round the end, so `excerpt 7 2 s` is bars 7, 8, 1 and 2. `fuse` takes a list of any number of progressions. What comes out is a progression like any other, so it can be saved, patched with `genFrom`, or reshaped again.
 
 ### 9.2 Interleave, repeat, move bars about
 
@@ -565,6 +569,7 @@ do
     -- k = iK tempo [at 0 1 1 s] (warp "[1 1 2 1]/4")       -- by number: A A B A over four bars
     -- k = iK tempo [at 0 1 1 s] (warp "[1 <2 3> 1 4]/4")   -- any pattern: bars 2 and 3 take turns
     -- k = iK tempo [at 0 1 1 s] (warp "[1 2 3 4]/8")       -- the four of them over eight bars
+    -- k = iK tempo [at 0 1 1 s] (warp "[1 % 4 ~]/4")       -- as a chart writes it: % the bar before again, ~ a bar of silence
   putStrLn "LAUNCH ¬¬"
   print s
   mapM_ id [launch, setbpm tempo
@@ -573,7 +578,7 @@ do
     ]
 ```
 
-Everything a Tidal pattern can do works here: `"[1(3,8) 2]/4"` gives the first chord a euclidean rhythm. Numbers past the end go round to the start.
+Everything a Tidal pattern can do works here: `"[1(3,8) 2]/4"` gives the first chord a euclidean rhythm. Numbers past the end go round to the start. Two signs read as a chart writes them: `%` is the bar before again, and `~` is a bar of rest, in which every line that follows the chords is silent.
 
 ___
 
@@ -786,7 +791,7 @@ Two lines in a launcher show the piece as it plays.
 
 ### 15.1 display and follow
 
-`display` opens a panel in the monitor window that is rewritten at every bar: the bar and the tempo, the form's kinetics and dynamic and which way they are going, the harmony of this bar and the next, and what is sounding. The same line lights the code in the editor: the row of the form in play, the row of the chord, the launcher lines that are sounding. `follow` keeps those lines in view as the piece moves.
+`display` opens a panel in the monitor window that is rewritten at every bar: the bar and the tempo, the form's kinetics and dynamic and which way they are going, the harmony of this bar and the next, and what is sounding. The same line lights the code in the editor: the row of the form in play, the row of the chord, the launcher lines that are sounding. `follow` keeps those lines in view as the piece moves; scroll a file with the wheel and it is yours for five seconds, and at the end of the piece the view goes back to your cursor.
 
 <!-- video 15.1: <a href="https://youtu.be/ID"><img src="https://img.youtube.com/vi/ID/maxresdefault.jpg" alt="display and follow" width="540"></a> -->
 
@@ -876,7 +881,7 @@ do
     ]
 ```
 
-A band takes in its lower edge and leaves out its upper one, so `(0, 0.5)` and `(0.5, 1)` hand over cleanly, and a band that reaches 1 includes it. `kinPick k [a, b, c]` plays one pattern of a list, by where the kinetics stand. `isolate (-4,2)` on a `k` keeps only those degrees of every line that reads it.
+A band takes in its lower edge and leaves out its upper one, so `(0, 0.5)` and `(0.5, 1)` hand over cleanly, and a band that reaches 1 includes it. `kinPick k [a, b, c]` plays one pattern of a list, by where the kinetics stand, and its windows hand over the same way: at 0.5, `[a, b]` plays `b`. `isolate (-4,2)` on a `k` keeps only those degrees of every line that reads it.
 
 ___
 
@@ -961,7 +966,7 @@ Both go out on channel 10: the sub as notes 12 to 23 and the kick as note 24, wh
 
 ### 18.2 A sub that grows with the form
 
-`subKick'` takes a list in each place and spreads it over the kinetics, so the sub is long and sparse when little is playing and short and busy at the top. A length of 1 is no limit: the note is held until the cut-off rhythm stops it.
+`subKick'` takes a list in each place and spreads it over the kinetics, so the sub is long and sparse when little is playing and short and busy at the top. A length of 1 is no limit of the note's own: it is held until the next note or until the cut-off rhythm stops it, for two bars at most.
 
 <!-- video 18.2: <a href="https://youtu.be/ID"><img src="https://img.youtube.com/vi/ID/maxresdefault.jpg" alt="A sub that grows with the form" width="540"></a> -->
 
@@ -1039,6 +1044,8 @@ do
 
 This is "rockers" from `live/drumpats/dub`. Open any file there, run its blocks, and add `,kgrv f k $ d 0.8` to a launcher; each file's `kgrv` ends `# ch 9`, the author's drum machine, so make it `# ch 10` for the kit used here. The files' combined hat, `hh`, reads `1` for closed and `2` for open where the other drums read a rhythm. The names send the notes of the author's kit on channel 10 (kick 0, closed hat 2, snare 7, and so on up the keyboard); for another kit write the note itself, `struct kickseq $ midinote 36 # ch 10`.
 
+A file in an odd meter (marked `[eighth = pulse]`) counts the eighth as one cycle, so its bar of 7/8 lasts seven cycles where a launcher's bar lasts four. Set `tempo` to the eighth's pulse for one, and expect the groove to turn against the harmony and the bar counter.
+
 ___
 
 ## 20. A walking bass
@@ -1060,7 +1067,7 @@ walk f k d = p "lineHarmony"
       -- ,"[1 2 3 [4 4]]/4"        -- and above that, a skip into the next bar
     ]# ch pianoChannel # legato 0.95
 
-pads f k d = p "piano" $ f
+keys f k d = p "piano" $ f
   $ arrange (0,1) k (-9,9) T flow (overlapF 0) ["~"
     ,"[0,1,2]/4"                   -- the chord, held
   ]# ch pianoChannel |* vel 0.5 |+ oct 1 # legato 0.99 |* vel d
@@ -1085,7 +1092,7 @@ do
   print s
   mapM_ id [launch, setbpm tempo
     ,display "" k
-    ,pads f k $ d 0.9
+    ,keys f k $ d 0.9
     ,walk f k $ d 0.9
     ]
 ```
@@ -1375,7 +1382,7 @@ s <- lead "C maj" >>=
 chordscaleReport s                       -- key, mode and pentatonic for every bar
 ```
 
-The walking bass of [§20](#20-a-walking-bass) reads the same scales, which is why its passing notes fit. [Chordscale](documents/CHORDSCALE.md) has how the keys are found.
+The walking bass of [§20](#20-a-walking-bass) reads the same keys. A third beat can fall on a note of the key when it suits better than a chord tone. The passing notes come from the chords around them and the semitones beside the note they lead to, and one that fills a minor third is favoured when it belongs to the key. [Chordscale](documents/CHORDSCALE.md) has how the keys are found.
 
 ___
 
@@ -1659,6 +1666,8 @@ ode f k d = p "piano" $ f $ score
 | `sl` `sld` | a slide up into the note; down into it |
 | `arp` `arpd` | a chord rolled from the bottom; from the top |
 
+A word that is none of these leaves its note plain.
+
 Swap one sign for another and hear the difference, then run it under the D minor of 27.2: the trill takes its upper note from whichever key is in force.
 
 ### 27.4 Written lines over generated harmony
@@ -1780,7 +1789,7 @@ An instrument line reads like an `arrange` line with the voice's name at the end
 <!-- video 28.1: <a href="https://youtu.be/ID"><img src="https://img.youtube.com/vi/ID/maxresdefault.jpg" alt="Instruments and voice lines" width="540"></a> -->
 
 ```haskell
-orch f k d = p "orch" $ do
+orchestra f k d = p "orch" $ do
   let vl = voiceLines {_vl = "~"
         ,soprano = "[3 4 3 2]/4"                   -- the top line moves
         ,alto    = "[1]/4"
@@ -1816,7 +1825,7 @@ do
   print s
   mapM_ id [launch, setbpm tempo
     ,display "" k
-    ,orch f k $ d 0.9
+    ,orchestra f k $ d 0.9
     ]
 ```
 
@@ -2114,7 +2123,7 @@ By hand
   prog (notesToPCs <$> [[C,E,G], [F,A,C]]) · fromChords [[0,4,7], [5,9,0]]
   save "name" s · name = recall "triad" [...] · chordscale s
 Reshape
-  rotate · excerpt · transposeP · fuse · fuse2 · interleave · expandP
+  rotate · excerpt · reverseP · transposeP · fuse · fuse2 · interleave · expandP
   switch · clone · extract · insert
 Reports
   print s · chordscaleReport s · genPReport s · genEReport s · overtoneMap s T [pats]

@@ -109,6 +109,13 @@ spec = do
           out   = PC.pcSplice src 1 1 ins
       PC.pcProvenance out `shouldBe` Nothing
 
+    it "a strata source that loses its provenance to the insert is no longer strata" $ do
+      let t1  = Sc.tristrataIndex 1
+          src = mkProvCtx [ (("C", [0,4,7]), (t1, Sc.I)), (("D", [0,4,7]), (t1, Sc.V)) ]
+          out = PC.pcSplice src 2 2 (mkTriadCtx [("G", [0,4,7])])
+      PC.pcFamily src `shouldBe` PC.FStrata
+      (PC.pcProvenance out, PC.pcFamily out) `shouldBe` (Nothing, PC.FTriad)
+
 layerSpec :: Spec
 layerSpec = describe "layer — combination selectors" $ do
   let mkCS r ivs = H.mkCadenceStatePCs
@@ -135,6 +142,36 @@ layerSpec = describe "layer — combination selectors" $ do
     barPCs PC.TM  `shouldBe` [[0, 4, 7, 11]]
     barPCs PC.TSM `shouldBe` [[0, 4, 7, 9, 11]]
     barPCs PC.PT  `shouldBe` [[0, 4]]
+
+  -- A chordscale-shaped bar: T = C maj7, S = the pentatonic on its fifth
+  -- (G A B D E), M = C major. The pentatonic keeps E G B and leaves C out.
+  let one tI sI mI = PC.ProgressionContext
+        { PC.triadLayer   = Prog.fromCadenceStates [tI]
+        , PC.strataLayer  = Prog.fromCadenceStates [sI]
+        , PC.modeLayer    = Prog.fromCadenceStates [mI]
+        , PC.pcProvenance = Nothing
+        , PC.pcFamily     = PC.FTriad
+        }
+      cMaj7  = mkCS 0 [0,4,7,11]
+      cMajor = mkCS 0 [0,2,4,5,7,9,11]
+      pivot ctx = barsOf (PC.layer PC.PT ctx)
+
+  it "pivot tones never include a tone outside the intersection, the T root included" $ do
+    let ctx = one cMaj7 (mkCS 7 [0,2,4,7,9]) cMajor
+    map absPCs (pivot ctx) `shouldBe` [[4, 7, 11]]
+    -- rooted on the first survivor above the T bass
+    map H.stateCadenceRoot (pivot ctx) `shouldBe` [P.E]
+
+  it "three or more pivot tones keep the T root when it survives" $ do
+    -- the pentatonic on the root (C D E G A) keeps C E G
+    let ctx = one cMaj7 (mkCS 0 [0,2,4,7,9]) cMajor
+    map absPCs (pivot ctx) `shouldBe` [[0, 4, 7]]
+    map H.stateCadenceRoot (pivot ctx) `shouldBe` [P.C]
+
+  it "a bar with nothing in common has no pivot tones and plays T" $ do
+    -- the pentatonic on F# shares no tone with C major seventh
+    let ctx = one cMaj7 (mkCS 6 [0,2,4,7,9]) (mkCS 6 [0,2,4,7,9])
+    pivot ctx `shouldBe` [cMaj7]
 
   it "merged bars root on the lowest constituent layer (T owns the bass; SM roots on S)" $ do
     map H.stateCadenceRoot (barsOf (PC.layer PC.TS polyCtx))  `shouldBe` [P.C]
@@ -187,6 +224,14 @@ algebraSpec = describe "context algebra (Monoid identity + combinator provenance
     fmap length (provOf both) `shouldBe` Just 6
     (mconcat [] :: PC.ProgressionContext) `shouldBe` mempty
     PC.pcFamily (mconcat [polyCtx]) `shouldBe` PC.FPoly
+
+  it "a context with no bars is an identity whatever family it carries" $ do
+    let emptyJazz   = PC.ProgressionContext mempty mempty mempty Nothing PC.FJazz
+        emptyStrata = PC.ProgressionContext mempty mempty mempty (Just Seq.empty) PC.FStrata
+    (emptyJazz <> strataCtx) `shouldBe` strataCtx
+    (strataCtx <> emptyJazz) `shouldBe` strataCtx
+    (emptyStrata <> polyCtx) `shouldBe` polyCtx
+    mconcat [emptyJazz, strataCtx, emptyStrata] `shouldBe` strataCtx
 
   it "liftPC drops provenance and normalizes FStrata to FTriad (deliberate)" $ do
     let out = PC.liftPC id strataCtx

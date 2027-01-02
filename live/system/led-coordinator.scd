@@ -6,10 +6,12 @@
 // PURPOSE
 //   Drives a 12-LED row (one CC per pitch class) on a piano-style MIDI
 //   device by passively observing the audio MIDI traffic that already flows
-//   through SafeMIDIOut. No Tidal-side LED code is needed: instruments emit
+//   through SafeMIDIOut. The row needs no Tidal-side LED code: instruments emit
 //   their normal note-on/note-off + sustain pedal CCs, and the coordinator
 //   derives "currently sounding pitch classes" across watched channels and
-//   emits CC 20 + (pc) on the LED channel.
+//   emits CC 20 + (pc) on the LED channel. The one lamp Tidal lights itself is
+//   the kick's (CC 32 on channel 10, from subKick), which passes through here
+//   untouched; Tidal's hush puts it out.
 //
 //   Also drives the 12 Step's 4-character display (CC 50-53, ASCII-valued).
 //   The display has NO local clock: every value is computed Tidal-side and
@@ -212,7 +214,7 @@
         };
 
         // CC 123 (broadcast on every channel by `hush`/`allNotesOff`) triggers
-        // the HUSH blink. Idempotent across 16-channel broadcast — only the
+        // the HUSH blink. Idempotent across the broadcast — only the
         // first one triggers since subsequent ones see mode = \hushing.
         if (ctl == 123 and: { self.displayMode == \active }) { self.beginHushing };
 

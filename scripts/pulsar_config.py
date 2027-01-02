@@ -87,7 +87,6 @@ def main():
 
     want = {
         "ghciPath": '"%s"' % a.ghci_path,
-        "interpreter": '"default"',
         "showErrorNotifications": "false",
         "eventHighlighting": ["enable: true", "fps: 20"],
         "superDirt": ["autostart: true"],
@@ -122,6 +121,11 @@ def main():
         if keys.get(k) != v:
             changes.append("%s: %r -> %r" % (k, keys.get(k), v))
             keys[k] = v
+    # interpreter absent or "default": that is its schema default, which Pulsar
+    # drops whenever it rewrites the file
+    if keys.get("interpreter") not in (None, '"default"'):
+        changes.append("interpreter: %r -> %r" % (keys["interpreter"], '"default"'))
+        keys["interpreter"] = '"default"'
     # bootTidalPath absent or empty: resolution falls to the project root
     if keys.get("bootTidalPath") not in (None, '""'):
         changes.append("bootTidalPath: %r -> removed" % keys["bootTidalPath"])

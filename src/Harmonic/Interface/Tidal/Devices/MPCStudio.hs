@@ -49,7 +49,6 @@ module Harmonic.Interface.Tidal.Devices.MPCStudio
   , padIndex
   , letterOffsets
   , padHarmony
-  , sendHarmony
   , padBase
   , padBanks
   , padsAt
@@ -136,10 +135,6 @@ padHarmony (chord, penta, mode) = PadHarmony pitches (map shade pitches)
 pcsOf :: H.CadenceState -> [PitchClass]
 pcsOf cs = [ iv + pitchClass (H.stateCadenceRoot cs) | iv <- H.cadenceIntervals (H.stateCadence cs) ]
 
--- | Tell the bridge what the pads now play and show.
-sendHarmony :: PadHarmony -> IO ()
-sendHarmony h = sendBridge (Osc.message "/mpc/harmony" (map Osc.int32 (padPitches h ++ padShades h)))
-
 -- | The C the bottom-left pad starts on for an instrument of this range (MIDI
 -- notes): the one whose two octaves lie most inside the range, and of those
 -- the nearest its middle, the lower on a tie.
@@ -157,7 +152,7 @@ padBanks r@(lo, hi) = snd (minimum [ ((negate (inside d), abs (2 * d + 59 - lo -
     lows = [ d | d <- [home - 36, home - 24, home - 12, home], d >= 0 ]
     inside d = max 0 (min hi (d + 59) - max lo d + 1)
 
--- | Point the pads at a MIDI channel (1–16): the bottom-left pad starts on the
+-- | Point the pads at a MIDI channel (1–32; past 16 is the second port): the bottom-left pad starts on the
 -- MIDI note @home@, a C, and the bank buttons reach the four octaves from
 -- @low@ up. Channel 0 switches the pads off.
 padsAt :: Int -> Int -> Int -> IO ()
@@ -245,7 +240,7 @@ padPlace :: (Int, Int) -> Int -> (Int, Int)
 padPlace (lo, hi) octave = (padBase r, padBanks r)
   where r = (lo - 12 * octave, hi - 12 * octave)
 
--- | A blend for the bridge, each line with the channel (1–16) and range (MIDI
+-- | A blend for the bridge, each line with the channel (1–32) and range (MIDI
 -- notes) the rig gives its instrument: the pads' home and low C, the number
 -- of lines, then per line its channel, range, layer (its place in 'Layer'),
 -- octave, band, period, number of notes, and each note's onset, length and

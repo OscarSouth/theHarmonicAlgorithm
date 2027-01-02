@@ -13,7 +13,7 @@ import re, subprocess, sys, pathlib, glob
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-EXPECT_MODULES        = 54   # 46 at baseline set; +2 uncounted after the polytonal release, +KeyArea +ChordscaleT (2026-08-29), +Devices.RC10R +Recall (2026-10), +Devices.NanoSynth +Score (2026-11)
+EXPECT_MODULES        = 59   # 46 at baseline set; +2 uncounted after the polytonal release, +KeyArea +ChordscaleT (2026-08-29), +Devices.RC10R +Recall (2026-10), +Devices.NanoSynth +Score (2026-11), +Continuo +Info +Ornament +Devices.MPCStudio +Devices.Symphonic (2026-12)
 MAX_OUT_OF_SCOPE      = 4    # residue: 'gen'/'genP' (Progression) + 'gen'/'genFrom' (PolyGen), resolved via Lib re-export
 MAX_DANGLING_INTERNAL = 2    # residue: Filter's local `type PitchClass = Int`
 

@@ -5,7 +5,7 @@
 module Harmonic.Interface.Tidal.ArrangerSpec (spec) where
 
 import Test.Hspec
-import Harmonic.Interface.Tidal.Arranger (parseLeadTokens, LeadToken(..), lead, lead', leadJ, strataModeFlow, flow, grid, lite, root, progOverlapF, progOverlapB, rotate, excerpt, insert, switch, clone, fuse, interleave, expandP, transposeP, fromChords)
+import Harmonic.Interface.Tidal.Arranger (parseLeadTokens, LeadToken(..), lead, lead', leadJ, strataModeFlow, flow, grid, lite, root, progOverlapF, progOverlapB, rotate, excerpt, insert, switch, clone, extract, fuse, interleave, expandP, transposeP, fromChords)
 import Harmonic.Rules.Types.Harmony (CadenceState(..), Cadence(..), Movement(..), stateCadenceRoot, stateCadence, stateSpelling, cadenceIntervals, cadenceFunctionality, cadenceMovement, EnharmonicSpelling(..), mkCadenceStatePCs)
 import Harmonic.Rules.Types.Progression (fromCadenceStates, unProgression)
 import Harmonic.Rules.Types.ProgressionContext (triadLayer)
@@ -33,6 +33,11 @@ spec = do
 
     it "parses movement-only '(5)'" $
       [m | MoveTok m <- parseLeadTokens "(5)"] `shouldBe` [5]
+
+    it "reads a root spelled outside the seventeen names as the note it sounds" $ do
+      parseLeadTokens "Cb maj" `shouldBe` [RootTok "B", QualTok "maj"]
+      [r | RootTok r <- parseLeadTokens "E# Fb B# c##"] `shouldBe` ["F", "E", "C", "D"]
+      parseLeadTokens "dim" `shouldBe` [QualTok "dim"]
 
     it "parses root-only 'C#'" $
       [r | RootTok r <- parseLeadTokens "C#"] `shouldBe` ["C#"]
@@ -133,6 +138,25 @@ spec = do
           orig = rootsOf p4
       out `shouldBe` [orig !! 0, orig !! 1, orig !! 2, orig !! 0]
 
+    describe "bar numbers wrap: bar n is bar ((n - 1) mod 4) + 1 of four" $ do
+      let barsOf pc' = Data.Foldable.toList (unProgression (triadLayer pc'))
+          orig = barsOf p4
+          wrapped n = ((n - 1) `mod` 4) + 1
+          ns = [-9 .. 9] :: [Int]
+      it "extract reads bar 0 as bar 4 and bar 5 as bar 1" $ do
+        map (`extract` p4) [0, 5, -3] `shouldBe` [orig !! 3, orig !! 0, orig !! 0]
+        [ n | n <- ns, extract n p4 /= extract (wrapped n) p4 ] `shouldBe` []
+      it "insert replaces the wrapped bar and never changes the length" $ do
+        cs <- lead "D min (0)"
+        barsOf (insert cs 5 p4) `shouldBe` [cs, orig !! 1, orig !! 2, orig !! 3]
+        barsOf (insert cs 0 p4) `shouldBe` [orig !! 0, orig !! 1, orig !! 2, cs]
+        [ n | n <- ns, barsOf (insert cs n p4) /= barsOf (insert cs (wrapped n) p4) ] `shouldBe` []
+      it "switch and clone read both bar numbers the same way" $ do
+        barsOf (switch 0 5 p4) `shouldBe` [orig !! 3, orig !! 1, orig !! 2, orig !! 0]
+        barsOf (clone 6 (-4) p4) `shouldBe` [orig !! 0, orig !! 1, orig !! 2, orig !! 1]
+        [ (m, n) | m <- ns, n <- ns, barsOf (switch m n p4) /= barsOf (switch (wrapped m) (wrapped n) p4) ] `shouldBe` []
+        [ (m, n) | m <- ns, n <- ns, barsOf (clone m n p4) /= barsOf (clone (wrapped m) (wrapped n) p4) ] `shouldBe` []
+
     it "fuse concatenates in order" $ do
       let a = pcOf [[0,4,7]]
           b = pcOf [[5,9,0]]
@@ -191,6 +215,11 @@ spec = do
       let mixed = interleave strataCtx (rotate 0 polyCtx)
       PC.pcProvenance mixed `shouldBe` Nothing
       PC.pcFamily mixed `shouldBe` PC.FTriad
+
+    it "interleave with a side that has no bars is the other side" $ do
+      let none = PC.ProgressionContext mempty mempty mempty Nothing PC.FJazz
+      interleave none strataCtx `shouldBe` strataCtx
+      interleave strataCtx none `shouldBe` strataCtx
 
     it "insert/switch/clone downgrade FStrata and FPoly (bar substitution)" $ do
       PC.pcFamily (insert (bar A) 2 strataCtx) `shouldBe` PC.FTriad

@@ -21,12 +21,16 @@ ROOT  = pathlib.Path(__file__).resolve().parents[2]
 GUIDE = "live/USER_GUIDE.tidal"
 BOOT  = "live/BootTidal.hs"
 DONE  = "HARMONIC_GUIDE_TYPECHECK_DONE"
+# The boot file's last line. `:script` stops at the first error, so its absence
+# means the boot did not finish.
+BOOTED = "boot complete."
 
 # GHCi reports the line AFTER the ':{' that opens the block: measured +1, constant
 # across the payload (verified at both ends). payload_line = interactive_line - 1.
 GHCI_LINE_OFFSET = 1
 
-ERR = re.compile(r'^<interactive>:(\d+):(\d+)(?:-\d+)?:\s*(.*)$')
+ERR = re.compile(r'^<interactive>:(?:\((\d+),(\d+)\)-\(\d+,\d+\)|(\d+):(\d+)(?:-\d+)?):\s*(.*)$')
+BOOT_ERR = re.compile(r'^(?:\S*/)?BootTidal\.hs:[\d(),:-]+:\s*error:')
 
 def sections(guide_text):
     """line number -> section heading, for human-readable error context."""
@@ -102,10 +106,16 @@ def _run(here, tmp, a):
                           cwd=ROOT, stdin=session.open(), capture_output=True, text=True)
     out = proc.stdout + proc.stderr
 
-    if DONE not in out:
-        print("guide typecheck: harness did not complete — GHCi failed to start or the boot "
-              "file errored.\n", file=sys.stderr)
-        print(out[-3000:], file=sys.stderr)
+    if DONE not in proc.stdout or BOOTED not in proc.stdout:
+        errs = proc.stderr.splitlines()
+        first = next((i for i, l in enumerate(errs) if BOOT_ERR.match(l)), None)
+        if first is not None:
+            print(f"guide typecheck: {BOOT} did not load:", file=sys.stderr)
+            print("  " + "\n  ".join(errs[first:first + 8]), file=sys.stderr)
+        else:
+            print("guide typecheck: harness did not complete — GHCi failed to start or the "
+                  "boot file errored.\n", file=sys.stderr)
+            print(out[-3000:], file=sys.stderr)
         return 2
 
     guide_text = (ROOT / GUIDE).read_text()
@@ -118,7 +128,8 @@ def _run(here, tmp, a):
         m = ERR.match(line)
         if not m:
             continue
-        inter_ln, col, head = int(m.group(1)), int(m.group(2)), m.group(3)
+        inter_ln, col = int(m.group(1) or m.group(3)), int(m.group(2) or m.group(4))
+        head = m.group(5)
         src = mapping.get(inter_ln - GHCI_LINE_OFFSET, 0)
         if (src, head) in seen:
             continue

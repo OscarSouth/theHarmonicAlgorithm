@@ -213,10 +213,11 @@ voiceLetter v = case voiceBase v of
   Soprano -> LtrS; Soprano8va -> LtrS; Soprano15va -> LtrS; Soprano8vb -> LtrS; Soprano15vb -> LtrS
   Alto -> LtrA; Alto8va -> LtrA; Alto15va -> LtrA; Alto8vb -> LtrA; Alto15vb -> LtrA
   Tenor -> LtrT; Tenor8va -> LtrT; Tenor15va -> LtrT; Tenor8vb -> LtrT; Tenor15vb -> LtrT
-  _ -> LtrB   -- Bass* (voiceBase always yields a tier-0 constructor)
+  _ -> LtrB   -- Bass* (voiceBase always yields a tier-0 constructor) and the continuo voices
 
 -- | Read the scale-degree pattern a given 'Voice' should play, resolving both
--- its SATB letter and its divisi tier.
+-- its SATB letter and its divisi tier. A continuo voice has no degree pattern
+-- of its own (the instruments realise it from the chords) and reads @bass@.
 vlGet :: Voice -> VoiceLines -> Pattern Int
 vlGet v = case (voiceLetter v, voiceTier v) of
   (LtrS, 0) -> soprano;  (LtrS, 1) -> soprano';  (LtrS, _) -> soprano''
@@ -287,20 +288,24 @@ rigChannel r name = lookup name (rigChannels r)
 
 -- | Every pitched instrument of a rig with its channel, in score order.
 rigChannels :: Rig -> [(String, Int)]
-rigChannels r =
-  [ ("flute", rigFlute r), ("piccolo", rigFlute r), ("oboe", rigOboe r), ("clarinet", rigClarinet r), ("bassoon", rigBassoon r)
-  , ("horn", rigHorn r), ("trombone", rigTrombone r), ("basstrom", rigBasstrom r)
-  , ("harp", rigHarp r), ("timpani", rigTimpani r), ("continuo", rigContinuo r)
-  , ("violin1", rigViolin1 r), ("violin2", rigViolin2 r), ("viola", rigViola r), ("cello", rigCello r), ("contrabass", rigContrabass r) ]
+rigChannels r = [ (name, chan r) | (name, _, chan) <- pitched ]
 
 -- | A named instrument's range as MIDI notes, lowest and highest: the names
 -- of 'rigChannels'.
 instrumentRange :: String -> Maybe (Int, Int)
-instrumentRange name = (\(lo, hi) -> (lo + 60, hi + 60)) <$> lookup name
-  [ ("flute", fluteRange), ("piccolo", piccoloRange), ("oboe", oboeRange), ("clarinet", clarinetRange), ("bassoon", bassoonRange)
-  , ("horn", hornRange), ("trombone", tromboneRange), ("basstrom", basstromRange)
-  , ("harp", harpRange), ("timpani", timpaniRange), ("continuo", harpsichordRange)
-  , ("violin1", violin1Range), ("violin2", violin2Range), ("viola", violaRange), ("cello", celloRange), ("contrabass", contrabassRange) ]
+instrumentRange name = (\(lo, hi) -> (lo + 60, hi + 60)) <$> lookup name [ (nm, rng) | (nm, rng, _) <- pitched ]
+
+-- The pitched instruments by name, in score order, with their ranges and the
+-- rig channel each reads: the one table 'rigChannels' and 'instrumentRange'
+-- answer from, so the two always name the same instruments.
+pitched :: [(String, (Int, Int), Rig -> Int)]
+pitched =
+  [ ("flute", fluteRange, rigFlute), ("piccolo", piccoloRange, rigFlute), ("oboe", oboeRange, rigOboe)
+  , ("clarinet", clarinetRange, rigClarinet), ("bassoon", bassoonRange, rigBassoon)
+  , ("horn", hornRange, rigHorn), ("trombone", tromboneRange, rigTrombone), ("basstrom", basstromRange, rigBasstrom)
+  , ("harp", harpRange, rigHarp), ("timpani", timpaniRange, rigTimpani), ("continuo", harpsichordRange, rigContinuo)
+  , ("violin1", violin1Range, rigViolin1), ("violin2", violin2Range, rigViolin2), ("viola", violaRange, rigViola)
+  , ("cello", celloRange, rigCello), ("contrabass", contrabassRange, rigContrabass) ]
 
 -- | Identity under '#': contributes no fields, so the pattern keeps its own
 -- channel. The articulation tag for a technique the rig does not route.
@@ -509,30 +514,30 @@ type Instrument =
 --
 -- Octave rides the 'Voice' argument, so @divisi 2 contrabass T (0.9,1) k vl grid Bass8vb@
 -- voices Bass8vb and Bass8vb' (tier + octave together).
+--
+-- The scaling stands for one section heard dividing into real parts, so the
+-- desks stop at the voice's last tier: @divisi 4@ on @Soprano@ plays the three
+-- tiers at @1\/sqrt 3@, @divisi 2@ on @Soprano''@ is the plain line, and a
+-- continuo voice, one part already, is the plain line at full level.
 divisi :: Int -> Instrument -> Instrument
 divisi nDesks instr lyr rng k vl vf v
-  | nDesks <= 1 = instr lyr rng k vl vf v
+  | desks <= 1 = instr lyr rng k vl vf v
   | otherwise =
-      stack [ instr lyr rng k vl vf (primeN i v) | i <- [0 .. nDesks - 1] ]
-        |* vel (1 / sqrt (fromIntegral nDesks))
+      stack [ instr lyr rng k vl vf (toEnum (fromEnum v + 20 * i)) | i <- [0 .. desks - 1] ]
+        |* vel (1 / sqrt (fromIntegral desks))
   where
-    -- 'Voice' has exactly 3 tiers of 20 (base \/ ' \/ ''); a bare
-    -- @toEnum (+ i * 20)@ crashed the scheduler for @divisi 4@ or an
-    -- already-primed voice. Clamp the TIER, keeping the base voice —
-    -- desks beyond the top tier double it.
-    primeN _ v' | isContinuo v' = v'
-    primeN i v' =
-      let idx  = fromEnum v'
-          base = idx `mod` 20
-          tier = min 2 (idx `div` 20 + i)
-      in toEnum (base + 20 * tier)
+    -- 'Voice' has three tiers of 20 (base \/ ' \/ ''); capping the desks at
+    -- the tiers left above the voice keeps every @toEnum@ inside them.
+    desks | isContinuo v = 1
+          | otherwise    = min nDesks (3 - voiceTier v)
 
 -- | Equal-power volume scalers for hand-built desks that differ in articulation
--- or entry (not uniform 'divisi'). Postfix like the articulation tags — set
--- @amp@; the block's outer @|* vel d@ then multiplies, giving @d\/sqrt n@.
+-- or entry (not uniform 'divisi'). Multiplied on with @|*@: every instrument
+-- line already carries the amp its form dynamic and its marks gave it, and
+-- @#@ would replace that with the constant.
 --
--- @, violin1 T (0,1)   k vl flow Soprano  # divisi2@
--- @, violin1 T (0.9,1) k vl grid Soprano' # divisi2@
+-- @, violin1 T (0,1)   k vl flow Soprano  |* divisi2@
+-- @, violin1 T (0.9,1) k vl grid Soprano' |* divisi2@
 divisi2, divisi3 :: ControlPattern
 divisi2 = vel (1 / sqrt 2)
 divisi3 = vel (1 / sqrt 3)

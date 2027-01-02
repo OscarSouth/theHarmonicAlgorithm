@@ -10,16 +10,12 @@ writing a setup script for another platform: most of what is here fails **silent
 these are findings you would otherwise rediscover one confusing symptom at a time.
 
 **Where it came from.** Ubuntu 24.04.4, kernel 6.8 lowlatency, Legion Pro 7 16IRX9H
-(i9-14900HX / RTX 4080), MOTU M4 over USB, PipeWire serving JACK, Pulsar with the
-`tidalcycles` package, SuperCollider 3.13.0. 2026-08-31 → 2026-09-01.
+(i9-14900HX / RTX 4080 Mobile), MOTU M4 over USB, PipeWire serving JACK, Pulsar 1.123.0
+with the `tidalcycles` package, SuperCollider 3.13.0. 2026-08-31 → 2026-09-01. The repo
+was at `~/theHarmonicAlgorithm`, with `~/.stack/global-project` symlinked to it.
 
 A few sections cite this machine's measurements (thermal, power, refresh rate). They are
 kept as the evidence behind a decision, not as recommendations for another machine.
-
-Machine: Ubuntu 24.04.4, kernel 6.8 lowlatency, i9-14900HX + RTX 4080 Mobile,
-MOTU M4 over USB, PipeWire serving JACK, Pulsar 1.123.0, SuperCollider 3.13.0.
-Date: 2026-08-31. Repo at `~/theHarmonicAlgorithm`, with `~/.stack/global-project`
-symlinked to it.
 
 **Paths.** `live/` was reorganised after these notes were written: `bin/` and `pulsar/`
 moved under `live/system/`, along with `SafeMIDIOut.sc`, `led-coordinator.scd`,
@@ -124,6 +120,9 @@ Added two Linux fallbacks at the end of the list:
     ["Midi Through", "Midi Through Port-0"]   // kernel virtual port, always present
 
 `Midi Through` is the Linux analogue of IAC: always available, so it guarantees a bind.
+
+The second port (channels 17 to 32) is the IAC bus and so exists on macOS only. On Linux
+there is one port and the second block plays on it.
 
 ---
 
@@ -381,14 +380,12 @@ Three of them had already drifted before we started, and one of those blocked th
 | root `CLAUDE.md` | imports `.github/CLAUDE.md` | **gitignored, so a fresh clone does not have it** and none of the repo's agent guidance loads. The clone looks complete | ✅ documented in setup below |
 | `local/bin/*` (thermal, display, offload) | machine-specific tuning | genuinely per-machine — correct to stay gitignored | ✅ by design |
 
-### Recommendation: make `SafeMIDIOut.sc` a real file
+### `SafeMIDIOut.sc` is a tracked file
 
-It is the only remaining **boot-blocking** item, and the comment-block approach is what
-caused the drift. Suggested:
-
-1. `live/SafeMIDIOut.sc` — the class as a tracked file.
-2. Replace the commented copy in `superdirt_startup.scd` with a one-line pointer.
-3. Install by **symlink**, not copy, for the same reason `snippets.cson` is symlinked:
+It was the one **boot-blocking** item, and keeping the class as a comment block in the
+startup file is what let it drift. The class is tracked at `live/system/SafeMIDIOut.sc`,
+`superdirt_startup.scd` holds a one-line pointer to it, and both installers link it. It
+is installed by **symlink**, not copy, for the same reason `snippets.cson` is:
 
 ```sh
 # sclang has no -e flag (checked on 3.13.0), so ask it via a script file:
@@ -536,7 +533,9 @@ machine was dead code.
 
 **`~/.stack/global-project` was not needed.** `live/bin/ghci` derives its own repo root and
 passes `--stack-yaml` explicitly, so Stack's implicit project is never consulted. The
-symlink is gone and nothing changed.
+symlink is gone and nothing changed. The macOS installer's step 0 makes the link as
+a convenience, because older notes address the checkout by that path; nothing reads it,
+and the Linux installer has no such step.
 
 One design decision retired both workarounds; the repo had simply never gone back to
 remove them. Also corrected while there: the healthy-boot signature said `Ok, 47 modules`

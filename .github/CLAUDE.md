@@ -81,109 +81,7 @@ import Harmonic.Lib
 let start = initCadenceState 0 "C" [0,4,7]
 prog <- genSilent start 4 "none" 0.5 hContext
 print prog   -- Should show 4-chord progression
--- Offline tests: stack test --test-arguments="--match offline"
-```
-
-## Memory Systems (MCP Servers)
-
-This project uses **two memory systems** to preserve knowledge across sessions. Both should be actively used throughout development.
-
-### System 1: mem0 (Conversational Memory)
-
-**Purpose**: Stores project context, user preferences, and workflow patterns as natural language memories.
-
-**When to use**:
-- At the **start of each session**: Query to recall project context
-- When discovering **new patterns or quirks** in the codebase
-- When the user expresses a **preference or constraint**
-- At the **end of a session**: Store key learnings
-
-**Query existing memories**:
-```
-Tool: mcp__mem0__search-memories
-- query: "Neo4j database" or "vertical slices" or "composer specification"
-- userId: "mem0-mcp-user"
-```
-
-**Add new memories**:
-```
-Tool: mcp__mem0__add-memory
-- content: "User prefers X approach for Y feature"
-- userId: "mem0-mcp-user"
-```
-
-**Current memories include**:
-- Neo4j connection requirements and startup
-- Vertical slice workflow preferences
-- Composer specification (fully implemented: single, weighted blend, wildcard)
-- Architecture layers and boundaries
-- Zero-form invariant
-- Code minimization principles
-
-### System 2: memory (Knowledge Graph)
-
-**Purpose**: Stores structured entities and relations representing the codebase architecture.
-
-**When to use**:
-- To understand **module dependencies** before making changes
-- When exploring how components **relate to each other**
-- To identify **which modules to check** when debugging
-- When **adding new modules** (create entities and relations)
-
-**Read the full graph**:
-```
-Tool: mcp__memory__read_graph
-```
-
-**Query specific nodes**:
-```
-Tool: mcp__memory__search_nodes
-- query: "Builder" or "TidalCycles" or "Layer B"
-```
-
-**Add new entities**:
-```
-Tool: mcp__memory__create_entities
-- entities: [{"name": "NewModule", "entityType": "CoreModule", "observations": ["description"]}]
-```
-
-**Add new relations**:
-```
-Tool: mcp__memory__create_relations
-- relations: [{"from": "ModuleA", "to": "ModuleB", "relationType": "depends-on"}]
-```
-
-**Current graph structure**:
-- **Entities**: Pitch, Harmony, VoiceLeading, Builder, Interface, Arranger, Neo4jDatabase
-- **Relations**: Shows dependency chains (e.g., Builder → Harmony → Pitch)
-
-### Memory Workflow
-
-**At session start**:
-1. Query mem0 for relevant project context: `search-memories` with your current task keywords
-2. Read knowledge graph to understand affected modules: `read_graph` or `search_nodes`
-3. Use retrieved knowledge to inform your approach
-
-**During development**:
-- When discovering new patterns → add to mem0
-- When creating new modules → add entities and relations to knowledge graph
-- When user states preferences → add to mem0
-
-**At session end** (or after major milestones):
-- Store key learnings in mem0
-- Update knowledge graph if architecture changed
-
-### Validation
-
-**Test memory systems are working**:
-```bash
-# mem0 test
-Tool: mcp__mem0__search-memories with query "Neo4j"
-# Should return: Neo4j connection info and requirements
-
-# Knowledge graph test
-Tool: mcp__memory__open_nodes with names ["Builder", "Interface"]
-# Should return: Entity details with observations and relations
+-- The test suite needs no graph: stack test
 ```
 
 ## Development Workflow: Vertical Slices
@@ -227,21 +125,21 @@ Expected: All tests pass. Any failures must be fixed before proceeding.
 For any code that affects runtime behavior, verify interactively:
 
 ```bash
-cd /Users/oscarsouth/.stack/global-project && stack ghci << 'EOF'
+stack ghci theHarmonicAlgorithm:lib << 'EOF'
 :set -XOverloadedStrings
 import Harmonic.Lib
 
 -- Example verification for Pitch module:
 import Harmonic.Rules.Types.Pitch
-transpose 5 (pc 7)  -- Should yield P 0 (wraps mod 12)
+transpose 5 (P 7)  -- Should yield P 0 (wraps mod 12)
 
 -- Example verification for Harmony module:
 import Harmonic.Rules.Types.Harmony
-nameFuncTriad [0, 4, 7]  -- Should yield "maj"
+toFunctionality [0, 4, 7]  -- Should yield "maj"
 
 -- Example verification for generation:
 import Harmonic.Framework.Builder
-ctx <- harmonicContext "*" "*" "*"
+let ctx = harmonicContext "*" "*" "*"
 -- Further generation tests as needed
 
 :quit
@@ -253,17 +151,17 @@ EOF
 #### Pitch (src/Harmonic/Rules/Types/Pitch.hs)
 ```haskell
 import Harmonic.Rules.Types.Pitch
-pc 14           -- P 2 (wraps mod 12)
+mkPitchClass 14 -- P 2 (wraps mod 12)
 transpose 7 (P 5)  -- P 0
-interval (P 3) (P 7)  -- 4
+interval (P 3) (P 7)  -- P 4
 ```
 
 #### Harmony (src/Harmonic/Rules/Types/Harmony.hs)
 ```haskell
 import Harmonic.Rules.Types.Harmony
-nameFuncTriad [0, 4, 7]   -- "maj"
-nameFuncTriad [0, 3, 7]   -- "min"
-nameFuncChord [0, 4, 7, 11]  -- "maj7"
+toFunctionality [0, 4, 7]   -- "maj"
+toFunctionality [0, 3, 7]   -- "min"
+toFunctionalityChord [0, 4, 7, 11]  -- "maj7"
 ```
 
 #### VoiceLeading (src/Harmonic/Evaluation/Scoring/VoiceLeading.hs)
@@ -293,16 +191,16 @@ print prog  -- Should show 4-chord progression
 prog <- genSilent start 4 "*" 0.5 hContext
 print prog  -- Should show 4-chord progression
 
--- Test different verbosity levels (online)
-prog' <- genStandard start 4 "*" 0.5 hContext  -- With diagnostics
-prog'' <- genVerbose start 4 "*" 0.5 hContext  -- Full traces (shows Mode: online)
+-- Test different verbosity levels (online): the modifier chain is the
+-- interactive surface, and its traces print a "Mode:" line
+s1 <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen'    -- per-step musical context
+s2 <- seek "*" $ cue start $ len 4 $ entropy 0.5 $ gen''   -- full traces
 
--- genE family (4-note generation; distinct from gen and genP)
-s  <- seek "*" $ cue start $ len 8 $ entropy 0.3 $ genE'   -- every bar 4 PCs, trace adds "fused:" lines
-s' <- seek "*" $ entropy 0.3 $ genFrom s 3 5               -- family-aware: 4-note source regenerates 4-note
-c4 <- lead' "Eb Gb Bb Db"                                  -- explicit 4-note cue (Eb m7), used unfused
--- Offline: seek "none" works identically (fallback-only walk).
--- quad on genP / strata sources errors by design (families never mix).
+-- genE family (polytonal: the gen foundation walk plus two partner triad chains)
+s  <- seek "*" $ cue start $ len 8 $ entropy 0.3 $ genE'   -- per-bar layer table
+s' <- seek "*" $ entropy 0.3 $ genFrom s 3 5               -- family-aware: a genE source regenerates as genE
+c4 <- lead' "Eb Gb Bb Db"                                  -- explicit 4-note cue (Eb m7) for gen, whose walk reads it through its triad shadow; a genE cue is a triad
+-- Offline: seek "none" works (partner chains fall back to the enumeration tiers).
 ```
 
 #### Interface (src/Harmonic/Interface/Tidal/Bridge.hs)
@@ -310,7 +208,7 @@ c4 <- lead' "Eb Gb Bb Db"                                  -- explicit 4-note cu
 import Harmonic.Lib
 
 -- Generate a progression first (requires Neo4j)
-ctx <- harmonicContext "*" "*" "*"
+let ctx = harmonicContext "*" "*" "*"
 let start = initCadenceState 0 "C" [0,4,7]
 prog <- genSilent start 4 "*" 0.5 ctx
 
@@ -334,14 +232,15 @@ arrange (0,1) k (-9,9) T flow id ["0 1 2 3"]
 import Harmonic.Lib
 
 -- Generate progression first
-ctx <- harmonicContext "*" "*" "*"
+let ctx = harmonicContext "*" "*" "*"
 let start = initCadenceState 0 "C" [0,4,7]
 prog <- genSilent start 8 "*" 0.5 ctx
 
--- Test progression combinators
-rotate 2 prog         -- Rotate by 2 positions
-excerpt 0 4 prog      -- Extract first 4 chords
-fuse prog prog        -- Combine progressions
+-- Test progression combinators (they take a ProgressionContext)
+let s = fromProgression prog
+rotate 2 s            -- Rotate left by 2 bars
+excerpt 1 4 s         -- Bars 1-4 (1-indexed, inclusive; wraps only when start > end)
+fuse [s, s]           -- Concatenate progressions
 
 -- Test voicing strategies
 grid prog             -- Root locked in bass, smooth uppers (cyclic DP)
@@ -371,7 +270,8 @@ curl -s http://localhost:7474 > /dev/null && echo "Neo4j running" || echo "Neo4j
 stack build     # Compile library
 stack test      # Run test suite (MANDATORY after changes)
 stack ghci      # Interactive REPL for verification
-stack run       # Populate Neo4j (requires docker)
+stack run       # Populate the classical :Cadence graph (needs the YCACL artefact; README §2 loads the published dump instead)
+stack run -- jazz   # Populate the jazz :Change graph (corpus path: HA_JAZZ_CORPUS)
 ```
 
 ## Code Conventions
@@ -384,30 +284,23 @@ All Cadence objects store intervals in zero-form `[P 0, ...]` (relative, pitch-a
 
 ### Type Safety
 - `PitchClass` is a newtype with Z12 algebra
-- Use `pc` or `mkPitchClass` constructors
+- Use `mkPitchClass` or a numeric literal (both reduce mod 12); the raw `P` constructor does not
 - Never use raw integers where `PitchClass` is expected
 
 ### Layer Boundaries
 - Layer B (Brain) modules must not import from Layer C or D
 - Layer C (Hands) may import from B but not D
 - Layer D (Voice) may import from B and C
+- Ingestion (`Rules/Import/`) is a side branch that reads `Evaluation/`; the jazz namer (`Rules/Import/Jazz.hs`) is read from every layer
 
 ## Test Organization
 
-Tests mirror source structure:
-- `test/Harmonic/Rules/Types/PitchSpec.hs` - Z12 algebra properties
-- `test/Harmonic/Rules/Types/HarmonySpec.hs` - Chord naming
-- `test/Harmonic/Rules/Types/ProgressionSpec.hs` - Progression monoid
-- `test/Harmonic/Rules/Constraints/FilterSpec.hs` - Filter constraints
-- `test/Harmonic/Rules/Constraints/OvertoneSpec.hs` - Overtone constraints
-- `test/Harmonic/Evaluation/Scoring/VoiceLeadingSpec.hs` - Voice leading costs
-- `test/Harmonic/Evaluation/Scoring/DissonanceSpec.hs` - Dissonance scoring
-- `test/Harmonic/Evaluation/Database/QuerySpec.hs` - Composer weight parsing
-- `test/Harmonic/Framework/BuilderSpec.hs` - Generation engine
-- `test/Harmonic/Interface/Tidal/BridgeSpec.hs` - Pattern interface
-- `test/Harmonic/Interface/Tidal/GrooveSpec.hs` - Groove interface
-- `test/Harmonic/Interface/Tidal/FormSpec.hs` - Form/Kinetics framework
-- `test/Harmonic/Traversal/ProbabilisticSpec.hs` - Probabilistic selection
+Tests mirror source structure: a module's tests are in `test/Harmonic/<path>/<Module>Spec.hs`, registered in `test/Spec.hs`. Not every module has one (the report modules, `Motif`, `Instruments`, `CSV`, `Markov`, `Config` and three device maps have none), and a few share a spec or have two:
+- `Framework/Builder` and its parts: `BuilderSpec.hs` (the triad walk, contexts, `genFrom`, `attempt`), `BuilderPSpec.hs` (the strata walk), `PolyGenSpec.hs` (genE)
+- `Evaluation/Scoring/ProgressionSpec.hs` scores whole progressions; `Rules/Types/ProgressionSpec.hs` is the progression monoid and its splices
+- `Interface/Tidal/Devices/*Spec.hs` for the rigs
+
+No test needs Neo4j: the suite and CI run without a graph, and the graph is exercised only at the prompt (`seek "*"`).
 
 When adding new functionality:
 1. Add corresponding test in the appropriate Spec file
@@ -417,24 +310,25 @@ When adding new functionality:
 
 ## Regenerate In Place
 
-V3.0.0 includes a strata-aware partial-regeneration flow: rebind a `ProgressionContext` from `genFrom s start end` to regenerate a contiguous range of bars in place while keeping every other bar exactly as it was. Worked live example: `live/local/perform/regen.tidal` (gitignored local material).
+V3.0.0 includes a strata-aware partial-regeneration flow: rebind a `ProgressionContext` from `genFrom s start end` to regenerate a contiguous range of bars in place while keeping the chord of every other bar exactly as it was (the scale layers are worked out again over the whole progression). Worked live example: `live/local/perform/regen.tidal` (gitignored local material).
 
 ### Semantics
 
 - **Range** `s e` is 1-indexed and wrap-aware. `genFrom s 4 2` on a 5-bar progression regenerates bars 4, 5, 1, 2 (in walk order) and keeps bar 3.
-- **Cue is auto-inferred** from the bar before `s` (wrap-aware: when `s = 1`, the cue is bar `N`). Override with `cue start $ genFrom s 3 4`.
-- **Dispatch** keys on `pcProvenance`:
-  - `Just _` → strata-aware path (`FromProgPC`): all three layers (triad / strata / mode) regenerate coherently; the `e → e+1` seam preserves walk-graph validity under `Strata.allowedNext` via a one-step lookahead on the final regenerated bar.
-  - `Nothing` → triad-first path (`FromProg`): regenerates the triad layer via the standard R→E→T pipeline; splices via `spliceProgression` with seam movement-fix, then re-derives the chordscale S/M layers over the WHOLE spliced progression (key boundaries are global). The jazz path (`FromProgJ`) does the same re-derivation after its splice.
+- **Cue is auto-inferred** from the bar before `s` (wrap-aware: when `s = 1`, the cue is bar `N`), with its movement restamped as the motion into it. Override with `cue start $ genFrom s 3 4` (the strata family keeps its inferred cue).
+- **Dispatch** keys on `pcFamily`:
+  - `FStrata` → strata-aware path (`FromProgPC`): all three layers (triad / strata / mode) regenerate coherently; the `e → e+1` seam preserves walk-graph validity under `Strata.allowedNext` via a one-step lookahead on the final regenerated bar; the mode layer is then recomputed over the whole spliced walk (kept bars keep chord and strata, their mode may change).
+  - `FPoly` → polytonal path (`FromProgPoly`): regenerates the foundation range plus both partner chains, seeded from the kept partner bars before the range; the source's S/M labelling is preserved.
+  - any other family → triad-first path (`FromProg`): regenerates the triad layer via the standard R→E→T pipeline; splices via `spliceProgression` with seam movement-fix, then re-derives the chordscale S/M layers over the WHOLE spliced progression (key boundaries are global). The jazz path (`FromProgJ`) does the same re-derivation after its splice.
 - Composes with the usual modifier chain (`cue`, `len`, `seek`, `entropy`, `tonal`, `attempt`).
 
 ### Multi-attempt rank-and-select (`attempt N K`)
 
 `attempt N K` wraps any generation modifier chain in a rank-and-select pass: produces up to `K` attempts, stops early once `N` *viable* progressions have been collected, returns the single highest-scoring one. Applies uniformly to `gen`, `genI`/`genP`, `genFrom`, etc.
 
-A generation is **viable** iff `psModeValidity >= 1.0` (structural — always true for walk-generated progressions) AND `totalScore >= _gcViabilityFloor` (default `0.5`, exposed via the `viability T` modifier). Calibrated from a 30-sample online probe (remapped exactly when mode validity was demoted to gate-only: new = (old − 0.2)/0.8); T=0.5 catches the bottom ~20% of attempts while keeping `attempt 3 12` reliable.
+A generation is **viable** iff `psModeValidity >= 1.0` (structural — always true for walk-generated progressions) AND `totalScore >= _gcViabilityFloor` (default `0.5`, exposed via the `viability T` modifier). Measured at entropy 0.4 over 8 and 16 bars (160 online attempts each of `gen`, `genE`, `genJ` and `genP`; offline, 40 of `gen` and 20 each of `genE` and `genP`): the floor turns away about 1 `gen` or `genE` attempt in 80, 1 `genP` attempt in 4 (online and offline alike, and more at 8 bars than at 16), and no `genJ` attempt or offline `gen` or `genE` attempt, so `attempt 3 12` stays reliable; a `genP` chain that wants more of its attempts kept sets `viability` lower.
 
-When `_gcSeek != "none"`, `generateBest` opens one shared `Bolt.Pipe`, scores each attempt via `scoreProgressionOnline` under the user's composer blend, and ranks with `defaultWeights` (cadence-favourability dominant: 0.5 cf, 0.25 each on rm/vl; mode validity is a hard gate, not a weight — it is structurally 1.0 on every walk output). When `_gcSeek == "none"`, scoring stays pure and uses `defaultWeightsOffline` (0.5 rm / 0.5 vl). Neo4j-unreachable while online surfaces the error directly — matching the existing generation pipeline.
+When `_gcSeek != "none"`, `generateBest` opens one graph source for the whole run of `gen`, `genE` or `genP` (`sourceFor`, memoised): every attempt's walk and the scorer read through it, so a node is fetched and resolved under the blend once (`genJ` opens the graph for each attempt and scores through a cache of the `:Change` graph). Each attempt is scored via `scoreProgressionOnline` and ranked with `defaultWeights` (cadence-favourability dominant: 0.5 cf, 0.25 each on rm/vl; mode validity is a hard gate, not a weight — it is structurally 1.0 on every walk output). When `_gcSeek == "none"`, scoring stays pure and uses `defaultWeightsOffline` (0.5 rm / 0.5 vl). Root motion is measured between harmonic roots (`frameRoot`; between basses for `genJ`), and voice leading is the mean over the edges of the cheapest close-position connection (both bars folded into one octave, the fold tried at all twelve pitch classes, costed by `voiceLeadingCost`): an edge costing 1.0 scores full marks and one costing 4.5 none. Under an active `rise`/`fall`, the attempt that kept the direction on most of its own steps wins before the total is consulted (`directionViolations`). Neo4j-unreachable while online surfaces one line naming the address and the way out; generation gives up on a graph that does not answer within 3 s (`connectNeo4jLive`).
 
 Per-edge cadence-favourability is a hybrid of corpus presence (0.5 base) plus within-source share (up to 0.5 bonus), so a transition that's in the corpus AT ALL contributes meaningfully even when it's one of many valid choices from its source. Calibration based on observed per-source-prior distribution from a live data probe (rationale documented in `Scoring/Progression.hs` `edgeScore`).
 
@@ -459,7 +353,7 @@ s  <- seek "*" $ viability 0.0 $ attempt 3 12 $ gen
 
 ### Mode-invariant note (Phase 1 background)
 
-Walk-driven generation is proven (via induction over `Strata.allowedNext` + `pickPartner`) to never produce `ModeInvalid`. The earlier arbitrary Aeolian fallback (substituting Aeolian-on-triad-root for non-classifying overlaps) has been removed. If a future code path produces a 6-PC overlap (only reachable via overrides that violate tristrata adjacency), it is stored faithfully in `modeLayer` as a 6-PC chroma — no masquerade. Downstream code (walking bass, voicings) consumes the chroma directly, so the failure mode is "one bar plays from a 6-PC mode set" rather than a runtime crash or a silent musical fabrication.
+Walk-driven generation is proven (via induction over `Strata.allowedNext` + `pickPartner`) to never produce `ModeInvalid`: `relStrata` and `absStrata` only narrow the `allowedNext` pool, and a tristrata lock that leaves the starting strata out refuses to start. There is no Aeolian fallback for a non-classifying overlap. If a future code path pairs two strata whose union is not seven notes (two strata of one tristrata always make seven), the overlap is stored faithfully in `modeLayer` as it stands — no masquerade. Downstream code (walking bass, voicings) consumes the chroma directly, so the failure mode is "one bar plays from a 6-PC mode set" rather than a runtime crash or a silent musical fabrication.
 
 ## Common Verification Scenarios
 
@@ -502,7 +396,7 @@ invertChord (Chord intervals) n = Chord (rotate n intervals)
 stack test
 
 # REPL verification
-cd /Users/oscarsouth/.stack/global-project && stack ghci << 'EOF'
+stack ghci theHarmonicAlgorithm:lib << 'EOF'
 :set -XOverloadedStrings
 import Harmonic.Rules.Types.Harmony
 invertChord (Chord [P 0, P 4, P 7]) 1  -- Should show first inversion

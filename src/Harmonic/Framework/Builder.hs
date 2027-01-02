@@ -1,6 +1,6 @@
 -- |
 -- Module      : Harmonic.Framework.Builder
--- Description : Generative engine for harmonic progressions with unified diagnostics interface
+-- Description : Generative engine for harmonic progressions: the modifier chain and its four families
 --
 -- This module implements the main generation loop that connects:
 --
@@ -16,44 +16,45 @@
 -- E scores candidates via database-derived probabilities, and T selects
 -- via gamma-distributed probabilistic traversal.
 --
--- == Unified Generation Interface
+-- == Generation Interface
 --
--- The module provides three public generation functions with /identical type signatures/:
+-- A generation is a chain of modifiers ending in a generator, and returns a
+-- 'Harmonic.Rules.Types.ProgressionContext.ProgressionContext':
 --
 -- @
---   genSilent    :: CadenceState -> Int -> String -> Double -> HarmonicContext -> IO Progression
---   genStandard  :: CadenceState -> Int -> String -> Double -> HarmonicContext -> IO Progression
---   genVerbose   :: CadenceState -> Int -> String -> Double -> HarmonicContext -> IO Progression
+--   s <- seek "bach:60 debussy:40" $ tonal ctx $ entropy 0.4 $ len 8 $ gen
 -- @
 --
--- All three functions:
---   * Return @IO Progression@ (NOT tuples)
---   * Print diagnostics as /side effects/ based on verbosity level
---   * Enable seamless switching between verbosity levels without code changes
+-- Four families share the chain: 'gen' (triads from the classical graph),
+-- 'genE' (polytonal: a 'gen' foundation with two partner triad chains),
+-- 'genP' and its aliases 'genI' to 'genXI' (the octatripentatonic strata
+-- walk), and 'genJ' (the jazz graph). 'genFrom' regenerates a range of
+-- bars of a context in its own family, and 'attempt' ranks several
+-- generations and keeps the best.
 --
--- === Verbosity Levels
+-- === Verbosity
 --
--- [0 - Silent] @genSilent@: No diagnostic output. Use when you only want the progression.
+-- Every generator has three forms of one type, so the level changes without
+-- the surrounding code changing:
 --
--- [1 - Standard] @genStandard@: Prints per-step diagnostics including:
---   * Prior and posterior cadence states
---   * Candidate pool composition (graph candidates, fallback candidates)
---   * Top candidates with scores
---   * Selected candidate source (graph or fallback)
---   * Rendered chord names
+-- [@gen@] prints the chord grid.
 --
--- [2 - Verbose] @genVerbose@: Prints everything from Standard plus:
---   * TRANSFORM TRACE: Complete render pipeline (intervals, transposition, zero-form, naming)
---   * ADVANCE TRACE: Root motion computation with pitch class arithmetic
---   * Verification: DB stored name vs computed name
+-- [@gen'@] adds, for each step, the prior and chosen cadence, the sizes of
+--   the graph and fallback pools, the candidates the choice was drawn from,
+--   where the chosen one came from, and its chord name.
 --
--- === Legacy Diagnostic Functions
+-- [@gen''@] adds the score of each candidate, the root arithmetic of each
+--   advance, and under 'attempt' the scoreboard. The render pipeline of each
+--   chord (intervals, transposition, zero form, naming) is printed by the
+--   positional 'genVerbose'.
 --
--- For backward compatibility, the module still exports:
---   * @generate'@ - Returns @(Progression, GenerationDiagnostics)@ tuple
---   * @generate''@ - Returns @(Progression, GenerationDiagnostics)@ tuple with max diagnostics
+-- === Positional functions
 --
--- Use these when you need to programmatically extract diagnostics rather than printing them.
+-- 'genSilent', 'genStandard' and 'genVerbose' take the same five arguments
+-- in order (start, length, composers, entropy, context) and return a bare
+-- 'Harmonic.Rules.Types.Progression.Progression'. @generate'@ and
+-- @generate''@ return the progression with its 'GenerationDiagnostics', for
+-- code that reads a trace where the others print it.
 --
 -- == Score Composition Details
 --
@@ -75,7 +76,7 @@
 -- computed at runtime based on movement intervals from a user-defined
 -- starting CadenceState.
 --
--- == Filter Notation (from original README)
+-- == Filter Notation
 --
 -- === Overtones\/Pitch Set Filter
 -- * Fundamental pitches (derives overtones): @"E A D G"@ (bass tuning)
@@ -84,13 +85,13 @@
 -- * Wildcard: @"*"@ (all pitches)
 --
 -- === Tonality (Key) Filter
--- * Key signature: @"bb"@, @"###"@, @"4b"@, @"0#"@
--- * Named key: @"C"@, @"G"@, @"F#"@, @"Bb"@
+-- * Numbered key signature (a major scale): @"0#"@ (C major), @"2#"@ (D major), @"4b"@ (Ab major)
+-- * Note name (that single pitch, not a key): @"C"@, @"Bb"@
 -- * Wildcard: @"*"@ (no key filtering)
 --
 -- === Root Notes Filter
 -- * Pitches: @"E F# G"@
--- * Key signature: @"1b"@, @"#"@, @"##"@ (D major)
+-- * Numbered key signature: @"1b"@ (the roots of F major), @"2#"@ (of D major)
 -- * Wildcard: @"*"@ (all roots)
 
 module Harmonic.Framework.Builder
@@ -144,18 +145,9 @@ module Harmonic.Framework.Builder
   , execGenConfig
   , execGenConfigPC
 
-    -- * Positional Generation (legacy\/internal)
-  , generate
-  , generateWith
-
     -- * Positional Generation with Diagnostics
   , generate'
   , generate''
-
-    -- * Positional Generation with Print Output
-  , genPrint
-  , genPrint'
-  , genPrint''
 
     -- * Unified Positional Interface
   , genSilent
@@ -192,14 +184,14 @@ module Harmonic.Framework.Builder
   , takeFromBeginning
   , takeFromEnd
   , takeFromMiddle
-  , printHeader
+  , freezeCue
+  , cueEscape
   ) where
 
-import           Harmonic.Database (DbActionT, runDb)
+import           Harmonic.Database (connectNeo4jLive, runDb)
 import qualified Data.Text as T
-import           Data.Text (Text)
 import           Control.Monad (forM_, when)
-import           Data.Char (toLower)
+import qualified Harmonic.Evaluation.Database.Query as Q
 import           Data.List (intercalate)
 import           System.Random.MWC (createSystemRandom)
 
@@ -207,10 +199,8 @@ import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Pitch as P
 import qualified Harmonic.Rules.Types.Progression as Prog
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
-import           Harmonic.Rules.Import.Graph (connectNeo4j)
 import qualified Harmonic.Evaluation.Scoring.Progression as PS
 import           Harmonic.Evaluation.Analysis.KeyArea (chordscale)
-import           Control.Monad.IO.Class (liftIO)
 import           Harmonic.Rules.Constraints.Filter (parseTuningNamed)
 import           Harmonic.Rules.Constraints.Overtone (formatOvertoneAnnotationPipe)
 import           Data.Foldable (toList)
@@ -236,73 +226,11 @@ import           Harmonic.Framework.Builder.PolyGen (runPolyGen, runPolyGenFrom)
 -- Shows offline status or the distinct composer names used for online generation.
 composerModeStr :: String -> String
 composerModeStr s
-  | map toLower s == "none" = "Mode: offline (fallback only — no graph)"
-  | s == "*"                = "Mode: online (composers: all)"
+  | Q.isOfflineSeek (T.pack s) = "Mode: offline (fallback only — no graph)"
+  | null names                 = "Mode: online (composers: all)"
   | otherwise               = "Mode: online (composers: " ++ names ++ ")"
   where
     names = intercalate ", " (map (T.unpack . fst) (parseComposersWithOrder (T.pack s)))
-
--------------------------------------------------------------------------------
--- Main Generation Function
--------------------------------------------------------------------------------
-
--- |Generate a harmonic progression from a starting state.
---
--- Arguments:
---   * start: Initial CadenceState (defines starting root and quality)
---   * len: Number of chords to generate
---   * composerStr: Composer blend string ("bach:70 debussy:30")
---   * entropy: Gamma shape parameter (higher = more unusual choices)
---   * context: HarmonicContext filters (R constraints)
---
--- Algorithm:
---   1. Parse composer weights
---   2. For each step: query graph, apply R filter, apply E weights, gamma select
---   3. Apply voice leading optimization to the complete chain
---
--- Returns: Progression type (Phase B)
-generate :: H.CadenceState       -- ^ Starting state (root + quality)
-         -> Int                  -- ^ Number of chords
-         -> Text                 -- ^ Composer blend string
-         -> Double               -- ^ Entropy (gamma shape)
-         -> HarmonicContext      -- ^ R constraints
-         -> IO Prog.Progression
-generate start nBars composerStr ent context =
-  generateWith start nBars composerStr ent context
-
--------------------------------------------------------------------------------
--- String-Friendly Generation (TidalCycles Interface)
--------------------------------------------------------------------------------
-
--- |Positional generate with header + grid output (internal).
-genPrint :: H.CadenceState -> Int -> String -> Double -> HarmonicContext -> IO Prog.Progression
-genPrint start nBars composerStr ent ctx = do
-  (prog, _diag) <- generate' start nBars composerStr ent ctx
-  putStrLn ""
-  printHeader (T.pack composerStr) ent ctx
-  print prog
-  putStrLn ""
-  pure prog
-
--- |Generate with custom configuration
---
--- Simplified algorithm:
---   1. Start with user-provided CadenceState
---   2. For each step: build candidate pool, gamma-select next cadence
---   3. Candidate pool = graph transitions (filtered) + consonanceFallback
---      (unlimited — the pool is never truncated)
-generateWith :: H.CadenceState
-             -> Int
-             -> Text
-             -> Double
-             -> HarmonicContext
-             -> IO Prog.Progression
-generateWith start nBars composerStr ent context = do
-  let pctx = parseContextOnce context
-  rng <- createSystemRandom
-  source <- sourceFor composerStr
-  (chain, _) <- buildChainWith source rng Nothing ent context (const pctx) start (nBars - 1)
-  pure $ chainToProgression chain
 
 -------------------------------------------------------------------------------
 -- Generation with Diagnostics (Verbosity 1)
@@ -322,19 +250,7 @@ generate' :: H.CadenceState -> Int -> String -> Double -> HarmonicContext
 generate' start nBars composerStr ent ctx =
   genWithV (Just 1) start nBars composerStr ent ctx
 
--- |Positional generate with compact musical summary (internal).
-genPrint' :: H.CadenceState -> Int -> String -> Double -> HarmonicContext
-          -> IO Prog.Progression
-genPrint' start nBars composerStr ent ctx = do
-  (prog, diag) <- generate' start nBars composerStr ent ctx
-  renderStandardSteps show composerStr ctx diag
-  putStrLn ""
-  printHeader (T.pack composerStr) ent ctx
-  print prog
-  putStrLn ""
-  pure prog
-
--- |Per-step Standard renderer extracted from 'genPrint''. Emits the
+-- |Per-step Standard renderer. Emits the
 -- compact summary + per-step lines, terminated by the trailing ━ rule.
 -- Does NOT print the final header + grid; callers do that.
 -- The first argument maps a trace position (1 = the starting\/seed row,
@@ -394,9 +310,13 @@ renderStandardSteps barLabel composerStr ctx diag = do
                ++ "  " ++ mvmt ++ " → " ++ chord ++ "  " ++ src ++ " " ++ selIdx
                ++ overtoneSuffix
 
-    let posteriorRootPC = sdPosteriorRootPC step
+    -- Each candidate is named as the chord it would have been, spelled
+    -- the way the bar that was chosen is spelled.
+    let spell = case drop (barNum - 1) allStates of
+          (st : _) -> H.enharmonicFunc (H.stateSpelling st)
+          []       -> P.flat
         renderCandidateName name =
-          case parseCadenceFromString name posteriorRootPC of
+          case renderCandidate spell (sdPriorFrameRootPC step) name of
             Just renderedName -> renderedName
             Nothing -> name
 
@@ -421,13 +341,20 @@ renderStandardSteps barLabel composerStr ctx diag = do
 genWithV :: Maybe Int -> H.CadenceState -> Int -> String -> Double -> HarmonicContext
          -> IO (Prog.Progression, GenerationDiagnostics)
 genWithV mLevel start nBars composerStr ent context = do
+  source <- sourceFor (T.pack composerStr)
+  genWithSource source mLevel start nBars ent context
+
+-- |'genWithV' over a source already open: the walk of one attempt among
+-- several that share it.
+genWithSource :: TransitionSource -> Maybe Int -> H.CadenceState -> Int -> Double -> HarmonicContext
+              -> IO (Prog.Progression, GenerationDiagnostics)
+genWithSource source mLevel start nBars ent context = do
   let pctx = parseContextOnce context
   rng <- createSystemRandom
-  source <- sourceFor (T.pack composerStr)
-  (chain, stepDiags) <- buildChainWith source rng mLevel ent context (const pctx) start (nBars - 1)
-  let prog = chainToProgression chain
+  (chain, stepDiags) <- buildChainWith source rng mLevel ent (const pctx) start (nBars - 1)
+  let prog = Prog.fromCadenceStates chain
       diag = GenerationDiagnostics
-        { gdStartCadence = show (extractCadence start)
+        { gdStartCadence = show (H.stateCadence start)
         , gdStartRoot = show (H.stateCadenceRoot start)
         , gdRequestedLen = nBars
         , gdActualLen = Prog.progLength prog
@@ -435,6 +362,7 @@ genWithV mLevel start nBars composerStr ent context = do
         , gdSteps = stepDiags
         , gdProgression = prog
         , gdJazzTrace = []
+        , gdNotes     = []
         }
   pure (prog, diag)
 
@@ -457,19 +385,7 @@ generate'' :: H.CadenceState -> Int -> String -> Double -> HarmonicContext
 generate'' start nBars composerStr ent ctx =
   genWithV (Just 2) start nBars composerStr ent ctx
 
--- |Positional generate with verbose traces (internal).
-genPrint'' :: H.CadenceState -> Int -> String -> Double -> HarmonicContext
-           -> IO Prog.Progression
-genPrint'' start nBars composerStr ent ctx = do
-  (prog, diag) <- generate'' start nBars composerStr ent ctx
-  renderVerboseSteps show composerStr diag
-  putStrLn ""
-  printHeader (T.pack composerStr) ent ctx
-  print prog
-  putStrLn ""
-  pure prog
-
--- |Per-step Verbose renderer extracted from @genPrint'''@. Emits the
+-- |Per-step Verbose renderer. Emits the
 -- verbose summary + per-step trace, terminated by the trailing ━ rule.
 -- Does NOT print the final header + grid; callers do that.
 -- First argument as in 'renderStandardSteps': trace position → displayed
@@ -517,22 +433,22 @@ renderVerboseSteps barLabel composerStr diag = do
         putStrLn $ "  Advance: " ++ atCurrentRoot at ++ " (" ++ show (atCurrentRootPC at) ++ ")"
                    ++ " + " ++ show (atMovementInterval at) ++ " → "
                    ++ atNewRoot at ++ " (" ++ show (atNewRootPC at) ++ ")"
+                   ++ (if atNewBassPC at == atNewRootPC at then ""
+                       else ", over " ++ atNewBass at ++ " (" ++ show (atNewBassPC at) ++ ")")
       Nothing -> return ()
 
     putStrLn ""
 
   putStrLn "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
--- |Generate with custom configuration and maximum diagnostics (internal).
 -------------------------------------------------------------------------------
 -- Unified Interface
 -------------------------------------------------------------------------------
 
 -- |Generate a progression with NO diagnostic output (verbosity 0 - silent mode).
 genSilent :: H.CadenceState -> Int -> String -> Double -> HarmonicContext -> IO Prog.Progression
-genSilent start nBars composerStr ent ctx = do
-  (prog, _diag) <- generate' start nBars composerStr ent ctx
-  pure prog
+genSilent start nBars composerStr ent ctx =
+  fst <$> genWithV Nothing start nBars composerStr ent ctx
 
 -- |Generate a progression with STANDARD diagnostic output (verbosity 1).
 genStandard :: H.CadenceState -> Int -> String -> Double -> HarmonicContext -> IO Prog.Progression
@@ -551,14 +467,6 @@ genVerbose start nBars composerStr ent ctx = do
 -------------------------------------------------------------------------------
 -- Modifier-Based Generation API
 -------------------------------------------------------------------------------
-
--- |Per-step diagnostic collection level for a 'Verbosity': Silent
--- collects nothing (nothing would render it), Standard the step trace,
--- Verbose the full transform\/advance traces.
-diagLevelOf :: Verbosity -> Maybe Int
-diagLevelOf Silent   = Nothing
-diagLevelOf Standard = Just 1
-diagLevelOf Verbose  = Just 2
 
 -- |Execute a 'GenConfig', producing a progression.
 --
@@ -584,9 +492,10 @@ execGenConfigWithDiag gc = do
     PolyMode -> error "unreachable: PolyMode dispatches to runPolyGen before this case"
     FromProgPoly {} -> error "unreachable: FromProgPoly dispatches to runPolyGenFrom before this case"
 
-    Fresh ->
-      genWithV (diagLevelOf (_gcVerbosity gc)) start (_gcLen gc)
-               (_gcSeek gc) (_gcEntropy gc) (_gcTonal gc)
+    Fresh -> do
+      source <- walkSource gc
+      genWithSource source (diagLevelOf (_gcVerbosity gc)) start (_gcLen gc)
+                    (_gcEntropy gc) (_gcTonal gc)
 
     GridMode -> do
       let grid = Prog.fromCadenceStates (replicate (_gcLen gc) start)
@@ -599,28 +508,34 @@ execGenConfigWithDiag gc = do
             , gdSteps        = []
             , gdProgression  = grid
             , gdJazzTrace    = []
+            , gdNotes        = []
             }
       pure (grid, diag)
 
-    FromProg srcProg s e -> do
+    FromProg srcProg s _e -> do
       -- Regeneration walks triads. A uniform 4-note source (hand-built
       -- lead' material) keeps its untouched bars; the regenerated range
       -- comes back triadic — the walk seeds from the bar's most-consonant
-      -- embedded triad — announced so the downgrade is never silent.
+      -- embedded triad — announced in the run's notes, so the downgrade is
+      -- never silent and a run of attempts says it once, for its winner.
       let srcSizes = [ length (H.cadenceIntervals (H.stateCadence cs))
                      | cs <- toList (Prog.unProgression srcProg) ]
-          srcExtended = not (null srcSizes) && all (>= 4) srcSizes
           srcMixed = length (nub srcSizes) > 1
-      when (srcExtended && _gcMaxAttempts gc <= 1) $
-        putStrLn "genFrom: extended source — regenerated bars come back as plain triads (the walk seeds from each bar's most-consonant embedded triad)"
-      when (srcMixed && _gcMaxAttempts gc <= 1) $
-        putStrLn "genFrom: hand-mixed source cardinalities — regenerating as plain triads (regen never amplifies mixing)"
-      -- Generate _gcLen+1 chords (cue + new), then drop cue, splice into source.
-      (fullProg, regenDiag) <- genWithV (diagLevelOf (_gcVerbosity gc)) start (_gcLen gc + 1)
-                                 (_gcSeek gc) (_gcEntropy gc) (_gcTonal gc)
+          srcExtended = not (null srcSizes) && all (>= 4) srcSizes && not srcMixed
+          downgrade =
+            [ "genFrom: extended source — regenerated bars come back as plain triads (the walk seeds from each bar's most-consonant embedded triad)"
+            | srcExtended ] ++
+            [ "genFrom: hand-mixed source cardinalities — regenerating as plain triads (regen never amplifies mixing)"
+            | srcMixed ]
+      -- Generate the cue plus the regenerated bars, drop the cue, splice
+      -- into the source over the range those bars cover.
+      let (rSize, effE) = Prog.regenRange (Prog.progLength srcProg) s (_gcLen gc)
+      source <- walkSource gc
+      (fullProg, regenDiag) <- genWithSource source (diagLevelOf (_gcVerbosity gc)) start (rSize + 1)
+                                 (_gcEntropy gc) (_gcTonal gc)
       let newChords = drop 1 $ toList $ Prog.unProgression fullProg
-          result    = Prog.spliceProgression srcProg s e newChords
-      pure (result, regenDiag)
+          result    = Prog.spliceProgression H.RootMotion srcProg s effE newChords
+      pure (result, regenDiag { gdNotes = gdNotes regenDiag ++ downgrade })
 
     StrataMode _  -> error "unreachable: StrataMode dispatches to runStrataGen before this case"
     FromProgPC {} -> error "unreachable: FromProgPC dispatches to runStrataGenFrom before this case"
@@ -658,11 +573,10 @@ execGenConfigPC gc
 -- pass path and the multi-attempt winner.
 --
 -- For strata modes ('StrataMode', 'FromProgPC') Standard\/Verbose use the
--- 'printStrataDiagnostics' renderer (legacy 'printDiagnostics' would mis-
--- render the strata trace). For legacy modes ('Fresh', 'GridMode',
+-- 'printStrataDiagnostics' renderer ('printDiagnostics' would mis-render
+-- the strata trace). For the triad modes ('Fresh', 'GridMode',
 -- 'FromProg') Standard uses 'renderStandardSteps' and Verbose uses
--- 'renderVerboseSteps' — matching the byte-for-byte output of the old
--- 'genPrint''/@genPrint''''@ wrappers.
+-- 'renderVerboseSteps'.
 --
 -- The header + grid always reflect the full 'PC.triadLayer pc'. For
 -- 'FromProgPC' \/ 'FromProg' that's the spliced result (full source
@@ -679,18 +593,26 @@ emitFinalised gc (pc, diag) = do
   -- material, and the strata path has its own containment check.
   -- Every FRESH mode gets the notice: strata's own containment check
   -- covers chroma only (not key/roots), and jazz has no other R report.
+  -- A bar 1 drawn for the caller by 'tonalStartCue' takes its root from
+  -- the roots filter wherever the key puts it, so that root is no escape.
+  let drawnRoot = not (_gcCueExplicit gc)
   case _gcMode gc of
-    Fresh        -> emitCueNotice
-    GridMode     -> emitCueNotice
-    PolyMode     -> emitCueNotice
-    JazzMode     -> emitCueNotice
-    StrataMode _ -> emitCueNotice
+    Fresh        -> emitCueNotice drawnRoot
+    GridMode     -> emitCueNotice drawnRoot
+    PolyMode     -> emitCueNotice drawnRoot
+    JazzMode     -> emitCueNotice False
+    StrataMode _ -> emitCueNotice False
     _            -> pure ()
   -- Typo'd filter tokens are named once per invocation — the parsers'
   -- silent-[] convention otherwise turns "hcRoots \"* -Bb'\"" with a bad
   -- token into an unconstrained walk with no signal. Printed at every
   -- verbosity: a wrong constraint is wrong even under Silent.
   mapM_ putStrLn (pcWarnings (parseContextOnce (_gcTonal gc)))
+  -- A seek token with no usable weight is named the same way: left out
+  -- quietly it would tilt the blend, or widen it to the whole corpus.
+  mapM_ putStrLn (snd (Q.parseComposerTokens (T.pack (_gcSeek gc))))
+  mapM_ putStrLn (_gcNotes gc)
+  mapM_ putStrLn (gdNotes diag)
   let isStrata = case _gcMode gc of
         StrataMode _    -> True
         FromProgPC {}   -> True
@@ -726,8 +648,7 @@ emitFinalised gc (pc, diag) = do
           putStrLn (regenNoteStr s)
         _ -> pure ()
       regenNoteStr s =
-        let rN   = max 0 (gdActualLen diag - 1)
-            eEff = ((s - 2 + rN) `mod` max 1 nBars) + 1
+        let eEff = snd (Prog.regenRange (max 1 nBars) s (_gcLen gc))
         in "regenerated bars " ++ show s ++ ".." ++ show eEff ++ " of "
            ++ show nBars ++ " (trace numbers are source bars; first row is the seed)"
   regenNote
@@ -737,11 +658,11 @@ emitFinalised gc (pc, diag) = do
     -- lines are emitted here — exactly once, attempt loop included.
     _ | isJazz -> mapM_ putStrLn (gdJazzTrace diag)
     Standard
-      | isStrata  -> printStrataDiagnostics barLabel 1 diag
+      | isStrata  -> printStrataDiagnostics barLabel diag
       | isPoly    -> printPolyDiagnostics barLabel 1 diag
       | otherwise -> renderStandardSteps barLabel (_gcSeek gc) (_gcTonal gc) diag
     Verbose
-      | isStrata  -> printStrataDiagnostics barLabel 2 diag
+      | isStrata  -> printStrataDiagnostics barLabel diag
       | isPoly    -> printPolyDiagnostics barLabel 2 diag
       | otherwise -> renderVerboseSteps barLabel (_gcSeek gc) diag
   putStrLn ""
@@ -754,9 +675,9 @@ emitFinalised gc (pc, diag) = do
     print (PC.layer PC.TSM pc)
   putStrLn ""
   where
-    emitCueNotice =
+    emitCueNotice rootFree =
       case Seq.viewl (Prog.unProgression (PC.triadLayer pc)) of
-        firstState Seq.:< _ -> printCueEscapeNotice (_gcTonal gc) firstState
+        firstState Seq.:< _ -> mapM_ putStrLn (cueEscape rootFree (_gcTonal gc) firstState)
         Seq.EmptyL          -> pure ()
 
 -- |Single-pass body of 'execGenConfigPC' — used directly when no multi-
@@ -810,23 +731,8 @@ generateBest gc0 = do
   -- Immediate user feedback before the K-attempt loop blocks. Tidal's
   -- GHCi stdout is line-buffered, so the newline flushes right away.
   putStrLn "composing .."
-  -- One cue draw for the whole loop: the K attempts rank K walks from ONE
-  -- starting chord. Without this, a random default cue re-draws per
-  -- attempt and the scoreboard compares progressions in different keys.
-  -- genE's partner chains still redraw per attempt, so the layer pass
-  -- keeps its per-attempt variety.
-  -- genP draws its cue from inside its stratum, so the frozen cue has to be
-  -- drawn the same way or the generator would discard it and redraw per
-  -- attempt — the very thing freezing prevents.
-  start0 <- case _gcMode gc0 of
-    StrataMode sLbl | not (_gcCueExplicit gc0) -> strataStartCue sLbl gc0
-    JazzMode        | not (_gcCueExplicit gc0) -> jazzStartCue gc0
-    Fresh           | not (_gcCueExplicit gc0) -> tonalStartCue gc0
-    GridMode        | not (_gcCueExplicit gc0) -> tonalStartCue gc0
-    PolyMode        | not (_gcCueExplicit gc0) -> tonalStartCue gc0
-    _                                          -> _gcCue gc0
-  let gc = gc0 { _gcCue = pure start0, _gcCueExplicit = True }
-      online = map toLower (_gcSeek gc) /= "none"
+  gc <- freezeCue gc0
+  let online = not (Q.isOfflineSeek (T.pack (_gcSeek gc)))
       isJazzGc = case _gcMode gc of
         JazzMode        -> True
         FromProgJ {}    -> True
@@ -842,95 +748,124 @@ generateBest gc0 = do
   -- the loop); say so rather than printing a bare empty grid.
   when (PC.pcLength winnerPC == 0) $
     putStrLn "⚠ attempt: every attempt produced an empty progression — run the same chain without attempt for the full diagnosis (e.g. an invalid genP cue)"
-  emitFinalised gc (winnerPC, winnerDiag)
+  -- the cue notice reads whether bar 1 was the caller's or drawn for it
+  emitFinalised gc { _gcCueExplicit = _gcCueExplicit gc0 } (winnerPC, winnerDiag)
   -- Verbose + multi-attempt: surface the full scoreboard.
-  when (_gcVerbosity gc == Verbose && _gcMaxAttempts gc > 1) $
+  when (_gcVerbosity gc == Verbose) $
     printAttemptScoreboard (_gcViabilityFloor gc) diags
   pure winnerPC
 
--- |Offline arm of @generateBest@. Pure scoring with
--- 'PS.defaultWeightsOffline'.
+-- |One cue draw for a whole attempt loop: the K attempts rank K walks
+-- from ONE starting chord. Without this, a random default cue re-draws per
+-- attempt and the scoreboard compares progressions in different keys.
+-- genE's partner chains still redraw per attempt, so the layer pass keeps
+-- its per-attempt variety. genP draws its cue from inside its stratum, so
+-- the frozen cue has to be drawn the same way or the generator would
+-- discard it and redraw per attempt — the very thing freezing prevents.
 --
--- The loop receives the caller's 'GenConfig' as-is — per-attempt
--- diagnostics are collected at the caller's verbosity, which the
--- winner's @emitFinalised@ then renders. No printing happens inside the
--- loop (Phase 11 lifted every emission out of 'singlePassExecPCWithDiag').
+-- A drawn cue is marked as given, so no attempt draws again. A
+-- regeneration's cue is already fixed (the bar before the range, or the
+-- caller's), and its flag keeps saying which: the jazz walk departs from
+-- the two differently.
+freezeCue :: GenConfig -> IO GenConfig
+freezeCue gc0 = do
+  let drawn draw
+        | _gcCueExplicit gc0 = _gcCue gc0
+        | otherwise          = draw gc0
+  (start0, fresh) <- case _gcMode gc0 of
+    StrataMode sLbl -> (, True) <$> drawn (strataStartCue sLbl)
+    JazzMode        -> (, True) <$> drawn jazzStartCue
+    Fresh           -> (, True) <$> drawn tonalStartCue
+    GridMode        -> (, True) <$> drawn tonalStartCue
+    PolyMode        -> (, True) <$> drawn tonalStartCue
+    _               -> (, False) <$> _gcCue gc0
+  pure gc0 { _gcCue = pure start0, _gcCueExplicit = _gcCueExplicit gc0 || fresh }
+
+-- |Offline arm of @generateBest@: pure scoring, ranked with
+-- 'PS.defaultWeightsOffline'.
 runOffline :: GenConfig
            -> IO (PC.ProgressionContext, GenerationDiagnostics, [AttemptDiagnostic])
-runOffline gc = do
-  let maxN   = max 1 (_gcMaxAttempts gc)
-      target = max 1 (_gcViableTarget gc)
-      floorT = _gcViabilityFloor gc
-  scored <- offlineLoop gc maxN target floorT
-  finaliseScored gc scored
+runOffline gc = attemptLoop (pure . scoreOffline) gc >>= finaliseScored gc
+  where
+    scoreOffline pc
+      | PC.pcFamily pc == PC.FPoly =
+          let poly = PS.scorePoly PS.defaultWeightsOffline pc
+          in (PS.pyT poly, PS.pyTotal poly, Just poly)
+      | otherwise =
+          let ps = PS.scoreProgression pc
+          in (ps, PS.totalScore PS.defaultWeightsOffline ps, Nothing)
 
--- |Online arm of @generateBest@. SCORING shares one connection and one
--- 'PS.TransitionCache' across the entire K-attempt loop (attempts 2..K
--- score almost query-free); each attempt's GENERATION still opens its own
--- connection inside the walk (an HTTP manager — cheap, and the walk owns
--- its lifecycle). Scores via 'PS.scoreProgressionOnline' under @_gcSeek@
--- as the composer blend; ranks via 'PS.defaultWeights'.
+-- |Online arm of @generateBest@. One graph source is opened for the whole
+-- K-attempt loop and shared by every attempt's walk and by the scorer:
+-- one connection, each node fetched and resolved under the blend once
+-- ('memoised'), and a misspelt composer reported once. Scores via
+-- 'PS.scoreProgressionOnline'; ranks via 'PS.defaultWeights'.
 --
--- If Neo4j is unreachable, 'connectNeo4j' will surface the error directly
+-- If Neo4j is unreachable, opening the source surfaces the error directly
 -- — matching the existing generation pipeline's behaviour for the same
 -- condition. Users who want to bypass Neo4j entirely opt in via
 -- @seek "none"@.
 runOnline :: GenConfig
           -> IO (PC.ProgressionContext, GenerationDiagnostics, [AttemptDiagnostic])
 runOnline gc = do
-  let maxN    = max 1 (_gcMaxAttempts gc)
-      target  = max 1 (_gcViableTarget gc)
-      floorT  = _gcViabilityFloor gc
-      seekTxt = T.pack (_gcSeek gc)
-  pipe <- connectNeo4j
-  cache <- PS.newTransitionCache
-  scored <- runDb pipe (onlineLoop cache seekTxt gc maxN target floorT)
-  finaliseScored gc scored
+  source <- memoised =<< sourceFor (T.pack (_gcSeek gc))
+  attemptLoop (scoreOnline source) gc { _gcSource = Just source } >>= finaliseScored gc
+  where
+    scoreOnline source pc
+      | PC.pcFamily pc == PC.FPoly = do
+          poly <- PS.scorePolyOnline source PS.defaultWeights pc
+          pure (PS.pyT poly, PS.pyTotal poly, Just poly)
+      | otherwise = do
+          ps <- PS.scoreProgressionOnline source pc
+          pure (ps, PS.totalScore PS.defaultWeights ps, Nothing)
 
--- |Jazz arm of @generateBest@: identical loop shape to the online arm,
--- scored via 'PS.scoreProgressionJazz' — the same pure components, with
--- cadence favourability taken from the @Change@ graph under the seek
--- spec's jazz half. Ranked with 'PS.defaultWeights' (the jazz graph is
--- always online; @seek "none"@ was already refused by the walk).
+-- |Jazz arm of @generateBest@: the same loop, scored via
+-- 'PS.scoreProgressionJazz' — the same pure components, with cadence
+-- favourability taken from the @Change@ graph under the seek spec's jazz
+-- half. Ranked with 'PS.defaultWeights' (the jazz graph is always online;
+-- @seek "none"@ was already refused by the walk).
 runJazzBest :: GenConfig
             -> IO (PC.ProgressionContext, GenerationDiagnostics, [AttemptDiagnostic])
-runJazzBest gc = do
+runJazzBest gc0 = do
   -- Refuse seek "none" BEFORE opening the scoring connection: with the
   -- graph down the user must see the refusal, not a connection error.
-  jazzGuardSeek gc
-  let maxN    = max 1 (_gcMaxAttempts gc)
-      target  = max 1 (_gcViableTarget gc)
-      floorT  = _gcViabilityFloor gc
-      seekTxt = T.pack (_gcSeek gc)
-  pipe <- connectNeo4j
+  jazzGuardSeek gc0
+  pipe  <- connectNeo4jLive
   cache <- PS.newTransitionCache
-  scored <- runDb pipe (jazzLoop cache seekTxt gc maxN target floorT)
-  finaliseScored gc scored
+  -- The split asks the graph about every name, so it is resolved once
+  -- here and handed to each attempt's walk and to the scorer alike.
+  split <- runDb pipe (Q.resolveSeekSplit (Q.parseComposerWeights (T.pack (_gcSeek gc0))))
+  let scoreJazz pc = do
+        ps <- runDb pipe (PS.scoreProgressionJazz cache (Q.ssJazz split) pc)
+        pure (ps, PS.totalScore PS.defaultWeights ps, Nothing)
+  attemptLoop scoreJazz gc0 { _gcSeekSplit = Just split } >>= finaliseScored gc0
 
--- |Inner loop for the jazz arm, run under 'runDb'.
-jazzLoop
-  :: PS.TransitionCache -> T.Text -> GenConfig -> Int -> Int -> Double
-  -> DbActionT [ScoredAttempt]
-jazzLoop cache seekTxt gc maxN target floorT = do
-  jazzBlend <- PS.resolveJazzBlend seekTxt
-  let go _ acc 0 = pure (reverse acc)
-      go viableSoFar acc remaining
-        | viableSoFar >= target = pure (reverse acc)
-        | otherwise = do
-            (pc, diag) <- liftIO (singlePassExecPCWithDiag gc)
-            ps <- PS.scoreProgressionJazz cache jazzBlend pc
-            let tot   = PS.totalScore PS.defaultWeights ps
-                isOk  = viableAttempt pc ps && tot >= floorT
-                -- Jazz is single-layer for ranking purposes.
-                acc'  = (pc, ps, tot, isOk, diag, Nothing) : acc
-                viable' = if isOk then viableSoFar + 1 else viableSoFar
-            go viable' acc' (remaining - 1)
-  go (0 :: Int) [] maxN
+-- |The loop every arm shares: generate an attempt (printing nothing),
+-- score it, and stop once '_gcViableTarget' attempts are viable or
+-- '_gcMaxAttempts' have been made. Diagnostics are collected at the
+-- caller's verbosity for the winner's later render.
+attemptLoop
+  :: (PC.ProgressionContext -> IO (PS.ProgressionScore, Double, Maybe PS.PolyScore))
+     -- ^ an attempt's score, its ranked total, and its polytonal breakdown
+  -> GenConfig
+  -> IO [ScoredAttempt]
+attemptLoop score gc = go (0 :: Int) [] (max 1 (_gcMaxAttempts gc))
+  where
+    target = max 1 (_gcViableTarget gc)
+    go _ acc 0 = pure (reverse acc)
+    go viableSoFar acc remaining
+      | viableSoFar >= target = pure (reverse acc)
+      | otherwise = do
+          (pc, diag) <- singlePassExecPCWithDiag gc
+          (ps, tot, poly) <- score pc
+          let isOk  = viableAttempt pc ps && tot >= _gcViabilityFloor gc
+              !acc' = keepingLeader gc ((pc, ps, tot, isOk, diag, poly) : acc)
+          go (if isOk then viableSoFar + 1 else viableSoFar) acc' (remaining - 1)
 
 -- |Structural half of the viability gate: the mode invariant holds AND
 -- the attempt actually produced bars. An invalid 'genP' cue yields an
--- empty progression whose pure axes all score their n<2 default of 1.0 —
--- without the length check it would rank as a perfect attempt.
+-- empty progression, which has no edge to measure and so scores neutral on
+-- every axis — without the length check it would rank as a viable attempt.
 viableAttempt :: PC.ProgressionContext -> PS.ProgressionScore -> Bool
 viableAttempt pc ps =
   PS.psModeValidity ps >= 1.0 && Prog.progLength (PC.triadLayer pc) > 0
@@ -945,59 +880,24 @@ type ScoredAttempt =
   ( PC.ProgressionContext, PS.ProgressionScore, Double, Bool
   , GenerationDiagnostics, Maybe PS.PolyScore )
 
--- |Inner loop for the offline arm. Calls 'singlePassExecPCWithDiag'
--- (no printing) so per-attempt output is fully suppressed; diagnostics
--- are collected at the caller's verbosity for the winner's later render.
-offlineLoop
-  :: GenConfig            -- ^ caller's config (printing already lifted out)
-  -> Int                  -- ^ maxAttempts
-  -> Int                  -- ^ viableTarget
-  -> Double               -- ^ viabilityFloor
-  -> IO [ScoredAttempt]
-offlineLoop gc maxN target floorT = go 0 [] maxN
-  where
-    go _ acc 0 = pure (reverse acc)
-    go viableSoFar acc remaining
-      | viableSoFar >= target = pure (reverse acc)
-      | otherwise = do
-          (pc, diag) <- singlePassExecPCWithDiag gc
-          -- genE is three progressions, not one: rank it on all three
-          -- layers plus how far apart they stand.
-          let ps    = PS.scoreProgression pc
-              poly  = if PC.pcFamily pc == PC.FPoly
-                        then Just (PS.scorePoly PS.defaultWeightsOffline pc)
-                        else Nothing
-              tot   = maybe (PS.totalScore PS.defaultWeightsOffline ps) PS.pyTotal poly
-              isOk  = viableAttempt pc ps && tot >= floorT
-              acc'  = (pc, ps, tot, isOk, diag, poly) : acc
-              viable' = if isOk then viableSoFar + 1 else viableSoFar
-          go viable' acc' (remaining - 1)
-
--- |Inner loop for the online arm, run under 'runDb'.
-onlineLoop
-  :: PS.TransitionCache   -- ^ cross-attempt fetch cache
-  -> T.Text               -- ^ seek string (composer blend)
-  -> GenConfig            -- ^ caller's config (printing already lifted out)
-  -> Int                  -- ^ maxAttempts
-  -> Int                  -- ^ viableTarget
-  -> Double               -- ^ viabilityFloor
-  -> DbActionT [ScoredAttempt]
-onlineLoop cache seekTxt gc maxN target floorT = go 0 [] maxN
-  where
-    go _ acc 0 = pure (reverse acc)
-    go viableSoFar acc remaining
-      | viableSoFar >= target = pure (reverse acc)
-      | otherwise = do
-          (pc, diag) <- liftIO (singlePassExecPCWithDiag gc)
-          ps <- PS.scoreProgressionOnline cache seekTxt pc
-          poly <- if PC.pcFamily pc == PC.FPoly
-                    then Just <$> PS.scorePolyOnline cache seekTxt PS.defaultWeights pc
-                    else pure Nothing
-          let tot   = maybe (PS.totalScore PS.defaultWeights ps) PS.pyTotal poly
-              isOk  = viableAttempt pc ps && tot >= floorT
-              acc'  = (pc, ps, tot, isOk, diag, poly) : acc
-              viable' = if isOk then viableSoFar + 1 else viableSoFar
-          go viable' acc' (remaining - 1)
+-- |The attempts so far (newest first), with the per-step diagnostics of
+-- every attempt but the one now leading let go. Only the winner's trace
+-- is ever rendered, and each step of a trace holds the candidate pools it
+-- was drawn from: kept for every attempt, they stay live until the whole
+-- loop returns. The leader is chosen exactly as 'finaliseScored' chooses
+-- the winner, so the winner's trace is always the one still held.
+keepingLeader :: GenConfig -> [ScoredAttempt] -> [ScoredAttempt]
+keepingLeader gc acc =
+  let inOrder = reverse acc
+      leader  = leaderIndex gc inOrder
+      light i a@(pc, ps, tot, ok, diag, poly)
+        | i == leader = a
+        | otherwise   = let !bare = diag { gdSteps = [], gdJazzTrace = [] }
+                        in (pc, ps, tot, ok, bare, poly)
+      kept = reverse (zipWith light [1 ..] inOrder)
+  -- made now, every attempt: a trace is let go when its attempt is rebuilt
+  -- without it, not when the list is promised
+  in foldr seq () kept `seq` kept
 
 -- |Shared post-loop: builds 'AttemptDiagnostic' values with index +
 -- picked flag set on the maximum-totalScore attempt, and returns the
@@ -1005,9 +905,9 @@ onlineLoop cache seekTxt gc maxN target floorT = go 0 [] maxN
 -- caller to emit via @emitFinalised@), and the per-attempt diagnostic
 -- list (for the scoreboard).
 --
--- The empty-scored defensive branch falls back to a non-silenced
--- 'singlePassExecPCWithDiag', mirroring the prior behaviour where the
--- fallback would print under the caller's verbosity.
+-- The loop makes at least one attempt (its limits are at least 1), so
+-- the empty case does not arise; a single pass answers it, keeping the
+-- function total.
 finaliseScored
   :: GenConfig
   -> [ScoredAttempt]
@@ -1017,32 +917,53 @@ finaliseScored gc scored = case scored of
     (pc, diag) <- singlePassExecPCWithDiag gc
     pure (pc, diag, [])
   xs -> do
-    let indexed = zip [1..] xs
-        -- Direction compliance ranks BEFORE score: an active rise/fall
-        -- spec means a walk that held the direction beats a smoother one
-        -- that surrendered it — K attempts buy rule character, not just
-        -- polish. With no spec every dv is 0 and this is pure score
-        -- order, byte-identical to the old pick.
-        pctx = parseContextOnce (_gcTonal gc)
-        dvOf (pc, _, _, _, _, _) = directionViolations pctx (PC.triadLayer pc)
-        (winnerIdx, (winnerPC, _, _, _, winnerDiag, _)) =
-          maximumByKey (\(_, a@(_, _, tot, _, _, _)) -> (negate (dvOf a), tot)) indexed
+    let indexed   = zip [1..] xs
+        winnerIdx = leaderIndex gc xs
+        (winnerPC, _, _, _, winnerDiag, _) = xs !! (winnerIdx - 1)
         diags = [ AttemptDiagnostic
                     { adIndex  = i
                     , adScore  = ps
                     , adTotal  = tot
                     , adViable = ok
                     , adPicked = i == winnerIdx
-                    , adDirViolations = dvOf a
+                    , adDirViolations = dv
                     , adChords = chordNamesOf (PC.triadLayer pc)
                     , adPoly   = poly
                     }
                 | (i, a@(pc, ps, tot, ok, _, poly)) <- indexed
+                -- counted now, so the record does not hold the attempt
+                , let dv = attemptViolations (parseContextOnce (_gcTonal gc)) gc a
+                , dv `seq` True
                 ]
     pure (winnerPC, winnerDiag, diags)
+
+-- |How many of an attempt's own steps broke an active rise\/fall spec.
+attemptViolations :: ParsedContext -> GenConfig -> ScoredAttempt -> Int
+attemptViolations pctx gc (pc, _, _, _, _, _) =
+  let triad = PC.triadLayer pc
+      -- the bar the walk's first step wrote, and its steps: a
+      -- regeneration takes as many as its range holds, which a length
+      -- longer than the progression does not add to
+      regen s = (s, fst (Prog.regenRange (Prog.progLength triad) s (_gcLen gc)))
+      (firstBar, steps) = case _gcMode gc of
+        FromProg _ s _     -> regen s
+        FromProgPC _ s _   -> regen s
+        FromProgJ _ s _    -> regen s
+        FromProgPoly _ s _ -> regen s
+        _                  -> (2, Prog.progLength triad - 1)
+  in directionViolations pctx firstBar steps triad
+
+-- |Which attempt wins, counted from 1 in the order they were made.
+-- Direction compliance ranks BEFORE score: an active rise\/fall spec
+-- means a walk that held the direction beats a smoother one that
+-- surrendered it — K attempts buy rule character, not just polish. With
+-- no spec every count is 0 and this is pure score order. Of equals the
+-- earliest wins.
+leaderIndex :: GenConfig -> [ScoredAttempt] -> Int
+leaderIndex gc xs = fst (foldr1 (\x y -> if key x >= key y then x else y) (zip [1 ..] xs))
   where
-    maximumByKey :: Ord b => (a -> b) -> [a] -> a
-    maximumByKey f = foldr1 (\x y -> if f x >= f y then x else y)
+    pctx = parseContextOnce (_gcTonal gc)
+    key (_, a@(_, _, tot, _, _, _)) = (negate (attemptViolations pctx gc a), tot)
 
 -- |Extract a chord-name sequence from a triad-layer 'Harmonic.Rules.Types.Progression.Progression' for
 -- the scoreboard's diff column. Mirrors what 'Show Progression'
@@ -1057,13 +978,15 @@ chordNamesOf prog =
 -- |Non-fatal notice when the starting state escapes the active R context
 -- (key\/overtone containment, allowed roots). The cue is always honoured —
 -- 'cue' and the random default cue are the human aberration channel by
--- design — this only makes the escape visible. Prints nothing when the
--- state sits inside R or when the relevant filters are wildcards. Mirrors
--- 'matchesContextWithTarget' with no bass target and no strict containment
--- (its default treatment), so it never flags a state the step filter
--- itself would accept.
-printCueEscapeNotice :: HarmonicContext -> H.CadenceState -> IO ()
-printCueEscapeNotice ctx start = do
+-- design — this only makes the escape visible. 'Nothing' when the state
+-- sits inside R or when the relevant filters are wildcards. Mirrors
+-- 'Harmonic.Framework.Builder.Core.matchesContextWithTarget' with no bass
+-- target and no strict containment (its default treatment), so it never
+-- flags a state the step filter itself would accept. With the first
+-- argument 'True' the state's root is not held to the key\/overtone set:
+-- the draw that made it took the root from the roots filter.
+cueEscape :: Bool -> HarmonicContext -> H.CadenceState -> Maybe String
+cueEscape rootFree ctx start =
   let pctx      = parseContextOnce ctx
       rootPC    = P.unPitchClass (P.pitchClass (H.stateCadenceRoot start))
       intervals = map P.unPitchClass (H.cadenceIntervals (H.stateCadence start))
@@ -1071,6 +994,7 @@ printCueEscapeNotice ctx start = do
       toneOff   = if pcIsKeyWild pctx && pcIsOvertonesWild pctx
                     then []
                     else [ p | p <- nub absPCs
+                             , not (rootFree && p == rootPC)
                              , not (IntSet.member p (pcEffectiveOvertones pctx)) ]
       rootOff   = not (pcIsRootsWild pctx)
                   && not (IntSet.member rootPC (pcAllowedBassNotes pctx))
@@ -1081,6 +1005,5 @@ printCueEscapeNotice ctx start = do
                     ++ " outside the key/overtone set" | not (null toneOff) ]
              ++ [ "root " ++ spellPC rootPC ++ " outside the allowed roots"
                 | rootOff ]
-  when (not (null parts)) $
-    putStrLn $ "⚠ cue escapes R: " ++ intercalate "; " parts
-             ++ "  (" ++ show ctx ++ ")"
+  in if null parts then Nothing
+     else Just ("⚠ cue escapes R: " ++ intercalate "; " parts ++ "  (" ++ show ctx ++ ")")

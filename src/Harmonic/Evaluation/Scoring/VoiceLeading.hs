@@ -48,7 +48,6 @@ module Harmonic.Evaluation.Scoring.VoiceLeading
     -- * Paradigm Solvers (Cyclic DP)
   , solveRoot
   , solveFlow
-  , liteVoicing
   , bassVoicing
   
     -- * Post-processing
@@ -62,6 +61,7 @@ import Data.Maybe (catMaybes)
 import Data.IORef (IORef, newIORef, readIORef, atomicModifyIORef')
 import System.IO.Unsafe (unsafePerformIO)
 import qualified Data.Map.Strict as Map
+import qualified Data.Map.Lazy as LazyMap
 import Data.Map.Strict (Map)
 import qualified Data.Set as Set
 import qualified Data.Vector as V
@@ -99,7 +99,7 @@ targetFirstRootMin = -12
 
 -- |Calculate the movement for a single voice between two concrete pitches.
 -- Movement is measured in absolute semitones (not mod 12 since we're
--- working with concrete pitches in the [0,36] range).
+-- working with concrete pitches, not pitch classes).
 voiceMovement :: Int -> Int -> Int
 voiceMovement from to = abs (to - from)
 {-# INLINE voiceMovement #-}
@@ -133,7 +133,8 @@ minimalMovement (P from) (P to) =
 --   * Contrary motion bonus: −1 per voice pair (any pair) where both
 --     voices move ≤4 semitones in opposite directions (modest divergence).
 --   * Stepwise motion bonus: −1 per stepping voice (movement ∈ {1, 2})
---     when ≥2 voices step. Single-voice steps contribute 0.
+--     beyond the first, i.e. −(count − 1) when ≥2 voices step. Single-voice
+--     steps contribute 0.
 --
 -- Magnitudes calibrated to compose: contrary motion and register exchange
 -- are deliberately disjoint by magnitude (≤4 vs ≥5 thresholds), aligning
@@ -178,8 +179,9 @@ voiceLeadingCost from to
     signedMoves = zipWith (-) to from
 
     -- Per-voice tuples traversed once; pair scans use tails\/zip rather
-    -- than repeated list indexing (the old `!!`-based loops made each
-    -- call effectively O(n³) — a real cost at 36–432 DP candidates\/bar).
+    -- than repeated list indexing (`!!`-based loops make each call
+    -- effectively O(n³) — a real cost at the DP's per-bar candidate
+    -- counts, see 'allVoicings').
     voiceData   = zip3 from to signedMoves
     pairsAll    = [ (a, b) | (a : rest) <- List.tails voiceData, b <- rest ]
     pairsAdj    = zip voiceData (drop 1 voiceData)
@@ -486,10 +488,13 @@ solveMemoCap = 64
 solveMemoRef :: IORef (Map (Bool, [[Int]]) [[Int]])
 solveMemoRef = unsafePerformIO (newIORef Map.empty)
 
--- | Look up, or compute and record, a solve. The stored value is the
--- solver's thunk, so the first consumer to force it does the work and later
--- callers share the result. Two capabilities racing the same key may each
--- compute it — harmless, the value is identical.
+-- | Look up, or compute and record, a solve. The table is value-lazy, so
+-- the stored value is the solver's thunk: installing it costs only the
+-- insertion, the first consumer to force it does the work outside the
+-- table, and later callers share the result. A solver may therefore call
+-- a memoised solver itself, and a lookup of another key never waits on a
+-- solve in progress. Two capabilities racing the same key may each compute
+-- it — harmless, the value is identical.
 memoSolve :: Bool -> ([[Int]] -> [[Int]]) -> [[Int]] -> [[Int]]
 memoSolve rootMode solver chords = unsafePerformIO $ do
   let key = (rootMode, chords)
@@ -500,8 +505,8 @@ memoSolve rootMode solver chords = unsafePerformIO $ do
       let solved = solver chords
       atomicModifyIORef' solveMemoRef $ \t ->
         ( if Map.size t >= solveMemoCap
-            then Map.singleton key solved
-            else Map.insert key solved t
+            then LazyMap.singleton key solved
+            else LazyMap.insert key solved t
         , () )
       pure solved
 
@@ -540,7 +545,7 @@ solveRootRaw chords =
 -- Result is normalized so first chord's root is in [-12, -1].
 --
 -- The voices also avoid consecutive fifths and octaves with the bass that
--- 'solveRoot' gives the same chords: in an orchestra 'flow' plays above 'grid'.
+-- 'solveRoot' gives the same chords: in an orchestra 'Harmonic.Interface.Tidal.Arranger.flow' plays above 'Harmonic.Interface.Tidal.Arranger.grid'.
 -- The rule comes from continuo practice (Nivers 1689), where the hand is chosen
 -- against the bass. See @bassParallelCost@ for its strength.
 -- Memoised: see @memoSolve@.
@@ -573,9 +578,9 @@ solveFlowRaw :: [[Int]] -> [[Int]]
 solveFlowRaw chords =
   let rootPCs = map bassPC chords
       noFilter _ cands = cands  -- No filtering, all inversions allowed
-      -- The raw solver: this runs while 'memoSolve' holds the table, and a nested
-      -- 'solveRoot' would wait on that table for ever.
-      basses = V.fromList [ if null v then 0 else minimum v | v <- solveRootRaw chords ]
+      -- The bass 'solveRoot' gives the same chords, shared with every
+      -- caller that voices them on the root paradigm.
+      basses = V.fromList [ if null v then 0 else minimum v | v <- solveRoot chords ]
       withBass i from to =
         let b  = basses V.! ((i - 1) `mod` V.length basses)
             b' = basses V.! i
@@ -583,14 +588,6 @@ solveFlowRaw chords =
            else bassParallelCost * sum [ parallels [b, x] [b', y] | (x, y) <- uncurry zip (alignVoices from to) ]
       solved = solveCyclicDP noFilter withBass rootPCs chords
   in normalizeByFirstRoot solved
-
--- |LITE paradigm: Literal voicing with no optimization.
--- Takes raw pitch class lists and normalizes them.
--- Normalized so first chord's root is in [-12,-1].
--- Use this for comparing raw pitch classes against optimized voicings.
-liteVoicing :: [[Int]] -> [[Int]]
-liteVoicing [] = []
-liteVoicing raw = normalizeByFirstRoot raw
 
 -- |BASS paradigm: Bass note only (root pitch class per chord).
 -- Extracts the root note (first element, mod 12) from each chord.
@@ -609,8 +606,9 @@ bassVoicing chords = map (\chord -> if null chord then [] else [bassPC chord]) c
 -- into [-12, -1]. One constant transposition for the whole progression:
 -- consistent output register regardless of key or where the solver
 -- explored. (In practice the shift is always -24 after the DP solvers,
--- whose bar 0 is 'initialCompact' in [12, 23], and -12 for
--- 'liteVoicing', whose raw input has its root in [0, 11].)
+-- whose bar 0 is 'initialCompact' in [12, 23], and -12 for the literal
+-- voicing 'Harmonic.Interface.Tidal.Arranger.lite', whose raw input has
+-- its root in [0, 11].)
 normalizeByFirstRoot :: [[Int]] -> [[Int]]
 normalizeByFirstRoot [] = []
 normalizeByFirstRoot voicings@((fr0 : _) : _) =

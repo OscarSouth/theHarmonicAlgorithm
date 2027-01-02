@@ -37,7 +37,6 @@ module Harmonic.Interface.Tidal.Groove
   , son32, son23, rumba32, rumba23, bossa32, bossa23, bellpat32, bellpat23
   ) where
 
-import qualified Harmonic.Rules.Types.Pitch as Pitch
 import qualified Harmonic.Rules.Import.Jazz as J
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Types.Progression as P
@@ -52,30 +51,21 @@ import Sound.Tidal.Context
 -- FUNDAMENTAL uniformly, where 'Harmonic.Interface.Tidal.Arranger.root'
 -- is uniformly the sounding bass. Triads go through inversion detection
 -- (a first-inversion bar reports its harmonic root, not its bass). Bars
--- of more than three tones ask the jazz namer for the rotation: a slash
--- structure (Bb7 over Ab) reports its true root (Bb), matching the
--- chart-convention grid name; a root-position extended chord — and any
--- set the namer cannot read — keeps its stored anchor. The walking bass
--- is unaffected either way: it anchors on the stored root internally
--- and reads a voice function only for beat-1 pitch choice.
+-- of more than three tones, and triads that carry a jazz name, ask the
+-- jazz namer for the rotation: a slash structure (Bb7 over Ab) reports its
+-- true root (Bb), matching the chart-convention grid name; a root-position
+-- extended chord, a jazz @m+@ (a minor triad with a raised fifth, not a
+-- major triad over its third) and any set the namer cannot read keep
+-- their stored anchor. The walking bass
+-- reads a voice function only for beat-1 pitch choice; its classical and
+-- strata walks price the rest of the bar from this same root.
 fund :: P.Progression -> [[Int]]
 fund prog =
   let cadenceStates = toList (P.unProgression prog)
   in map fundToInt cadenceStates
   where
     fundToInt :: H.CadenceState -> [Int]
-    fundToInt cs
-      | length (H.cadenceIntervals (H.stateCadence cs)) > 3 =
-          let anchor = Pitch.unPitchClass (Pitch.pitchClass (H.stateCadenceRoot cs))
-              ivs    = map Pitch.unPitchClass (H.cadenceIntervals (H.stateCadence cs))
-          in case J.jazzFunctionalityR ivs of
-               Just (_, d) | d /= 0 -> [(anchor + d) `mod` 12]
-               _                    -> [anchor]
-      | otherwise =
-          let chord = H.fromCadenceState cs
-              rootNoteName = H.chordNoteName chord
-              rootPc = Pitch.pitchClass rootNoteName
-          in [Pitch.unPitchClass rootPc]
+    fundToInt cs = [J.soundingRoot cs]
 
 -- | Truncate each gate onset's note length to at most @1\/n@ of a bar (bar = 4
 --   cycles), else extend it to the next onset. Only @True@ onsets sound; a
@@ -112,15 +102,31 @@ normalizeToSubRange :: [Int] -> Int
 normalizeToSubRange [] = 11  -- B-2: no sample (silence)
 normalizeToSubRange (pc:_) = 12 + (pc `mod` 12)
 
--- | Hold each onset of @pat@ until the next onset in @bounds@, rewriting the
--- event whole to @[onset, nextBoundary)@ (continuation fragments across cycles
--- are preserved). A boundary is where the note must stop, so the note stops
--- exactly there. Pair with @# legato 1@ so the emitted MIDI note-off lands on the
--- boundary. Values are sampled once at the onset and held for the whole note
--- (no mid-note re-sampling). @look@ is the lookahead\/lookback in cycles; note
--- lengths must not exceed it.
-holdToNext :: Time -> Pattern Bool -> Pattern a -> Pattern a
-holdToNext look bounds pat =
+-- | Where a rest of a pattern begins: an onset wherever one of its events
+-- ends and no other follows on.
+restOnsets :: Pattern a -> Pattern Bool
+restOnsets pat = Pattern q Nothing Nothing
+  where
+    reach = 1 / 1048576
+    q st =
+      let Arc a b = arc st
+          ends    = nub [ t | e <- query pat st { arc = Arc (a - reach) b }, Just w <- [whole e]
+                            , let t = stop w, t >= a, t < b ]
+      in [ Event (Context []) (Just (Arc t (t + reach))) (Arc t (min b (t + reach))) True
+         | t <- ends, null (query pat st { arc = Arc t (t + reach) }) ]
+
+-- | Hold each onset of @pat@ for its own length, rewriting the event whole
+-- to @[onset, end)@ (continuation fragments across cycles are preserved). A
+-- note ends at the first boundary in @bounds@ after its onset (a boundary is
+-- where a sounding note must stop), or after the length @caps@ holds at its
+-- onset if that comes sooner, and never later than @look@ cycles on. Each
+-- note's end is its own: a boundary or a cap that belongs to another note
+-- cannot shorten it or let it run on. Pair with @# legato 1@ so the emitted
+-- MIDI note-off lands on the end. Values are sampled once at the onset and
+-- held for the whole note (no mid-note re-sampling). @look@ is also the
+-- lookback: a note longer than it would be forgotten while it sounds.
+holdToNext :: Time -> Pattern Bool -> Pattern Time -> Pattern a -> Pattern a
+holdToNext look bounds caps pat =
   splitQueries $ pat { query = f, steps = Nothing, pureValue = Nothing }
   where
     f st =
@@ -133,14 +139,17 @@ holdToNext look bounds pat =
                    $ map (start . wholeOrPart)
                    $ filter (\e -> eventHasOnset e && value e)
                    $ query bounds st { arc = Arc (c0 - look) (c0 + look + 1) }
-          nextB s0 = case filter (> s0) bnds of
-                       (x:_) -> x
-                       []    -> c0 + look + 1
+          -- The cap in force at the onset; none, or one that is no length
+          -- at all, leaves the note to its boundaries.
+          capAt s0 = case sortOn (start . part) (query caps st { arc = Arc s0 (s0 + instant) }) of
+                       (e : _) | value e > 0 -> min look (value e)
+                       _                     -> look
           build ev =
             let s0 = start (wholeOrPart ev)
-                w  = Arc s0 (nextB s0)
+                w  = Arc s0 (minimum ((s0 + capAt s0) : take 1 (filter (> s0) bnds)))
             in (\pt -> ev { whole = Just w, part = pt }) <$> subArc a w
       in mapMaybe build ons
+    instant = 1 / 1048576
 
 -- | Groove interface: kick and sub bass locked to the harmony, with chord
 -- selection and kinetics gating from 'IK'.
@@ -148,12 +157,18 @@ holdToNext look bounds pat =
 -- Sub on\/off patterns and the kick pattern are bar-relative:
 -- @\"[1]\/2\"@ = one onset every 2 bars, @\"1*4\"@ = 4 kicks per bar.
 --
--- Each sub note is held by its own duration: from its onset to the next kill
--- boundary — the manual offs (@subOffPat@) and, for @maxDur < 1@, each onset
--- shifted by @maxDur*4@ — emitted with @legato 1@ so the note-off lands on the
--- boundary. The hold is by note length, not by a CC64 pedal: the MPC sub
--- program does not treat CC64 as a damper (a MIDI note-off arriving under a
--- held pedal is stranded), so no CC64 is emitted here at all.
+-- Each sub note is held by its own duration, and the sub is one voice: a
+-- note ends at the first of the next manual off (@subOffPat@), the next sub
+-- note, and — for @maxDur < 1@ — its own onset plus @maxDur@ of a bar. At
+-- @maxDur >= 1@ it is held until one of the first two, and for two bars at
+-- most (@subLook@): onsets further apart than that leave silence between. It
+-- is emitted with @legato 1@ so the note-off lands on that end. One note's
+-- length never decides another's: a shared set of ends would let an early
+-- note's off fall inside a later note, and on a repeated pitch that off
+-- silences the note just struck. The hold is by note length, not by a CC64
+-- pedal: the MPC sub program does not treat CC64 as a damper (a MIDI
+-- note-off arriving under a held pedal is stranded), so no CC64 is emitted
+-- here at all.
 --
 -- Chord selection uses 'innerJoin' — we WANT new note-ons when the chord
 -- changes. Sub is gated at @(0.1, 1)@ and kick at @(0.2, 1)@ via 'ki'. The
@@ -170,7 +185,7 @@ subKick dyn k voiceFunc (maxDur, subOnStr, subOffStr, kickStr) =
 
 -- | 'subKick' with a list in every tuple slot, each walked across the
 -- kinetics range on its own grid: a list of N items splits @[0,1]@ into N
--- equal windows exactly as 'kinPick' does (boundaries belong to the lower
+-- equal windows exactly as 'kinPick' does (a shared edge belongs to the upper
 -- window), and the item whose window holds the current 'kSignal' is the one
 -- in force. The four lists are independent — three note lengths and four
 -- onset patterns coexist, thirds against quarters — and a one-item list
@@ -195,10 +210,9 @@ subKick' dyn k voiceFunc (maxDurs, subOnStrs, subOffStrs, kickStrs) =
       subOnPat  = kinPick k (map bar subOnStrs)
       subOffPat = kinPick k (map bar subOffStrs)
       kickPat   = kinPick k (map bar kickStrs)
-      -- Kill boundaries: the manual offs plus, per window, every onset shifted
-      -- by maxDur*4; a maxDur of 1 or more means manual-off only there.
-      autoOffs   = kinPick k [ if m >= 1 then silence else pure (m * 4) ~> subOnPat | m <- maxDurs ]
-      killBounds = stack [subOffPat, autoOffs]
+      -- The longest a note may sound, per window, in cycles: maxDur of a
+      -- bar, or no limit of its own for a maxDur of 1 or more.
+      capPat = kinPick k [ pure (if m >= 1 then subLook else m * 4) | m <- maxDurs ]
       progPat = fmap PC.triadLayer (kProg kin)
       uniqueProgs = nub (map PC.triadLayer (kProgs kin))
       cache = [(p, let raw = voiceFunc p
@@ -212,22 +226,31 @@ subKick' dyn k voiceFunc (maxDurs, subOnStrs, subOffStrs, kickStrs) =
         Nothing  -> let raw = voiceFunc prog
                     in (map normalizeToSubRange raw, length raw)
   in cacheForced `seq` innerJoin $ fmap (\prog ->
-       subKickCoreP (lookupCache prog) subOnPat killBounds kickPat chordPat dyn k
+       subKickCoreP (lookupCache prog) subOnPat subOffPat capPat kickPat chordPat dyn k
      ) progPat
 
+-- |How far ahead and behind a sub note's end is looked for, in cycles: the
+-- longest a note with no limit of its own can sound.
+subLook :: Time
+subLook = 8
+
 -- |Cached subKick core: takes pre-computed (normPitches, nChords), the
--- onset pattern, its kill boundaries and the kick pattern, and carries the
--- note-duration logic. LEDs are not emitted here — the SC-side coordinator
--- derives them from outgoing MIDI on ch 10.
+-- onset pattern, the manual offs, the per-note length caps and the kick
+-- pattern, and carries the note-duration logic. The sub's LEDs are not
+-- emitted here: the SC-side coordinator derives them from outgoing MIDI on
+-- ch 10. The kick's lamp is the one exception, lit and put out by CC 32
+-- beside each kick, since a one-shot leaves the coordinator no note length
+-- to show.
 subKickCoreP :: ([Int], Int)
               -> Pattern Bool
               -> Pattern Bool
+              -> Pattern Time
               -> Pattern Bool
               -> Pattern Int
               -> Pattern Double
               -> IK
               -> Pattern ValueMap
-subKickCoreP (normPitches, nChords) subOnPat killBounds kickPat chordPat dyn k
+subKickCoreP (normPitches, nChords) subOnPat subOffPat capPat kickPat chordPat dyn k
   | nChords == 0 = silence
   | otherwise =
   let
@@ -240,14 +263,17 @@ subKickCoreP (normPitches, nChords) subOnPat killBounds kickPat chordPat dyn k
     chordIdx = fmap (\i -> (i - 1) `mod` nChords) chordPat
 
     -- Note-ons with pitch sampled once per onset, then each whole extended to
-    -- the next kill boundary and emitted as a real note (legato 1 -> SuperDirt
-    -- sends the note-off on the boundary).
-    subOnsets = mask dynGate $ struct subOnPat $
+    -- its own end and emitted as a real note (legato 1 -> SuperDirt sends the
+    -- note-off on that end). The ends a note can meet are the manual offs,
+    -- the sub notes that sound after it, and a rest of the chord selection,
+    -- through which nothing is held.
+    soundingOns = mask dynGate subOnPat
+    subOnsets = struct soundingOns $
       innerJoin (fmap (\ci ->
         midinote (pure $ fromIntegral (normPitches !! (ci `mod` nChords)))
         # amp dyn
       ) chordIdx)
-    subPattern = holdToNext 8 killBounds subOnsets # legato 1
+    subPattern = holdToNext subLook (stack [subOffPat, soundingOns, restOnsets chordPat]) capPat subOnsets # legato 1
 
     -- Kick: fixed MIDI 24 (C0 in MPC notation), one-shot.
     kickPattern = struct kickPat $ midinote 24 # sustain 0.01 # amp 1

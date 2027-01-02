@@ -10,24 +10,24 @@
 -- articulation tags other than @pizz@ leave a line on its own channel.
 --
 -- +----+-------------------------+----------------+------------+
--- | ch | instrument              | program \/ bank | patch      |
+-- | ch | instrument              | program / bank | patch      |
 -- +====+=========================+================+============+
--- | 1  | flute                   | 74 \/ 3         | SingleFlut |
--- | 2  | oboe                    | 68 \/ 3         | Ebony Oboe |
--- | 3  | clarinet                | 71 \/ 2         | 1stClarnet |
--- | 4  | bassoon                 | 70 \/ 2         | SoloBasoon |
--- | 5  | horn                    | 60 \/ 1         | FlugelSolo |
--- | 6  | the Mother-32 (blank)   | 127 \/ 1        | blank      |
--- | 7  | harp (continuo)         | 46 \/ 3         | Harpitz    |
--- | 8  | timpani (with tuba)     | 60 \/ 4         | Documentar |
--- | 9  | orch hit, bass drum     | 55 \/ 3         | Danz Hitz  |
--- | 10 | kit, shared with MPC    | 118 \/ 3        | 15ips Kit  |
--- | 11 | trombone, bass trombone | 57 \/ 1         | Bone Tone  |
--- | 12 | strings pizzicato       | 45 \/ 3         | Pizz Pluck |
--- | 13 | violin 1                | 49 \/ 0         | Slo String |
--- | 14 | violin 2                | 49 \/ 0         | Slo String |
--- | 15 | cello                   | 43 \/ 3         | Celli      |
--- | 16 | double bass, viola      | 41 \/ 1         | BiViola    |
+-- | 1  | flute                   | 74 / 3         | SingleFlut |
+-- | 2  | oboe                    | 68 / 3         | Ebony Oboe |
+-- | 3  | clarinet                | 71 / 2         | 1stClarnet |
+-- | 4  | bassoon                 | 70 / 2         | SoloBasoon |
+-- | 5  | horn                    | 60 / 1         | FlugelSolo |
+-- | 6  | the Mother-32 (blank)   | 127 / 1        | blank      |
+-- | 7  | harp (continuo)         | 46 / 3         | Harpitz    |
+-- | 8  | timpani (with tuba)     | 60 / 4         | Documentar |
+-- | 9  | orch hit, bass drum     | 55 / 3         | Danz Hitz  |
+-- | 10 | kit, shared with MPC    | 118 / 3        | 15ips Kit  |
+-- | 11 | trombone, bass trombone | 57 / 1         | Bone Tone  |
+-- | 12 | strings pizzicato       | 45 / 3         | Pizz Pluck |
+-- | 13 | violin 1                | 49 / 0         | Slo String |
+-- | 14 | violin 2                | 49 / 0         | Slo String |
+-- | 15 | cello                   | 43 / 3         | Celli      |
+-- | 16 | double bass, viola      | 41 / 1         | BiViola    |
 -- +----+-------------------------+----------------+------------+
 --
 -- The order is the JV-1010's wherever the module can follow it: winds 1–5,
@@ -48,10 +48,13 @@
 -- MPC's service lane also uses; the two share it by note band — the MPC's pads
 -- keep 0–32 (kit pads, sub, kick and count, below the kit), the kit voices the rig names ('rigCrashcymbal' 49, 'rigRidecymbal'
 -- 51, 'rigTambourine' 54, 'rigWoodblock' 76, 'rigTriangle' 81, 'rigChimes' 84)
--- sit above; the kit's snares lie inside that band, so 'rigSnaredrum' is empty. @nanoKit@ re-sends the kit after a program
+-- sit above; the kit's snares (37, 38, 40) sit above the band too but are
+-- unauditioned, so 'rigSnaredrum' is empty. @nanoKit@ re-sends the kit after a program
 -- change. The kit answers to the General MIDI percussion map, so the voices
--- below carry the @gm@ prefix and serve any GM module; the ones in the MPC's
--- band (kick, snare, hats) are not part of the orchestra.
+-- below carry the @gm@ prefix and, up to note 81 where that map ends, serve any
+-- GM module; @gmChimes@ (84) and @gmClave2@ (87) lie past it, where each
+-- module maps its own voices. The kick, snare and hat voices (35–46) are not
+-- part of the orchestra.
 module Harmonic.Interface.Tidal.Devices.NanoSynth
   ( -- * Orchestral rig
     nanoSynth
@@ -71,7 +74,7 @@ module Harmonic.Interface.Tidal.Devices.NanoSynth
   ) where
 
 import Sound.Tidal.Context
-import Harmonic.Interface.Tidal.Instruments (ch)
+import Harmonic.Interface.Tidal.Instruments (ch, ccLevel)
 import Harmonic.Interface.Tidal.Orchestra (Rig(..), noArt)
 import Harmonic.Interface.Tidal.Devices.JV1010 (ContinuoVoice)
 
@@ -103,7 +106,7 @@ nanoSynth = Rig
   , rigRidecymbal  = Just (51, 10)
   , rigChimes      = Just (84, 10)
   , rigSnaredrum   = Nothing        -- not voiced: the kit's snares (37, 38, 40) are free of the MPC's band but unauditioned
-  , rigPizz       = ch 12
+  , rigPizz       = ch (12 :: Int)
   , rigSpicc      = noArt
   , rigMarc       = noArt
   , rigLegg       = noArt
@@ -157,7 +160,7 @@ nanoExpr  = [ (c, v) | (c, _, _, _, _, _, v) <- nanoMix ]
 
 -- A control change by number, level 0-1 scaled to 0-127.
 ctl :: Int -> Double -> ControlPattern
-ctl num v = control (pure (v * 127)) # midicmd "control" # ctlNum (pure (fromIntegral num))
+ctl num v = control (pure (ccLevel v)) # midicmd "control" # ctlNum (pure (fromIntegral num))
 
 -- | Bank Select then Program Change on one channel, inside one cycle: the
 -- bank on CC0 at the start, the program a quarter-cycle later. Fire with
@@ -202,7 +205,7 @@ nanoHarpsichordV = nanoVoice 6 1    -- 8'4'Harpsi
 
 -- | The kit answers on MIDI channel 10.
 kitChan :: Pattern ValueMap
-kitChan = ch 10
+kitChan = ch (10 :: Int)
 
 -- | One General MIDI percussion voice each, taking a boolean rhythm.
 gmKick, gmKick2, gmSnare, gmSnare2, gmSidestick, gmHatClosed, gmHatPed, gmHatOpen,

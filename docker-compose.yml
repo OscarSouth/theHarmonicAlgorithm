@@ -7,6 +7,8 @@ services:
       # Bound to localhost only: the default credentials below are docker-local
       # defaults, not secrets, and must not be reachable from the LAN.
       - "127.0.0.1:7474:7474"
+      # Bolt. The library speaks HTTP on 7474 only; the Neo4j Browser served
+      # there connects back over Bolt on 7687.
       - "127.0.0.1:7687:7687"
     volumes:
       - ./neo4j/data:/data
@@ -14,6 +16,7 @@ services:
       - ./neo4j/plugins:/plugins
     environment:
       - NEO4J_AUTH=neo4j/password  # local development default — not a secret
+      # No query in the library calls APOC; only Cypher run by hand can.
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_allowlist=apoc.coll.*,apoc.load.*,apoc.*
       - NEO4J_dbms_security_procedures_unrestricted=apoc.coll.*,apoc.load.*,apoc.*

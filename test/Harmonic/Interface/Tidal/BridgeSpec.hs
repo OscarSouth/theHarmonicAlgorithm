@@ -70,7 +70,7 @@ longerProgression =
 
 -- |Create a pass-through Kinetics for testing: kSignal=1, kDynamic=1, constant progression
 testKinetics :: P.Progression -> Kinetics
-testKinetics prog = Kinetics (pure 1.0) (pure 1.0) (pure (PC.fromProgression prog)) [(PC.fromProgression prog)] 0 0 (const True) (pure 0) (sig id) silence
+testKinetics prog = Kinetics (pure 1.0) (pure 1.0) (pure (PC.fromProgression prog)) [(PC.fromProgression prog)] 0 0 0 0 (const True) (pure 0) (sig id) silence
 
 -------------------------------------------------------------------------------
 -- Helpers: extract onset events from ControlPattern
@@ -127,11 +127,10 @@ spec = do
         let voicings = A.flow testProgression
         length voicings `shouldBe` 4
 
-      it "each voicing contains all pitch classes" $ do
-        let voicings = A.flow testProgression
-            firstVoicing = head voicings
-        -- C major has 3 notes
-        length firstVoicing `shouldBe` 3
+      it "each voicing contains all pitch classes" $
+        -- C, G, F and C major
+        map (sort . nub . map (`mod` 12)) (A.flow testProgression)
+          `shouldBe` [[0,4,7], [2,7,11], [0,5,9], [0,4,7]]
 
   describe "progLength" $ do
 
@@ -200,10 +199,14 @@ spec = do
     it "a bar with no pitch content emits nothing instead of indexing [] on the audio thread" $ do
       let chordSel = parseBP_E "[1 2 3]/4" :: Pattern Int
           pcE = A.fromChords [[0,4,7], [], [5,9,0]]
-          kinE = Kinetics (pure 1.0) (pure 1.0) (pure pcE) [pcE] 0 0 (const True) (pure 0) (sig id) silence
+          kinE = Kinetics (pure 1.0) (pure 1.0) (pure pcE) [pcE] 0 0 0 0 (const True) (pure 0) (sig id) silence
           result = arrange (0,1) (kinE, chordSel) (-24,24) T A.lite id
                      [parseBP_E "[0 1 2]"]
-      length (queryArc result (Arc 0 1)) `shouldSatisfy` (>= 0)
+          -- three chords over four cycles: the empty one holds 4/3 to 8/3
+          emptyBar = Arc (4/3) (8/3)
+      onsetCount result (Arc 0 (4/3)) `shouldSatisfy` (> 0)
+      onsetCount result emptyBar `shouldBe` 0
+      onsetCount result (Arc (8/3) 4) `shouldSatisfy` (> 0)
 
     it "returns silence for empty progression" $ do
       let emptyProg = P.Progression Seq.empty
@@ -395,7 +398,7 @@ spec = do
       let chordSel = parseBP_E "[1 2 3 4]/4" :: Pattern Int
           pcS = PC.ProgressionContext strataFixture strataFixture strataFixture
                   (Just Seq.empty) PC.FStrata
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 (const True) (pure 0) (sig id) silence
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 0 0 (const True) (pure 0) (sig id) silence
           aFlow = arrange (0,1) (kin, chordSel) (-24,24) S A.flow id [parseBP_E "[0 1 2 3 4]"]
           aLite = arrange (0,1) (kin, chordSel) (-24,24) S A.lite id [parseBP_E "[0 1 2 3 4]"]
       onsetNotes aFlow (Arc 0 1) `shouldBe` onsetNotes aLite (Arc 0 1)
@@ -405,7 +408,7 @@ spec = do
           tProg = testProgression  -- 3-PC triads
           pcT = PC.ProgressionContext tProg strataFixture modeFixture
                   (Just Seq.empty) PC.FStrata
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 (const True) (pure 0) (sig id) silence
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 0 0 (const True) (pure 0) (sig id) silence
           aT  = arrange (0,1) (kin, chordSel) (-24,24) T A.flow id [parseBP_E "[0 1 2]"]
           aT' = arrange (0,1) (testKinetics tProg, chordSel) (-24,24) T A.flow id [parseBP_E "[0 1 2]"]
       onsetNotes aT (Arc 0 1) `shouldBe` onsetNotes aT' (Arc 0 1)
@@ -495,7 +498,7 @@ spec = do
 
     it "arrange with a combination selector plays (genP TSM through the chroma engine)" $ do
       let chordSel = parseBP_E "[1 2 3 4]/4" :: Pattern Int
-          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 (const True) (pure 0) (sig id) silence
+          kin = Kinetics (pure 1.0) (pure 1.0) (pure pcS) [pcS] 0 0 0 0 (const True) (pure 0) (sig id) silence
           aC  = arrange (0,1) (kin, chordSel) (-24,24) TSM A.flow id [parseBP_E "[0 1 2 3]"]
       length (onsetNotes aC (Arc 0 1)) `shouldSatisfy` (> 0)
 
@@ -503,19 +506,20 @@ spec = do
 
     it "returns chord index at a given time" $ do
       let chordPat = parseBP_E "[0 1 2 3]" :: Pattern Int
-      lookupChordAt 0 chordPat `shouldBe` 0
-      lookupChordAt (3/8) chordPat `shouldBe` 1
-      lookupChordAt (5/8) chordPat `shouldBe` 2
-      lookupChordAt (7/8) chordPat `shouldBe` 3
+      lookupChordAt 0 chordPat `shouldBe` Just 0
+      lookupChordAt (3/8) chordPat `shouldBe` Just 1
+      lookupChordAt (5/8) chordPat `shouldBe` Just 2
+      lookupChordAt (7/8) chordPat `shouldBe` Just 3
 
-    it "returns 0 as default for empty pattern" $ do
-      lookupChordAt 0 silence `shouldBe` 0
+    it "selects no chord in a rest" $ do
+      lookupChordAt 0 silence `shouldBe` Nothing
+      map (\t -> lookupChordAt t (warp "[1 ~ 3 ~]/4")) [2, 6, 10, 14] `shouldBe` [Just 1, Nothing, Just 3, Nothing]
 
     it "reads a selection that a control drives where the control stands" $ do
       let chordPat = cI 0 "bar"
           st v = Map.fromList [("bar", VI v)]
-      lookupChordAt 0 chordPat `shouldBe` 0
-      lookupChordWith (st 3) 0 chordPat `shouldBe` 3
+      lookupChordAt 0 chordPat `shouldBe` Just 0
+      lookupChordWith (st 3) 0 chordPat `shouldBe` Just 3
 
     it "a line's notes follow a control-driven selection" $ do
       let chordPat = cI 1 "bar"
@@ -524,21 +528,84 @@ spec = do
       notesAt 1 `shouldBe` [0, 4]
       notesAt 2 `shouldBe` [2, 5]
 
+    it "a line plays nothing in a rest of the selection" $ do
+      let scales  = ([[0, 4, 7], [2, 5, 9]], 2) :: ([[Note]], Int)
+          sel     = warp "[2 ~ 1 ~]/4"
+          line    = degreeLookup scales sel (parseBP_E "0 1")
+          onsetsIn a b = [ (start w, value e) | e <- queryArc line (Arc a b), Just w <- [whole e], start w == start (part e) ]
+      onsetsIn 0 1 `shouldBe` [(0, 2), (1 / 2, 5)]
+      onsetsIn 4 8 `shouldBe` []
+      onsetsIn 8 9 `shouldBe` [(8, 0), (17 / 2, 4)]
+      onsetsIn 12 16 `shouldBe` []
+
+    it "arrange and arrange' are silent in the same bars" $ do
+      let k   = (testKinetics testProgression, warp "[2 ~ 1 %]/4")
+          bars pat = sort (nub [ floor (t / 4) :: Int | (t, _) <- queryOnsets pat (Arc 0 16) ])
+      bars (arrange  (0,1) k (-9,9) T A.flow id [parseBP_E "0 1 2 3"]) `shouldBe` [0, 2, 3]
+      bars (arrange' (0,1) k (-9,9) T A.flow id [parseBP_E "0 1 2 3"]) `shouldBe` [0, 2, 3]
+
   describe "warp" $ do
 
     it "parses a mininotation string into a Pattern Int" $ do
       let r = warp "[1 2 3 4]/4"
-      lookupChordAt 2 r `shouldBe` 1
-      lookupChordAt 6 r `shouldBe` 2
+      lookupChordAt 2 r `shouldBe` Just 1
+      lookupChordAt 6 r `shouldBe` Just 2
+
+    let barsOf r = map (\t -> lookupChordAt t r) [2, 6, 10, 14]
+
+    it "reads % as the bar before it again" $ do
+      barsOf (warp "[1 % 3 %]/4") `shouldBe` [Just 1, Just 1, Just 3, Just 3]
+      barsOf (warp "[1 % % 4]/4") `shouldBe` [Just 1, Just 1, Just 1, Just 4]
+
+    it "reads % after a rest as a rest, and % at the head of a loop as the loop's last bar" $ do
+      barsOf (warp "[1 ~ % 2]/4") `shouldBe` [Just 1, Nothing, Nothing, Just 2]
+      barsOf (warp "[% 2 3 4]/4") `shouldBe` [Just 4, Just 2, Just 3, Just 4]
+      barsOf (warp "[% % % %]/4") `shouldBe` [Nothing, Nothing, Nothing, Nothing]
+
+    it "reads % by time, inside whatever the notation nests" $ do
+      barsOf (warp "[1 <% 3>]/2") `shouldBe` [Just 1, Just 1, Just 1, Just 3]
+      barsOf (warp "[2 %!3]/4") `shouldBe` [Just 2, Just 2, Just 2, Just 2]
+
+    it "a % event is a bar of its own, not the bar before held on" $ do
+      [ (start w, stop w) | e <- queryArc (warp "[1 %]/2") (Arc 0 8), Just w <- [whole e] ]
+        `shouldBe` [(0, 4), (4, 8)]
+      -- after a bar three times its length it still begins where it stands
+      [ (start w, stop w, value e) | e <- queryArc (warp "[1@3 %]/4") (Arc 0 16), Just w <- [whole e] ]
+        `shouldBe` [(0, 12, 1), (12, 16, 1)]
+
+    it "repeats the whole of a divided bar" $
+      [ (start w, stop w, value e) | e <- queryArc (warp "[[1 2] % 3 4]/4") (Arc 0 8), Just w <- [whole e] ]
+        `shouldBe` [(0, 2, 1), (2, 4, 2), (4, 6, 1), (6, 8, 2)]
+
+    it "holds the step before where the % is lengthened" $ do
+      let vals sel = [ (start w, stop w, value e) | e <- queryArc (warp sel) (Arc 0 16), Just w <- [whole e] ]
+      -- one chord held over two bars, not the two bars before again
+      vals "[1 2 % _]/4" `shouldBe` [(0, 4, 1), (4, 8, 2), (8, 16, 2)]
+      vals "[1 2 %@2]/4" `shouldBe` [(0, 4, 1), (4, 8, 2), (8, 16, 2)]
+      [ (start w, stop w, value e) | e <- queryArc (warp "[1 %@2]/3") (Arc 0 12), Just w <- [whole e] ]
+        `shouldBe` [(0, 4, 1), (4, 12, 1)]
+
+    it "tells a % from a chord numbered 0" $
+      [ (start w, value e) | e <- queryArc (warp "[0 % 3 0]/4") (Arc 0 16), Just w <- [whole e] ]
+        `shouldBe` [(0, 0), (4, 0), (8, 3), (12, 0)]
+
+    it "leaves the % of a polymeter to Tidal" $ do
+      let vals r = [ (start w, stop w, value e) | e <- queryArc r (Arc 0 16), Just w <- [whole e] ]
+      vals (warp "{1 2 3}%4") `shouldBe` vals (slow 4 (parseBP_E "{1 2 3}%4"))
+
+    it "keeps every word at its own column, and a % at its own" $
+      -- the editor lights the word at the column an event carries
+      [ x | e <- queryArc (warp "[1 % 4 ~]/4") (Arc 0 16), ((x, _), _) <- contextPosition (Sound.Tidal.Context.context e) ]
+        `shouldBe` [2, 4, 6]
 
   describe "rep" $ do
 
     it "generates sequential chord selection from progression length" $ do
       let r = rep (PC.fromProgression testProgression) 1
-      lookupChordAt 2 r `shouldBe` 1
-      lookupChordAt 6 r `shouldBe` 2
-      lookupChordAt 10 r `shouldBe` 3
-      lookupChordAt 14 r `shouldBe` 4
+      lookupChordAt 2 r `shouldBe` Just 1
+      lookupChordAt 6 r `shouldBe` Just 2
+      lookupChordAt 10 r `shouldBe` Just 3
+      lookupChordAt 14 r `shouldBe` Just 4
 
   -- The composite overtone series of the fixed instrument ecbc (A2 E3 G3 B3
   -- C4 — both lever positions, as the MPC keymap holds them): partials 2 3 4 5
@@ -547,10 +614,10 @@ spec = do
   -- same mapping restricted to one string's pitches.
   describe "composite / harmonics (composite overtone series)" $ do
     let eMaj  = A.fromChords [[4,8,11]]
-        kinE  = Kinetics (pure 1.0) (pure 1.0) (pure eMaj) [eMaj] 0 0 (const True) (pure 0) (sig id) silence
+        kinE  = Kinetics (pure 1.0) (pure 1.0) (pure eMaj) [eMaj] 0 0 0 0 (const True) (pure 0) (sig id) silence
         kE    = (kinE, pure 1 :: Pattern Int)
         bbMaj = A.fromChords [[10,2,5]]
-        kinBb = Kinetics (pure 1.0) (pure 1.0) (pure bbMaj) [bbMaj] 0 0 (const True) (pure 0) (sig id) silence
+        kinBb = Kinetics (pure 1.0) (pure 1.0) (pure bbMaj) [bbMaj] 0 0 0 0 (const True) (pure 0) (sig id) silence
         kBb   = (kinBb, pure 1 :: Pattern Int)
         num v = case v of { VF x -> Just x; VN x -> Just (realToFrac x); _ -> Nothing }
         onsets p = [ e | e <- queryArc p (Arc 0 4), eventHasOnset e ]
@@ -592,8 +659,17 @@ spec = do
     it "enharmonic string names are the same string" $
       midis (str kBb Pitch.A' ["0"]) `shouldBe` midis (str kBb Pitch.Bb ["0"])
 
-    it "a bar with no instrument tone rests (F and Bb are unreachable)" $
-      onsets (composite (0,1) kBb T ["0 1"] ) `shouldSatisfy` all (\e -> (Map.lookup "note" (value e) >>= num) == Just 14)
+    it "tones the instrument cannot reach are left out (Bb major sounds only its D)" $
+      nub (map (\e -> Map.lookup "note" (value e) >>= num) (onsets (composite (0,1) kBb T ["0 1"])))
+        `shouldBe` [Just 14]
+
+    it "a bar with no tone on the instrument rests" $ do
+      -- E major, then Bb and F: neither class is in the composite series
+      let two  = A.fromChords [[4,8,11], [10,5]]
+          kTwo = (Kinetics (pure 1.0) (pure 1.0) (pure two) [two] 0 0 0 0 (const True) (pure 0) (sig id) silence, "[1 2]/8" :: Pattern Int)
+          heardIn a b p = [ e | e <- queryArc p (Arc a b), eventHasOnset e ]
+      heardIn 0 4 (composite (0,1) kTwo T ["0 1 2 3"]) `shouldSatisfy` (not . null)
+      heardIn 4 8 (composite (0,1) kTwo T ["0 1 2 3"]) `shouldBe` []
 
     it "composite is polyphonic; a string is mono (latest-note) within itself" $ do
       length (onsets (comp kE ["0", "1"])) `shouldBe` 8
@@ -618,7 +694,7 @@ spec = do
           H.CadenceState (H.Cadence "" H.Unison (map (Pitch.mkPitchClass . fromIntegral) (ints :: [Int]))) rootNote H.FlatSpelling
         modeProg = P.Progression $ Seq.fromList (replicate 4 (mk7 Pitch.D [0, 2, 4, 5, 7, 9, 11]))  -- D major mode
         pcT = PC.ProgressionContext testProgression modeProg modeProg (Just Seq.empty) PC.FStrata
-        kin = (Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 (const True) (pure 0) (sig id) silence, chordSel)
+        kin = (Kinetics (pure 1.0) (pure 1.0) (pure pcT) [pcT] 0 0 0 0 (const True) (pure 0) (sig id) silence, chordSel)
         num v = case v of { VF x -> Just x; VN x -> Just (realToFrac (unNote x)); VI x -> Just (fromIntegral x); _ -> Nothing }
         pcsIn lyr b = sort (nub [ round (n + 60) - 108 :: Int
                                 | e <- queryArc (harmonicState lyr kin) (Arc (b + 1/4) (b + 3/4))

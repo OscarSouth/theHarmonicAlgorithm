@@ -18,6 +18,7 @@ import qualified Data.Set as Set
 import Data.Map.Strict (Map)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.List (isInfixOf)
 
 import Harmonic.Evaluation.Database.Query
 import qualified Harmonic.Rules.Types.Harmony as H
@@ -32,6 +33,12 @@ sumsToOne :: ComposerWeights -> Bool
 sumsToOne weights = 
   let total = sum (Map.elems weights)
    in abs (total - 1.0) < 0.0001 || Map.null weights
+
+-- |The same composers with the same shares, to floating-point tolerance
+approxEq :: ComposerWeights -> ComposerWeights -> Bool
+approxEq want got =
+  Map.keys want == Map.keys got
+    && and (zipWith (\a b -> abs (a - b) < 1e-9) (Map.elems want) (Map.elems got))
 
 -- |Check if all weights are non-negative
 allPositive :: ComposerWeights -> Bool
@@ -120,11 +127,83 @@ spec = do
         Map.size result `shouldBe` 2
         sumsToOne result `shouldBe` True
       
-      it "invalid weight defaults to 1.0" $ do
-        let result = parseComposerWeights "bach:abc debussy:70"
-        -- "abc" should parse as 1.0, then normalized with 70
-        Map.size result `shouldBe` 2
-        sumsToOne result `shouldBe` True
+      it "a token whose weight is not a number is left out, never read as 1" $
+        parseComposerWeights "bach:abc debussy:70" `shouldBe` Map.fromList [("debussy", 1.0)]
+
+      it "a weight may be written .3 or 30%" $ do
+        parseComposerWeights "bach:.3 debussy:.7"
+          `shouldSatisfy` approxEq (Map.fromList [("bach", 0.3), ("debussy", 0.7)])
+        parseComposerWeights "bach:30% debussy:70%"
+          `shouldSatisfy` approxEq (Map.fromList [("bach", 0.3), ("debussy", 0.7)])
+
+      it "a zero or negative weight gives no share" $ do
+        parseComposerWeights "bach:0 debussy:70" `shouldBe` Map.fromList [("debussy", 1.0)]
+        parseComposerWeights "bach:-2 debussy" `shouldBe` Map.fromList [("debussy", 1.0)]
+
+  describe "parseComposerTokens" $ do
+    it "keeps the order written and the weights as typed" $
+      fst (parseComposerTokens "Debussy:70, bach:30") `shouldBe` [("debussy", 70), ("bach", 30)]
+
+    it "says which tokens it left out, and why" $ do
+      let notes = snd (parseComposerTokens "bach:abc debussy:0 ravel:1:2 satie")
+      length notes `shouldBe` 3
+      notes `shouldSatisfy` all (\n -> take 5 n == "seek:")
+
+    it "a weight belongs to the name before its colon however the two are spaced" $ do
+      parseComposerTokens "bach: 30, debussy: 70" `shouldBe` ([("bach", 30), ("debussy", 70)], [])
+      parseComposerTokens "bach :30 debussy : 70" `shouldBe` ([("bach", 30), ("debussy", 70)], [])
+
+    it "a number standing alone is never a composer" $ do
+      let (kept, notes) = parseComposerTokens "bach 30 debussy:70 .5"
+      map fst kept `shouldBe` ["bach", "debussy"]
+      length notes `shouldBe` 2
+
+    it "a percent sign means hundredths, and only a finite number is a weight" $ do
+      fst (parseComposerTokens "bach:30% debussy:0.7") `shouldSatisfy`
+        (\ws -> map fst ws == ["bach", "debussy"] && abs (snd (head ws) - 0.3) < 1e-9)
+      parseComposerTokens "bach:Infinity debussy:NaN ravel:1e2" `shouldSatisfy`
+        (\(kept, notes) -> kept == [("ravel", 100)] && length notes == 2)
+
+    it "has nothing to say about a well-formed string" $
+      snd (parseComposerTokens "bach:30 debussy:70") `shouldBe` []
+
+  describe "unmatchedNotes" $ do
+    let classical = Set.fromList ["bach", "debussy"]
+        jazz      = Set.fromList ["burtbacharach", "theloniousmonk"]
+        notesFor  = unmatchedNotes classical jazz . Map.fromList . map (\n -> (n, 1))
+
+    it "names a token that is in neither graph" $ do
+      notesFor ["bahc"] `shouldSatisfy` (\ns -> length ns == 1 && all ("\"bahc\"" `isInfixOf`) ns)
+      notesFor ["bach", "bahc", "mnok"] `shouldSatisfy` ((== 2) . length)
+
+    it "is silent for a classical key, a jazz key and a part of a jazz key" $
+      notesFor ["bach", "theloniousmonk", "monk", "bacharach"] `shouldBe` []
+
+    it "is silent for an empty blend" $
+      notesFor [] `shouldBe` []
+
+    it "is silent for a jazz credit written with punctuation, and names a token with no letters" $ do
+      notesFor ["thelonious-monk"] `shouldBe` []
+      notesFor ["--"] `shouldSatisfy` ((== 1) . length)
+
+  describe "bothCorporaNotes" $ do
+    let classical = Set.fromList ["bach", "gershwin", "debussy"]
+        jazz      = Set.fromList ["burtbacharach", "georgegershwin", "theloniousmonk"]
+        notesFor  = bothCorporaNotes classical jazz . Map.fromList . map (\n -> (n, 1.0))
+
+    it "names a classical composer who also sits inside a jazz credit, and the credit to write instead" $ do
+      notesFor ["gershwin", "monk"] `shouldSatisfy`
+        (\ns -> length ns == 1 && all (\n -> "gershwin" `isInfixOf` n && "georgegershwin" `isInfixOf` n) ns)
+
+    it "says nothing about a name found in one corpus only" $
+      notesFor ["debussy", "monk", "theloniousmonk"] `shouldBe` []
+
+  describe "isOfflineSeek" $ do
+    it "none, in any case and with any padding" $
+      map isOfflineSeek ["none", "None", " none", "NONE  "] `shouldBe` replicate 4 True
+
+    it "nothing else" $
+      map isOfflineSeek ["*", "", "bach", "nonesuch"] `shouldBe` replicate 4 False
 
     describe "Case-insensitivity (Phase 8)" $ do
       it "\"Bach\" lower-cases the key" $ do
@@ -293,26 +372,54 @@ spec = do
 
 splitSpec :: Spec
 splitSpec = describe "splitSeekByCorpus" $ do
-  let jazzKeys = Set.fromList ["theloniousmonk", "johncoltrane", "kennethsclarkeandtheloniousmonk"]
+  let jazzKeys = Set.fromList ["theloniousmonk", "johncoltrane", "kennethsclarkeandtheloniousmonk", "burtbacharach", "georgegershwin"]
+      classical = Set.fromList ["bach", "gershwin"]
+      splitSeekByCorpus' = splitSeekByCorpus classical
+
+  it "a classical composer's name steers, though a jazz credit contains it" $ do
+    let (j, c) = splitSeekByCorpus' jazzKeys (Map.fromList [("bach", 1.0)])
+    Map.null j `shouldBe` True
+    Map.toList c `shouldBe` [("bach", 1.0)]
+
+  it "without the classical key the same letters reach the jazz credit" $ do
+    let (j, _) = splitSeekByCorpus Set.empty jazzKeys (Map.fromList [("bach", 1.0)])
+    Map.keys j `shouldBe` ["burtbacharach"]
+
+  it "a composer in both corpora steers by the bare name and is jazz by the full credit" $ do
+    let (j, c) = splitSeekByCorpus' jazzKeys (Map.fromList [("gershwin", 0.5), ("georgegershwin", 0.5)])
+    Map.toList j `shouldBe` [("georgegershwin", 1.0)]
+    Map.toList c `shouldBe` [("gershwin", 1.0)]
 
   it "exact jazz key claims full weight on the jazz side" $ do
-    let (j, c) = splitSeekByCorpus jazzKeys (Map.fromList [("theloniousmonk", 1.0)])
+    let (j, c) = splitSeekByCorpus' jazzKeys (Map.fromList [("theloniousmonk", 1.0)])
     Map.toList j `shouldBe` [("theloniousmonk", 1.0)]
     Map.null c `shouldBe` True
 
   it "substring expands across matching keys with split weight" $ do
-    let (j, _) = splitSeekByCorpus jazzKeys (Map.fromList [("monk", 1.0)])
+    let (j, _) = splitSeekByCorpus' jazzKeys (Map.fromList [("monk", 1.0)])
     Map.keys j `shouldBe` ["kennethsclarkeandtheloniousmonk", "theloniousmonk"]
     sum (Map.elems j) `shouldSatisfy` (\s -> abs (s - 1.0) < 1e-9)
 
   it "unmatched names land on the classical-steer side" $ do
-    let (j, c) = splitSeekByCorpus jazzKeys (Map.fromList [("debussy", 1.0)])
+    let (j, c) = splitSeekByCorpus' jazzKeys (Map.fromList [("debussy", 1.0)])
     Map.null j `shouldBe` True
     Map.toList c `shouldBe` [("debussy", 1.0)]
 
   it "mixed specs split and renormalise both halves" $ do
-    let (j, c) = splitSeekByCorpus jazzKeys
+    let (j, c) = splitSeekByCorpus' jazzKeys
                    (Map.fromList [("coltrane", 0.5), ("debussy", 0.5)])
     Map.keys j `shouldBe` ["johncoltrane"]
     sum (Map.elems j) `shouldSatisfy` (\s -> abs (s - 1.0) < 1e-9)
     Map.toList c `shouldBe` [("debussy", 1.0)]
+
+  it "a name is matched against jazz credits by its letters, as the credits were written" $ do
+    let keys = Set.fromList ["paquitodrivera", "theloniousmonk"]
+    fst (splitSeekByCorpus' keys (Map.fromList [("d'rivera", 1.0)]))
+      `shouldBe` Map.fromList [("paquitodrivera", 1.0)]
+    fst (splitSeekByCorpus' keys (Map.fromList [("thelonious.monk", 1.0)]))
+      `shouldBe` Map.fromList [("theloniousmonk", 1.0)]
+
+  it "a name with no letters reaches no jazz credit" $ do
+    let (j, c) = splitSeekByCorpus' jazzKeys (Map.fromList [("--", 1.0)])
+    Map.null j `shouldBe` True
+    Map.toList c `shouldBe` [("--", 1.0)]

@@ -20,48 +20,39 @@
 module Harmonic.Rules.Types.Progression
   ( -- * Core Type
     Progression(..)
+  , VoiceFunction
   
     -- * Construction
   , singleton
   , fromCadenceStates
-  , fromChordStates
   
     -- * Queries
   , progLength
   , progChords
-  , progCadences
   , getCadenceState
-  , getChordState
   
     -- * Manipulation (ported from legacy Arranger.hs)
   , rotateProgression
   , rotateSeq
   , excerptProgression
   , excerptSeq
-  , insertProgression
   , fuseProgression
   , interleaveSeq
   , transposeProgression
-  , overlapProgression
   , expandProgression
   
     -- * Splice Operations
   , spliceProgression
+  , regenRange
   , fixMovementAt
 
-    -- * Voicing Extractors
-  , literalVoicing
-  , harmonyVoicing
-  , closeVoicing
-  , wideVoicing
-  
     -- * Display Helpers
   , showTriad
   , showHarmony
   ) where
 
 import GHC.Generics (Generic)
-import Data.List (sort)
+import Data.List (zip5)
 import Data.Sequence (Seq, (><))
 import qualified Data.Sequence as Seq
 import Data.Foldable (toList)
@@ -70,8 +61,7 @@ import qualified Data.List as List
 import qualified Data.Char as Char
 
 import Harmonic.Rules.Types.Pitch (PitchClass(..), mkPitchClass, unPitchClass, NoteName(..), pitchClass)
--- |Import zeroFormPC for zero-form normalization in toCadenceStateFromPair to match DB convention
-import Harmonic.Rules.Types.Harmony (Chord(..), Cadence(..), ChordState(..), CadenceState(..), fromCadenceState, Movement(..), toMovement, zeroFormPC, enharmonicFunc, inferSpelling, toFunctionalityChord)
+import Harmonic.Rules.Types.Harmony (Chord(..), Cadence(..), CadenceState(..), fromCadenceState, MovementFrame, movementBetween, enharmonicFunc, inferSpelling, toFunctionalityChord)
 import qualified Harmonic.Rules.Import.Jazz as J
 import qualified Data.Text as T
 import qualified Harmonic.Rules.Types.Scale as Sc
@@ -88,10 +78,16 @@ import qualified Harmonic.Rules.Types.Scale as Sc
 newtype Progression = Progression { unProgression :: Seq CadenceState }
   deriving (Eq, Generic)
 
+-- |Voice function type: extracts integer pitch sequences from progression
+type VoiceFunction = Progression -> [[Int]]
+
 -- |Visual Show instance for Progression (ported from legacy MusicData.hs).
 -- Displays progressions in a 4-column grid with bar number labels.
 -- Each chord is rendered using the enharmonic spelling stored in its CadenceState root.
 -- The final grid shows consistent note names throughout the progression.
+-- A bar that repeats the bar before it exactly (the same tones on the same
+-- bass under the same name) is written @%@, as a chart writes it; the first
+-- bar of a row is always named, so a row can be read without the one above.
 instance Show Progression where
   show (Progression sq) 
     | Seq.null sq = "[empty progression]"
@@ -102,13 +98,18 @@ instance Show Progression where
           -- Name each state via the cardinality dispatch (triads keep the
           -- historical showTriad path; 4+ note states are never reduced)
           showChords = zipWith showHarmony enharms cadenceStates
+          sounding cs = (pitchClass (stateCadenceRoot cs), cadenceIntervals (stateCadence cs))
+          cells = [ if col /= 0 && name == before && sounding cs == sounding prev
+                         && not (null (cadenceIntervals (stateCadence cs)))
+                      then "%" else name
+                  | (i, name, before, cs, prev) <- zip5 [0 :: Int ..] showChords ("" : showChords)
+                                                        cadenceStates (take 1 cadenceStates ++ cadenceStates)
+                  , let col = i `mod` 4 ]
           -- Pad each chord string to fixed width (14 chars) and add separator
-          paddedChords = map ((++"|   ") . padTo 14) showChords
+          paddedChords = map ((++"|   ") . padTo 14) cells
           -- Group into lines of 4 chords with bar labels (consistent 3-space indent)
-          barLabels = ["\n   1   ||   ", "\n   5    |   ", "\n   9    |   ", "\n   13   |   ",
-                       "\n   17   |   ", "\n   21   |   ", "\n   25   |   ", "\n   29   |   ",
-                       "\n   33   |   ", "\n   37   |   ", "\n   41   |   ", "\n   45   |   ",
-                       "\n   49   |   ", "\n   53   |   ", "\n   57   |   ", "\n   61   |   "]
+          barLabels = "\n   1   ||   "
+                    : [ "\n   " ++ padTo 5 (show bar) ++ "|   " | bar <- [5, 9 ..] :: [Int] ]
           groupedChords = chunksOf 4 paddedChords
           -- Format each 4-bar group (remove trailing separator)
           formattedGroups = map (init . init . init . concat) groupedChords
@@ -141,42 +142,6 @@ singleton cs = Progression (Seq.singleton cs)
 fromCadenceStates :: [CadenceState] -> Progression
 fromCadenceStates = Progression . Seq.fromList
 
--- |Create a progression from a list of ChordStates (inferring cadences)
--- Each consecutive pair forms a cadence.
-fromChordStates :: [ChordState] -> Progression
-fromChordStates [] = mempty
-fromChordStates [_] = mempty  -- Need at least 2 chords for a cadence
-fromChordStates states =
-  let pairs = zip states (drop 1 states)
-      cadenceStates = map toCadenceStateFromPair pairs
-  in fromCadenceStates cadenceStates
-
--- |Helper: create CadenceState from a pair of ChordStates
--- Enharmonic spelling is inferred from the chord's absolute pitch content.
-toCadenceStateFromPair :: (ChordState, ChordState) -> CadenceState
-toCadenceStateFromPair (from, to) =
-  let toChord = stateChord to
-      -- Calculate movement
-      fromRoot = pitchClass (stateRoot from)
-      toRoot = pitchClass (stateRoot to)
-      mvmt = calculateMovement fromRoot toRoot
-      -- Build cadence with zero-form intervals
-      cad = Cadence (chordFunctionality toChord) mvmt (zeroFormPC $ map mkPitchClass $ take 3 $ map fromIntegral (chordIntervals toChord))
-      -- Infer enharmonic spelling from absolute pitches
-      tones = map unPitchClass $ cadenceIntervals cad
-      absolutePitches = map (\t -> (t + unPitchClass toRoot) `mod` 12) tones
-      spelling = inferSpelling absolutePitches
-  in CadenceState cad (stateRoot to) spelling
-  where
-    calculateMovement :: PitchClass -> PitchClass -> Movement
-    calculateMovement (P pcF) (P pcT) =
-      let diff = (pcT - pcF) `mod` 12
-      in if diff <= 6 
-         then if diff == 0 then Unison
-              else if diff == 6 then Tritone
-              else Asc (P diff)
-         else Desc (P (12 - diff))
-
 -------------------------------------------------------------------------------
 -- Queries
 -------------------------------------------------------------------------------
@@ -189,20 +154,9 @@ progLength = Seq.length . unProgression
 progChords :: Progression -> [Chord]
 progChords (Progression sq) = map fromCadenceState (toList sq)
 
--- |Extract all cadences from a progression
-progCadences :: Progression -> [Cadence]
-progCadences (Progression sq) = map stateCadence (toList sq)
-
 -- |Get a CadenceState at a specific index (1-indexed for user friendliness)
 getCadenceState :: Progression -> Int -> Maybe CadenceState
 getCadenceState (Progression sq) idx = Seq.lookup (idx - 1) sq
-
--- |Get a ChordState at a specific index (derived from CadenceState)
-getChordState :: Progression -> Int -> Maybe ChordState
-getChordState prog idx = do
-  cs <- getCadenceState prog idx
-  let chord = fromCadenceState cs
-  return $ ChordState chord (stateCadenceRoot cs)
 
 -------------------------------------------------------------------------------
 -- Manipulation Functions (Ported from legacy Arranger.hs)
@@ -225,26 +179,33 @@ rotateSeq n sq
         (front, back) = Seq.splitAt n' sq
     in back >< front
 
--- |Extract a subsequence from a progression
--- Start and end are 1-indexed, inclusive
+-- |Extract a subsequence from a progression. Start and end are 1-indexed,
+-- inclusive and held to the progression's own bars; a start past the end
+-- wraps (bars start..N, then 1..end), the range rule regeneration uses.
 excerptProgression :: Int -> Int -> Progression -> Progression
 excerptProgression start end (Progression sq) =
   Progression (excerptSeq start end sq)
 
--- |Element-agnostic core of 'excerptProgression' (1-indexed inclusive,
--- clamped, no wrap), shared with the provenance sequence.
+-- |Element-agnostic core of 'excerptProgression', shared with the
+-- provenance sequence.
 excerptSeq :: Int -> Int -> Seq.Seq a -> Seq.Seq a
-excerptSeq start end sq =
-  let start' = max 0 (start - 1)
-      len = max 0 (end - start + 1)
-  in Seq.take len (Seq.drop start' sq)
+excerptSeq start end sq
+  | start' <= end' = Seq.take (end' - start' + 1) (Seq.drop (start' - 1) sq)
+  | start  >  end  = Seq.drop (start' - 1) sq >< Seq.take end' sq
+  | otherwise      = Seq.empty
+  where
+    n      = Seq.length sq
+    start' = max 1 start
+    end'   = max 0 (min n end)
 
--- |Insert a progression at a specific position (1-indexed)
-insertProgression :: Int -> Progression -> Progression -> Progression
-insertProgression pos insert (Progression target) =
-  let pos' = max 0 (pos - 1)
-      (before, after) = Seq.splitAt pos' target
-  in Progression (before >< unProgression insert >< after)
+-- |The bars a regeneration of @len@ bars from bar @s@ covers in an @n@-bar
+-- progression, as (bars regenerated, last bar), wrap-aware. The count is
+-- held to 1..n: a regeneration replaces bars and never changes how many
+-- there are.
+regenRange :: Int -> Int -> Int -> (Int, Int)
+regenRange n s len =
+  let size = max 1 (min n len)
+  in (size, ((s - 1 + size - 1) `mod` n) + 1)
 
 -- |Fuse (interleave) two progressions
 fuseProgression :: Progression -> Progression -> Progression
@@ -276,15 +237,6 @@ transposeCadenceState n (CadenceState cad root _oldSpelling) =
       newRoot = enharmonicFunc newSpelling newRootPC
   in CadenceState cad newRoot newSpelling
 
--- |Overlap two progressions (start second before first ends)
-overlapProgression :: Int -> Progression -> Progression -> Progression
-overlapProgression overlap (Progression a) (Progression b)
-  | overlap >= Seq.length a = Progression b
-  | otherwise =
-    let aLen = Seq.length a
-        aTruncated = Seq.take (aLen - overlap) a
-    in Progression (aTruncated >< b)
-
 -- |Expand a progression by repeating it n times
 expandProgression :: Int -> Progression -> Progression
 expandProgression n prog
@@ -299,19 +251,24 @@ expandProgression n prog
 --
 -- Non-wrapping (start <= end): replaces positions start..end.
 -- Wrapping (start > end): replaces start..N and 1..end.
--- Fixes the movement at the seam where new chords meet kept chords.
-spliceProgression :: Progression -> Int -> Int -> [CadenceState] -> Progression
-spliceProgression (Progression sq) start end newChords =
+-- Fixes the movement at both seams, in the frame the progression's
+-- movements are measured in: the first kept chord after the new ones, and
+-- the first new chord, which was drawn from a cue that need not be the bar
+-- it now follows (the last bar precedes the first).
+spliceProgression :: MovementFrame -> Progression -> Int -> Int -> [CadenceState] -> Progression
+spliceProgression frame (Progression sq) start end newChords =
   let n = Seq.length sq
       newSeq = Seq.fromList newChords
+      entered idx p = if Seq.null newSeq then p else closeMovementAt0 frame idx p
   in if start <= end then
     -- Non-wrapping
     let prefix = Seq.take (start - 1) sq
         suffix = Seq.drop end sq
         result = prefix >< newSeq >< suffix
         jIdx = Seq.length prefix + Seq.length newSeq  -- 0-indexed position of first suffix chord
-    in if jIdx < Seq.length result && jIdx > 0 && not (Seq.null suffix)
-       then fixMovementAt0 jIdx (Progression result)
+    in entered (Seq.length prefix) $
+       if jIdx < Seq.length result && jIdx > 0 && not (Seq.null suffix)
+       then fixMovementAt0 frame jIdx (Progression result)
        else Progression result
   else
     -- Wrapping: replaced = [start..N] ++ [1..end], kept = [end+1..start-1]
@@ -321,61 +278,34 @@ spliceProgression (Progression sq) start end newChords =
         newAtStart = Seq.drop headCount newSeq
         result = newAtStart >< kept >< newAtEnd
         jIdx = Seq.length newAtStart  -- 0-indexed position of first kept chord
-    in if jIdx < Seq.length result && jIdx > 0 && not (Seq.null kept)
-       then fixMovementAt0 jIdx (Progression result)
+    in entered (Seq.length newAtStart + Seq.length kept) $
+       if jIdx < Seq.length result && jIdx > 0 && not (Seq.null kept)
+       then fixMovementAt0 frame jIdx (Progression result)
        else Progression result
 
--- |Fix the movement at a 1-indexed position by recomputing from predecessor's root.
-fixMovementAt :: Int -> Progression -> Progression
-fixMovementAt pos = fixMovementAt0 (pos - 1)
+-- |Fix the movement at a 1-indexed position by recomputing it from the
+-- bar before, in the given frame.
+fixMovementAt :: MovementFrame -> Int -> Progression -> Progression
+fixMovementAt frame pos = fixMovementAt0 frame (pos - 1)
 
 -- |Internal: fix movement at 0-indexed position.
-fixMovementAt0 :: Int -> Progression -> Progression
-fixMovementAt0 idx (Progression sq)
+fixMovementAt0 :: MovementFrame -> Int -> Progression -> Progression
+fixMovementAt0 frame idx (Progression sq)
   | Seq.null sq || idx <= 0 || idx >= Seq.length sq = Progression sq
-  | otherwise =
-    let prevCS = Seq.index sq (idx - 1)
-        currCS = Seq.index sq idx
-        prevRootPC = pitchClass (stateCadenceRoot prevCS)
-        currRootPC = pitchClass (stateCadenceRoot currCS)
-        newMovement = toMovement prevRootPC currRootPC
-        oldCadence = stateCadence currCS
-        newCadence = oldCadence { cadenceMovement = newMovement }
-        fixed = currCS { stateCadence = newCadence }
-    in Progression (Seq.update idx fixed sq)
+  | otherwise = Progression (Seq.adjust' (arrivingFrom frame (Seq.index sq (idx - 1))) idx sq)
 
--------------------------------------------------------------------------------
--- Voicing Extractors
--- These convert progressions to integer pitch lists for performance
--------------------------------------------------------------------------------
+-- |Internal: fix movement at a 0-indexed position from the bar that
+-- precedes it in the loop, so the first bar is measured from the last.
+closeMovementAt0 :: MovementFrame -> Int -> Progression -> Progression
+closeMovementAt0 frame idx (Progression sq)
+  | n < 2 || idx < 0 || idx >= n = Progression sq
+  | otherwise = Progression (Seq.adjust' (arrivingFrom frame (Seq.index sq ((idx - 1) `mod` n))) idx sq)
+  where n = Seq.length sq
 
--- |Extract literal voicings (pitch integers as stored)
-literalVoicing :: Progression -> [[Int]]
-literalVoicing (Progression sq) = 
-  map (map fromIntegral . chordIntervals . fromCadenceState) (toList sq)
-
--- |Extract harmony voicings (pitch classes only, 0-11)
-harmonyVoicing :: Progression -> [[Int]]
-harmonyVoicing prog = map (map (`mod` 12)) (literalVoicing prog)
-
--- |Extract close voicings (smallest possible span)
-closeVoicing :: Progression -> [[Int]]
-closeVoicing prog = map toCloseVoicing (literalVoicing prog)
-  where
-    toCloseVoicing xs = 
-      let sorted = sort $ map (`mod` 12) xs
-      in sorted
-
--- |Extract wide voicings (spread across octaves)
-wideVoicing :: Progression -> [[Int]]
-wideVoicing prog = map toWideVoicing (literalVoicing prog)
-  where
-    toWideVoicing [] = []
-    toWideVoicing (bass:rest) = 
-      let bassOctave = bass
-          -- Spread upper voices across higher octaves
-          spread = zipWith (+) rest [12, 24, 36, 48]
-      in bassOctave : take (length rest) spread
+-- |A bar with its movement measured from the bar it follows.
+arrivingFrom :: MovementFrame -> CadenceState -> CadenceState -> CadenceState
+arrivingFrom frame prevCS currCS =
+  currCS { stateCadence = (stateCadence currCS) { cadenceMovement = movementBetween frame prevCS currCS } }
 
 -------------------------------------------------------------------------------
 -- Display Helpers
@@ -420,6 +350,9 @@ showTriad f (Chord noteName functionality _)
 --     byte-identical to the historical behaviour, including inversion
 --     detection and slash-chord rendering. All corpus-generated cadences
 --     have exactly 3 intervals, so this arm covers all `gen`/`genP` output.
+--     A jazz triad that inversion detection would root elsewhere
+--     ('J.soundingRoot') prints under its stored name: @C m+@, not
+--     @Ab maj\/C@.
 --   * 4-6 intervals — root name + the stored 'cadenceFunctionality'
 --     (populated by 'toFunctionalityChord' at construction). Recomputed
 --     only when the stored name is empty (legacy chroma states). No
@@ -432,7 +365,8 @@ showTriad f (Chord noteName functionality _)
 -- state through @toTriad'@s most-consonant reduction before naming.
 showHarmony :: (PitchClass -> NoteName) -> CadenceState -> String
 showHarmony f cs@(CadenceState cad root _)
-  | n <= 3 = showTriad f (fromCadenceState cs)
+  | n <= 3 && J.soundingRoot cs /= unPitchClass (pitchClass (chordNoteName triad)) = chordName
+  | n <= 3 = showTriad f triad
   | n == 7 =
       case Sc.classifyModeAt rootInt absPCs of
         Just (Sc.Mode q (P r)) ->
@@ -440,6 +374,7 @@ showHarmony f cs@(CadenceState cad root _)
         Nothing -> chordName
   | otherwise = chordName
   where
+    triad   = fromCadenceState cs
     ivs     = cadenceIntervals cad
     n       = length ivs
     rootInt = unPitchClass (pitchClass root)

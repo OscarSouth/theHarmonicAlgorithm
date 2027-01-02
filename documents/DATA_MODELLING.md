@@ -5,6 +5,8 @@ How the Yale Classical Archives Corpus is modelled as the
 emphasis is the model — the abstractions and the reasoning behind them — with
 just enough of the build mechanics for context. Every modelling decision here
 shapes the graph's musical character, so each is stated with its rationale.
+The jazz graph that `genJ` walks is modelled otherwise and has a section of
+its own (§6).
 
 Related reading: `ARCHITECTURE.md` §6 (Layer A in context),
 `Harmonic.Rules.Import.Transform` (counting semantics, in haddock),
@@ -48,7 +50,8 @@ naming contract shared by the write side and every read-side fetch.
 composer (`r.weights`, sparse — absent composer means zero) plus their sum
 (`r.confidence`, what a `"*"` query ranks on). A composer's weights out of
 any node form a probability distribution: prolific composers do not drown
-quiet ones at the per-edge level.
+quiet ones at the per-edge level. (The jazz graph weighs its edges
+otherwise: §6.)
 
 **Evidence** — each slice contributes through *weighted interpretation*,
 and each slice triple contributes exactly unit mass (§3–4).
@@ -125,7 +128,46 @@ default, and **every** excluded composer is reported with its piece count at
 ingestion time — no silent drops. See `documents/COMPOSERS.md` for the
 available keys and query syntax.
 
-## 6. Verification
+## 6. The jazz graph
+
+`genJ` walks a second graph in the same database,
+`(:Change)-[:NEXT]->(:Change)`: 994 nodes and 9,235 edges beside the
+classical graph's 660 and 237,724. It is ingested apart, by
+`stack run -- jazz`, from the Jazz-Chord-Progressions-Corpus at
+`HA_JAZZ_CORPUS` (`~/musicdata/Jazz-Chord-Progressions-Corpus` unless
+set); that run clears and rewrites the `Change` label alone.
+
+It is modelled from chord symbols, not from sounding slices, and differs
+from the classical graph in four ways.
+
+- **A node is a chord as its symbol gives it.** The tone set is kept at
+  the symbol's size (sevenths, extensions, alterations), not reduced to a
+  triad, and named in the jazz namer's own quality namespace
+  (`Rules/Import/Jazz.hs`). There is no grid to complete: the nodes are
+  the chords the corpus holds.
+- **Movement is bass to bass.** The intervals stand on the symbol's
+  anchor, which for a slash chord is its bass, and a node's movement is
+  the motion from the previous anchor to this one. The classical graph's
+  movement is root to root. A progression context records which it holds
+  (`movementFrame`), and the generator, the splices and the scorer read
+  each in its own frame.
+- **Time is the beat.** A bar's chords share its beats (three chords in
+  4/4 hold two, one and one), each beat is one step, and a chord held for
+  several beats cadences to itself, as a sustained harmony does in the
+  classical graph. A beat marked `NC` is dropped, so the chords either
+  side of a silence are adjacent. Chains never cross from one tune to the
+  next.
+- **Weights are counts.** Every transition adds 1.0 to its tune's credit
+  on that edge; nothing is normalised per source. So `"*"` under `genJ`
+  ranks by how often the corpus makes a move, and in a blend of two
+  credits the one with more transitions out of a chord weighs more there
+  (a held chord adds one each beat). The
+  classical graph's weights are each composer's distribution out of a
+  node, which gives every composer an equal voice. The credit key is
+  `normalizeComposer`'s: lower case, letters and digits only, co-writers
+  joined in one key.
+
+## 7. Verification
 
 - **Pure seams first** (offline, in `stack test`): `TransformSpec` (counting
   semantics, unit mass, middle-consistency, naming contract, transposition
@@ -138,12 +180,14 @@ available keys and query syntax.
 - **Online smoke**: after promotion, an online `gen'` run must keep graph
   counts (`[nG/...]`) nonzero across steps that select inversion forms.
 
-## 7. Provenance
+## 8. Provenance
 
 - **Corpus**: Yale Classical Archives Corpus ([`NOTICES.md`](../NOTICES.md) §1).
 - **Artefact**: `data/artefacts/ycacl_sequences.csv`, produced by
   `scripts/export_ycacl.R` from `~/musicdata/YCACL`. The artefact is
   gitignored; the R script and this document are its provenance record.
+- **Jazz corpus**: the Jazz-Chord-Progressions-Corpus
+  ([`NOTICES.md`](../NOTICES.md) §2), read in place by `stack run -- jazz`.
 - **Dissonance ranking**: Hindemith ([`NOTICES.md`](../NOTICES.md) §4).
 - **Published graph**: the `corpus-v3` release artefact (a Neo4j dump of the
   live graph; `scripts/export_graph.sh`).

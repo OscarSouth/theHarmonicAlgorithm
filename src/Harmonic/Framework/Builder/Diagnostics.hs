@@ -17,7 +17,7 @@ module Harmonic.Framework.Builder.Diagnostics
   , showChord
 
     -- * Candidate Rendering
-  , parseCadenceFromString
+  , renderCandidate
 
     -- * Multi-attempt scoreboard (Verbose only)
   , printAttemptScoreboard
@@ -38,6 +38,7 @@ import qualified Harmonic.Evaluation.Scoring.Progression as PS
 
 import           Harmonic.Framework.Builder.Types
 import           Harmonic.Framework.Builder.Portmanteau (makePortmanteau)
+import qualified Harmonic.Evaluation.Database.Query as Q
 
 -------------------------------------------------------------------------------
 -- Header Printing
@@ -47,7 +48,7 @@ import           Harmonic.Framework.Builder.Portmanteau (makePortmanteau)
 -- Takes raw Text instead of parsed ComposerWeights, plus entropy
 printHeader :: Text -> Double -> HarmonicContext -> IO ()
 printHeader composerStr entropy ctx = do
-  if T.toLower composerStr == "none"
+  if Q.isOfflineSeek composerStr
     then putStrLn "|= offline =| harmonic traversal (fallback only — no graph) -> https://github.com/OscarSouth/theHarmonicAlgorithm"
     else case makePortmanteau composerStr of
       Just portmanteau ->
@@ -133,6 +134,8 @@ printDiagnostics verbosity diag = do
         putStrLn "  [ADVANCE TRACE]"
         putStrLn $ "    Root motion: " ++ atCurrentRoot at ++ " " ++ show (atCurrentRootPC at)
                    ++ " + " ++ show (atMovementInterval at) ++ " → " ++ show (atNewRootPC at)
+                   ++ (if atNewBassPC at == atNewRootPC at then ""
+                       else "  (inverted: bass " ++ atNewBass at ++ " " ++ show (atNewBassPC at) ++ ")")
         putStrLn $ "    Spelling: " ++ atNewRoot at
       Nothing -> return ()
 
@@ -192,21 +195,26 @@ showChord c = show (H.chordNoteName c) ++ " " ++ H.chordFunctionality c
 -- Candidate Rendering
 -------------------------------------------------------------------------------
 
--- | Parse candidate name like "( pedal -> min )" and render with posterior root
--- Returns "C min" for "( pedal -> min )" when posterior root is C
-parseCadenceFromString :: String -> Int -> Maybe String
-parseCadenceFromString name posteriorRootPC =
-  let -- Strip parentheses: "( pedal -> min )" → " pedal -> min "
-      cleaned = filter (\c -> c /= '(' && c /= ')') name
-      -- Find arrow position and split
-      (before, after) = break (== '>') (dropWhile (/= '-') cleaned)
-  in if null after || null before
-     then Nothing
-     else let functionality = trim (drop 1 after)  -- skip '>'
-              posteriorRoot = show (P.sharp (P.mkPitchClass posteriorRootPC))
-          in Just $ posteriorRoot ++ " " ++ functionality
+-- | Render a candidate key as the chord it would be after the bar before:
+-- @"( asc 5 -> maj )"@ leaving C is @"F maj"@. The root is the one the
+-- candidate's own movement reaches from the root the step leaves, so two
+-- candidates that move differently are named on different roots; the
+-- first argument spells it.
+renderCandidate :: (P.PitchClass -> P.NoteName) -> Int -> String -> Maybe String
+renderCandidate spell leftRootPC name =
+  case splitArrow (filter (`notElem` ("()" :: String)) name) of
+    Just (mvText, functionality)
+      | not (null functionality), mv /= H.Empty ->
+          Just (show (spell (P.mkPitchClass leftRootPC + H.fromMovement mv)) ++ " " ++ functionality)
+      where mv = read mvText :: H.Movement
+    _ -> Nothing
   where
-    trim :: String -> String
+    splitArrow s = case breakOnArrow s of
+      (before, Just after) -> Just (trim before, trim after)
+      _                    -> Nothing
+    breakOnArrow ('-' : '>' : rest) = ("", Just rest)
+    breakOnArrow (c : rest)         = let (b, a) = breakOnArrow rest in (c : b, a)
+    breakOnArrow []                 = ("", Nothing)
     trim = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse
 
 -------------------------------------------------------------------------------
@@ -215,15 +223,15 @@ parseCadenceFromString name posteriorRootPC =
 
 -- |Per-bar rendering for 'Harmonic.Framework.Builder.genP'/'genP\''/'genP\'\''. Shows the triad
 -- (3 notes), the strata chroma (5 notes), the mode chroma (7 notes), the
--- active tristrata, and — at verbosity 2 — the soft-boost applied.
+-- active tristrata.
 --
 -- Noop when 'sdStrataLabel' is 'Nothing' for every step, so it's safe to
 -- call unconditionally on any diagnostics value.
 -- The first argument maps a trace position (1 = starter\/seed row) to its
 -- displayed bar number — 'show' for fresh walks; regen callers map
 -- positions onto source bar numbers (see @emitFinalised@).
-printStrataDiagnostics :: (Int -> String) -> Int -> GenerationDiagnostics -> IO ()
-printStrataDiagnostics barLabel verbosity diag = do
+printStrataDiagnostics :: (Int -> String) -> GenerationDiagnostics -> IO ()
+printStrataDiagnostics barLabel diag = do
   let steps = gdSteps diag
       hasStrata = any (\s -> sdStrataLabel s /= Nothing) steps
   if not hasStrata
@@ -234,7 +242,7 @@ printStrataDiagnostics barLabel verbosity diag = do
                  ++ " → " ++ show (gdActualLen diag) ++ " bars (entropy "
                  ++ show (gdEntropy diag) ++ ")"
       putStrLn "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-      forM_ steps $ \step -> renderStrataStep barLabel verbosity step
+      forM_ steps $ \step -> renderStrataStep barLabel step
       putStrLn "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
       putStrLn ""
 
@@ -315,11 +323,11 @@ renderPolyStep barLabel verbosity step = case sdPoly step of
 --     mode           <Root Quality>   (<Parent Family>)           {<n1> <n2> ...}
 -- @
 --
--- For 'Harmonic.Rules.Types.Scale.ModeInvalid' (only via 'Harmonic.Framework.Builder.absStrata' overrides that violate
--- tristrata adjacency), the mode line reads
+-- For 'Harmonic.Rules.Types.Scale.ModeInvalid' (a bar whose two strata make other than seven notes,
+-- which no walk produces), the mode line reads
 -- @mode           invalid overlap                                 {<overlap PCs>}@.
-renderStrataStep :: (Int -> String) -> Int -> StepDiagnostic -> IO ()
-renderStrataStep barLabel verbosity step = do
+renderStrataStep :: (Int -> String) -> StepDiagnostic -> IO ()
+renderStrataStep barLabel step = do
   let isStarter = sdSelectedFrom step == "starter"
       chord  = case sdRenderedChord step of
                  Just c  -> c
@@ -389,11 +397,6 @@ renderStrataStep barLabel verbosity step = do
                         ++ pad infoWidth parentTag
                         ++ showPCNamesCurly enharm modeRootPC chroma
         _ -> pure ()
-
-  when (verbosity >= 2) $
-    case sdSoftBoost step of
-      Just b  -> putStrLn $ indent ++ pad labelWidth "boost" ++ show b
-      Nothing -> pure ()
 
   putStrLn ""
   where

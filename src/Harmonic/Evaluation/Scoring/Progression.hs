@@ -16,11 +16,12 @@
 -- combines components via a weighted sum; 'defaultWeights' makes
 -- cadence-favourability the dominant axis (the user's stated preference).
 --
--- The normalisations applied to per-component raw measurements are
--- intentionally simple placeholders — to be refined from observed
--- distributions once multi-attempt generation is live (see the project's
--- data-driven tuning memory). The function signatures are stable; only the
--- internal transforms inside @scoreRootMotion@ \/ @scoreVoiceLeading@ \/
+-- The normalisations applied to per-component raw measurements are linear
+-- maps onto @[0, 1]@: root motion from the Hindemith penalty range, voice
+-- leading between anchors set from measured per-edge costs
+-- (@vlLowAnchorCal@ \/ @vlHighAnchorCal@), mode validity as a plain
+-- fraction. The function signatures are stable; only the internal
+-- transforms inside @scoreRootMotion@ \/ @scoreVoiceLeading@ \/
 -- @scoreModeValidity@ are subject to retuning.
 module Harmonic.Evaluation.Scoring.Progression
   ( -- * Score record
@@ -47,7 +48,6 @@ module Harmonic.Evaluation.Scoring.Progression
   , jazzChangeKey
   , TransitionCache
   , newTransitionCache
-  , resolveJazzBlend
   , cadenceFavFromKeys
   , computeCadenceFav
   ) where
@@ -138,7 +138,7 @@ defaultWeightsOffline = ProgressionScoreWeights
 -- this field after consulting the graph.
 scoreProgression :: PC.ProgressionContext -> ProgressionScore
 scoreProgression pc = ProgressionScore
-  { psRootMotion   = scoreRootMotion   (PC.triadLayer pc)
+  { psRootMotion   = scoreRootMotion (PC.movementFrame pc) (PC.triadLayer pc)
   , psVoiceLeading = scoreVoiceLeading (PC.triadLayer pc)
   , psCadenceFav   = 0.0
   , psModeValidity = scoreModeValidity pc
@@ -146,15 +146,20 @@ scoreProgression pc = ProgressionScore
 
 -- |Average per-edge root-motion score, cyclic (includes wrap-around from
 -- last to first bar), mapped from Hindemith penalty space @[1, 6]@ to
--- @[0, 1]@ where 1 = perfect (every edge a P4 or P5).
-scoreRootMotion :: Prog.Progression -> Double
-scoreRootMotion prog =
+-- @[0, 1]@ where 1 = perfect (every edge a P4 or P5). The root is the one
+-- the progression's movements are measured between ('H.frameRoot'): the
+-- harmonic root in the classical families, so a chord and its inversions
+-- are one root and a change of inversion is no root motion; the notated
+-- bass in the jazz family, whose graph keys a change on it. With fewer than
+-- two bars there is no edge to measure and the score is neutral, as on
+-- every axis.
+scoreRootMotion :: H.MovementFrame -> Prog.Progression -> Double
+scoreRootMotion frame prog =
   let states  = toList (Prog.unProgression prog)
       n       = length states
-  in if n < 2 then 1.0
+  in if n < 2 then 0.5
      else
-       let rootPC s = P.unPitchClass (P.pitchClass (H.stateCadenceRoot s))
-           rootPCs  = map rootPC states
+       let rootPCs  = map (P.unPitchClass . H.frameRoot frame) states
            edges    = zip rootPCs (drop 1 rootPCs ++ take 1 rootPCs)
            rawSum   = sum [ fromIntegral (D.rootMotionScore ((b - a) `mod` 12))
                           | (a, b) <- edges
@@ -162,55 +167,55 @@ scoreRootMotion prog =
            avgRaw   = rawSum / fromIntegral (length edges)
        in clamp01 ((6.0 - avgRaw) / 5.0)
 
--- |Cyclic voice-leading cost over an HONEST voicing extraction (sorted
--- absolute PCs per bar, full cardinality), linearly mapped from per-edge
--- cost @[vlLowAnchorCal, vlHighAnchorCal]@ to score @[1, 0]@.
---
--- Anchor calibration (2026-08-20, data-driven): 36-sample online probe —
--- gen \/ genE \/ genVI × len {8, 16} × entropy {0.2, 0.4, 0.6}, two runs
--- each (genVI cued in-strata; its random-cue empties excluded). The genE
--- column predates the polytonal rewrite (it measured the retired fused
--- 4-note surface; today's genE scores its foundation, a plain classical
--- walk in gen's band) — anchors stand pending re-measurement. Observed
--- per-edge cyclic costs: gen 2.5–5.75, genE(fused) 3.25–12.0, genVI 3.0–7.1;
--- combined p10 ≈ 3.0, p90 ≈ 7.1. Anchors set at 3.0 (excellent) \/ 8.0
--- (poor) — p90 plus margin, so only genuinely rough runs bottom out.
--- (The previous 10\/30 anchors were calibrated against the old
--- unsorted\/mod-12-wrapped measurement artefact and do not transfer.)
+-- |Per-edge voice-leading cost anchors: the cost that scores 1 and the
+-- cost that scores 0, linear between. Set from measurement: over 180
+-- online generations (gen, genE, genI, genVI and genJ at 4, 8 and 16
+-- bars, entropy 0.2, 0.5 and 0.8) the per-edge cost runs from 1.0 at the
+-- fifth percentile through a median of 2.25 to 4.25 at the ninety-fifth.
+-- The families sit at different places along it: jazz voicings around
+-- 1.4, triads around 2, triads bound to a stratum around 3.25. The
+-- anchors span them all, from the fifth percentile to a margin above the
+-- ninety-fifth, so no family's runs crowd either end of the score and
+-- the attempts of any one generation are still told apart.
 vlLowAnchorCal, vlHighAnchorCal :: Double
-vlLowAnchorCal  = 3.0
-vlHighAnchorCal = 8.0
+vlLowAnchorCal  = 1.0
+vlHighAnchorCal = 4.5
 
+-- |Cyclic voice-leading cost per edge, linearly mapped from
+-- @[vlLowAnchorCal, vlHighAnchorCal]@ to score @[1, 0]@.
+--
+-- An edge costs what its smoothest close-position connection costs
+-- ('edgeVoiceLeading'), so the score belongs to the progression and not to
+-- the key it happens to sit in: every transposition of a progression
+-- scores the same.
 scoreVoiceLeading :: Prog.Progression -> Double
 scoreVoiceLeading prog
-  -- Fewer than two bars: no edges exist to measure — explicit neutral
-  -- score (previously an accidental perfect 1.0 via the clamp).
-  | length states < 2 = 0.5
+  -- No edge to measure (fewer than two bars, or none between two bars that
+  -- both sound): the score is neutral.
+  | null edges = 0.5
   | otherwise =
-      let voicings = map honestVoicing states
-          n        = max 1 (length voicings)
-          cost     = fromIntegral (VL.cyclicCost voicings) :: Double
-          perEdge  = cost / fromIntegral n
-      in clamp01 ((vlHighAnchor - perEdge) / (vlHighAnchor - vlLowAnchor))
+      let cost    = fromIntegral (sum (map (uncurry edgeVoiceLeading) edges)) :: Double
+          perEdge = cost / fromIntegral (length edges)
+      in clamp01 ((vlHighAnchorCal - perEdge) / (vlHighAnchorCal - vlLowAnchorCal))
   where
     states = toList (Prog.unProgression prog)
-    -- Honest per-bar extraction: sorted absolute PCs at full cardinality.
-    -- Replaces 'Prog.literalVoicing', which returned UNSORTED,
-    -- mod-12-wrapped pseudo-voicings via the toTriad reduction (an
-    -- A-rooted [0,4,7] bar read as [9,1,4], so C→A root motion measured
-    -- 9 semitones instead of 3 — the old 10\/30 anchors were calibrated
-    -- against that artefact). Hand-built 4-note chains score the heard
-    -- surface; mixed-cardinality bars score real alignment costs.
-    honestVoicing cs =
-      let r = P.unPitchClass (P.pitchClass (H.stateCadenceRoot cs))
-      in sort [ (P.unPitchClass i + r) `mod` 12
-              | i <- H.cadenceIntervals (H.stateCadence cs) ]
-    -- Anchors recalibrated 2026-08-20 against the honest measurement:
-    -- online probe gen\/genVI\/genE(fused, pre-rewrite) × len 8\/16 × entropy {0.2,0.4,0.6},
-    -- per-edge cyclic costs of sorted absolute-PC voicings. See the
-    -- calibration values below (updated by the probe in the VL pass).
-    vlLowAnchor  = vlLowAnchorCal
-    vlHighAnchor = vlHighAnchorCal
+    sets   = map barPCs states
+    -- A bar with no tones connects to nothing: an edge into or out of it
+    -- is not a smooth one, it is no edge.
+    edges  = [ (a, b) | length states >= 2, (a, b) <- zip sets (drop 1 sets ++ take 1 sets)
+                      , not (null a), not (null b) ]
+
+-- |The cost of the smoothest close-position connection between two bars'
+-- pitch-class sets. Both are folded into one octave and connected voice
+-- for voice, lowest to lowest; where the octave breaks decides which
+-- voices pair, so the break is tried at each of the twelve pitch classes
+-- and the cheapest kept. A single fixed break (the octave from C) pairs a
+-- chord that straddles it wrongly: C major to G major reads as every voice
+-- leaping up, where B, D and G lie a step or less from C, E and G.
+edgeVoiceLeading :: [Int] -> [Int] -> Int
+edgeVoiceLeading a b =
+  minimum [ VL.voiceLeadingCost (fold k a) (fold k b) | k <- [0 .. 11 :: Int] ]
+  where fold k = sort . map (\p -> (p - k) `mod` 12)
 
 -- |Fraction of bars whose mode-layer cardinality is 7 (i.e. 'Harmonic.Rules.Types.Scale.ModeOk' shape).
 --
@@ -270,25 +275,24 @@ polyLayerWeights = (0.5, 0.25, 0.25)
 -- A weighted sum rather than a multiplier: quality still leads, and
 -- divergence discriminates between walks that are otherwise equally good.
 --
--- Calibrated 2026-08-29 against the requirement that raising @attempt@'s K
--- must raise BOTH the mean quality and the mean divergence of the selection.
--- Two independent offline pools of 60 genE walks (len 6, entropy 0.4), 20k
--- selection trials per cell, means of the selected attempt:
+-- Calibrated against the requirement that raising @attempt@'s K must raise
+-- BOTH the mean quality and the mean divergence of the selection. Two
+-- independent offline pools of 60 genE walks (len 6, entropy 0.4), 20k
+-- selection trials per cell, means of the selected attempt over both pools:
 --
 -- @
 -- weight   divergence K=1 -> 4 -> 12      quality gain K=1->12
---  0.00    0.685  0.696  0.682  (FALLS)          +0.143
---  0.25    0.690  0.714  0.730  (+0.040)         +0.137
---  0.40    0.689  0.733  0.752  (+0.063)         +0.128
---  0.50    0.691  0.744  0.764  (+0.074)         +0.118
+--  0.00    0.825  0.820  0.812  (FALLS)          +0.082
+--  0.25    0.825  0.863  0.884  (+0.059)         +0.074
+--  0.40    0.825  0.882  0.901  (+0.076)         +0.067
+--  0.50    0.825  0.892  0.913  (+0.088)         +0.056
 -- @
 --
--- At zero the selection's divergence actually falls as K rises — quality
--- alone decides, which is the failure this axis exists to prevent. 0.25
--- rises but flattens between K=4 and K=12. 0.40 is the knee: it buys 57%
--- more divergence gain than 0.25 for less than a hundredth of quality gain,
--- and both means climb monotonically. Past 0.50 the quality gain erodes
--- faster than divergence improves.
+-- At zero the selection's divergence falls as K rises — quality alone
+-- decides, which is the failure this axis exists to prevent. 0.40 is the
+-- knee: it buys 29% more divergence gain than 0.25 for less than a
+-- hundredth of quality gain, and both means climb monotonically. The step
+-- to 0.50 costs more quality than the one before it, for less divergence.
 polyDivergenceWeight :: Double
 polyDivergenceWeight = 0.40
 
@@ -299,9 +303,10 @@ barPCs cs =
       ivs = map P.unPitchClass (H.cadenceIntervals (H.stateCadence cs))
   in nub [ (iv + r) `mod` 12 | iv <- ivs ]
 
--- |Bar root as an absolute pitch class.
+-- |A polytonal layer's bar root as an absolute pitch class: the harmonic
+-- root, so a partner triad counts as the same root in any inversion.
 barRootPC :: H.CadenceState -> Int
-barRootPC = P.unPitchClass . P.pitchClass . H.stateCadenceRoot
+barRootPC = P.unPitchClass . H.frameRoot H.RootMotion
 
 -- |How far a polytonal context's three layers stand apart, @[0, 1]@,
 -- averaged over bars. Two equally-weighted readings:
@@ -313,8 +318,10 @@ barRootPC = P.unPitchClass . P.pitchClass . H.stateCadenceRoot
 --   diagnostics print can never disagree.
 --
 -- * ROOT SPREAD — summed interval-class distance between the three roots,
---   normalised by its maximum. Three triads on distant roots read as more
---   polytonal than three sharing a neighbourhood.
+--   divided by its maximum, 12 (three roots a major third apart, or two
+--   on one pitch class and the third a tritone away). Three triads on
+--   distant roots read as more polytonal than three sharing a
+--   neighbourhood.
 polyDivergence :: PC.ProgressionContext -> Double
 polyDivergence pc =
   let bars = zip3 (toList (Prog.unProgression (PC.triadLayer  pc)))
@@ -333,7 +340,7 @@ barDivergence (t, s, m) =
       ic a b = let d = abs (a - b) in fromIntegral (min d (12 - d)) :: Double
       spread = (ic (barRootPC t) (barRootPC s)
               + ic (barRootPC t) (barRootPC m)
-              + ic (barRootPC s) (barRootPC m)) / 18.0
+              + ic (barRootPC s) (barRootPC m)) / 12.0
   in 0.5 * geom + 0.5 * spread
 
 -- |A layer read as a progression in its own right, so the ordinary scorers
@@ -368,14 +375,15 @@ scorePoly w pc =
 
 -- |Online polytonal score. Each partner bar is a real graph continuation of
 -- its own chain, so cadence favourability is as meaningful for the partners
--- as for the foundation and all three are fetched. The shared
--- 'TransitionCache' keeps the extra passes cheap across a K-attempt loop.
-scorePolyOnline :: TransitionCache -> Text -> ProgressionScoreWeights
-                -> PC.ProgressionContext -> DbActionT PolyScore
-scorePolyOnline cache blend w pc = do
-  t <- scoreProgressionOnline cache blend (layerAlone PC.triadLayer  pc)
-  s <- scoreProgressionOnline cache blend (layerAlone PC.strataLayer pc)
-  m <- scoreProgressionOnline cache blend (layerAlone PC.modeLayer   pc)
+-- as for the foundation and all three are fetched. A source that
+-- remembers what it has fetched keeps the extra passes cheap across a
+-- K-attempt loop.
+scorePolyOnline :: (Text -> IO [(H.Cadence, Double)]) -> ProgressionScoreWeights
+                -> PC.ProgressionContext -> IO PolyScore
+scorePolyOnline source w pc = do
+  t <- scoreProgressionOnline source (layerAlone PC.triadLayer  pc)
+  s <- scoreProgressionOnline source (layerAlone PC.strataLayer pc)
+  m <- scoreProgressionOnline source (layerAlone PC.modeLayer   pc)
   pure (assemblePoly w t s m (polyDivergence pc))
 
 -------------------------------------------------------------------------------
@@ -397,30 +405,44 @@ type TransitionMap = Map Text [(Text, Double)]
 -- @[0, 1]@.
 --
 -- Matching by 'show' (not 'Eq') matches the DB's identity convention
--- (@MATCH (c:Cadence {show: $show})@ at @Query.hs:113-137@). The DB-side
+-- (@MATCH (c:Cadence {show: $show})@ in "Harmonic.Evaluation.Database.Query"). The DB-side
 -- 'Harmonic.Rules.Types.Harmony.Cadence' is reconstructed via @constructCadence (movement, chord)@,
 -- which may differ from a generated 'Harmonic.Rules.Types.Harmony.Cadence's @cadenceIntervals@ field;
 -- the 'show' instance projects to @(movement, functionality)@ only.
 cadenceFavFromMap :: TransitionMap -> Prog.Progression -> Double
 cadenceFavFromMap srcMap prog =
-  -- Project each bar through the triad walk shadow ('walkTriadCadence',
-  -- identity for triads) so 4-note chains score the same corpus edges the
-  -- walk actually followed; without this a hand-built extended chain's keys miss the
-  -- map entirely and psCadenceFav collapses to 0.
-  cadenceFavFromKeys srcMap
-    (map (T.pack . show . H.walkTriadCadence . H.stateCadence)
-         (toList (Prog.unProgression prog)))
+  -- Project each bar through the triad walk shadow ('walkTriadCadence')
+  -- so every bar is keyed as the walk keyed it: 4-note chains score the
+  -- corpus edges the walk followed, and triads named by another namer
+  -- score under their corpus names.
+  let states = toList (Prog.unProgression prog)
+      keyOf  = T.pack . show . H.walkTriadCadence . H.stateCadence
+  in cadenceFavFromKeys srcMap (map keyOf states)
+       (closingKey H.RootMotion keyOf states)
+
+-- |The key bar 1 is ARRIVED on when the loop closes: its own key with the
+-- movement that really carries the last bar back to it. Bar 1's stored
+-- movement is the cue's (a pedal, or whatever the cue was typed with) and
+-- says nothing about how the progression returns.
+closingKey :: H.MovementFrame -> (H.CadenceState -> Text) -> [H.CadenceState] -> Text
+closingKey frame keyOf states = case (states, reverse states) of
+  (bar1 : _, lastBar : _) ->
+    let cad = H.stateCadence bar1
+    in keyOf bar1 { H.stateCadence =
+                      cad { H.cadenceMovement = H.movementBetween frame lastBar bar1 } }
+  _ -> T.empty
 
 -- |Key-level core of 'cadenceFavFromMap': cyclic per-edge mean over an
--- arbitrary node-key sequence. The jazz scorer passes jazz node keys
--- (whose 'show' identity is the @Change@ graph's) through the same
--- arithmetic.
-cadenceFavFromKeys :: TransitionMap -> [Text] -> Double
-cadenceFavFromKeys srcMap keys =
+-- arbitrary node-key sequence, the closing edge arriving on the given
+-- key. The jazz scorer passes jazz node keys (whose 'show' identity is
+-- the @Change@ graph's) through the same arithmetic. With fewer than two
+-- keys there is no edge to look up and the score is neutral.
+cadenceFavFromKeys :: TransitionMap -> [Text] -> Text -> Double
+cadenceFavFromKeys srcMap keys closing =
   let n = length keys
-  in if n < 2 then 0
+  in if n < 2 then 0.5
      else
-       let edges = zip keys (drop 1 keys ++ take 1 keys)
+       let edges = zip keys (drop 1 keys ++ [closing])
            perEdge = map (edgeScore srcMap) edges
        in sum perEdge / fromIntegral (length perEdge)
 
@@ -439,7 +461,7 @@ cadenceFavFromKeys srcMap keys =
 -- Rationale (from the data probe): pure per-source-prior values cluster
 -- at @[0.005, 0.13]@ for typical corpus-rooted progressions because each
 -- source has many valid outgoing transitions, so any single one carries
--- a low empirical probability. With the @0.4@ weight on 'psCadenceFav',
+-- a low empirical probability. With the @0.5@ weight on 'psCadenceFav',
 -- that compressed range neutralises the axis — the weighted contribution
 -- becomes vanishingly small. The hybrid rewards /presence/ (the
 -- progression follows a path the corpus has actually walked under the
@@ -460,61 +482,48 @@ edgeScore srcMap (srcKey, dstKey) =
 -------------------------------------------------------------------------------
 
 -- |Online variant of 'scoreProgression'. Pure components match the offline
--- version exactly; 'psCadenceFav' is populated from Neo4j edge weights
--- under the composer blend parsed from the supplied seek string.
---
--- Runs inside 'DbActionT' so the caller controls connection
--- lifecycle (typically a single shared pipe across a multi-attempt loop).
+-- version exactly; 'psCadenceFav' is populated from the graph's edge
+-- weights as the source resolves them: a key's outgoing transitions under
+-- the composer blend, positive and already scored. It is the source the
+-- walk itself draws on, so a multi-attempt run that shares one asks the
+-- graph for a node once, whether a walk or the scorer needs it first.
 scoreProgressionOnline
-  :: TransitionCache               -- ^ Cross-attempt fetch cache ('newTransitionCache').
-  -> Text                          -- ^ Seek string (composer blend; same format as @_gcSeek@).
+  :: (Text -> IO [(H.Cadence, Double)])  -- ^ A key's scored transitions (the walk's own source).
   -> PC.ProgressionContext
-  -> DbActionT ProgressionScore
-scoreProgressionOnline cache seekStr pc = do
+  -> IO ProgressionScore
+scoreProgressionOnline source pc = do
   let basePure = scoreProgression pc
-  cf <- computeCadenceFav cache seekStr (PC.triadLayer pc)
+  cf <- computeCadenceFav source (PC.triadLayer pc)
   pure basePure { psCadenceFav = cf }
 
--- |Mutable fetch cache threaded through a multi-attempt loop: source key →
--- blend-resolved outgoing transitions. Attempts share source cadences
--- heavily (same cue, same key, same filters), so attempts 2..K score
--- almost query-free. Valid for ONE blend — create a fresh cache per
--- @generateBest@ call, never share across seek strings.
+-- |Mutable fetch cache threaded through a multi-attempt jazz loop: source
+-- key → blend-resolved outgoing transitions of the @Change@ graph.
+-- Attempts share source bars heavily (same cue, same key, same filters),
+-- so attempts 2..K score almost query-free. Valid for ONE blend — create
+-- a fresh cache per @generateBest@ call, never share across seek strings.
 type TransitionCache = IORef TransitionMap
 
 -- |A fresh, empty 'TransitionCache'.
 newTransitionCache :: IO TransitionCache
 newTransitionCache = newIORef Map.empty
 
--- |Cyclic per-edge favourability mean, computed against Neo4j. Builds the
--- 'TransitionMap' by fetching each unique source cadence's outgoing
--- transitions once, applying the composer blend, then delegating to the
--- pure 'cadenceFavFromMap'.
---
--- Number of graph queries = number of distinct source-cadence 'show' keys
--- in the progression NOT already in the cache (≤ N for an N-bar
--- progression on the first attempt; near zero on later attempts).
+-- |Cyclic per-edge favourability mean, computed against the graph. Builds
+-- the 'TransitionMap' from each unique source cadence's outgoing
+-- transitions, then delegates to the pure 'cadenceFavFromMap'. An edge
+-- the blend gives no weight is absent from a source's answer and scores
+-- as an edge the corpus never walked, which is what it is under that
+-- blend.
 computeCadenceFav
-  :: TransitionCache
-  -> Text
+  :: (Text -> IO [(H.Cadence, Double)])
   -> Prog.Progression
-  -> DbActionT Double
-computeCadenceFav cache seekStr prog = do
+  -> IO Double
+computeCadenceFav source prog = do
   -- Walk-shadow projection: see 'cadenceFavFromMap'.
   let cads      = map (H.walkTriadCadence . H.stateCadence) (toList (Prog.unProgression prog))
       srcKeys   = nub (map (T.pack . show) cads)
-      blend     = Q.parseComposerWeights seekStr
-  -- Wildcard blend: project the pre-aggregated r.confidence (identical to
-  -- resolveWeights over the full weights map, by the ingestion invariant)
-  -- instead of parsing every edge's weights JSON. edgeScore is
-  -- share-of-total, so ordering is immaterial either way.
   pairs <- forM srcKeys $ \k -> do
-    resolved <- fetchCached cache k $ do
-      raw <- if Map.null blend
-               then Q.fetchTransitionsAggregate k
-               else Q.resolveWeights blend <$> Q.fetchTransitions k
-      pure [ (T.pack (show c), w) | (c, w) <- raw ]
-    pure (k, resolved)
+    transitions <- source k
+    pure (k, [ (T.pack (show c), w) | (c, w) <- transitions ])
   let srcMap = Map.fromList pairs
   pure (cadenceFavFromMap srcMap prog)
 
@@ -541,7 +550,7 @@ jazzChangeKey cs =
   let cad = H.stateCadence cs
       set = map P.unPitchClass (H.cadenceIntervals cad)
   in case J.jazzFunctionality set of
-       Just nm -> "( " <> T.pack (show (H.cadenceMovement cad)) <> " -> " <> nm <> " )"
+       Just nm -> J.jazzKey (H.cadenceMovement cad) nm
        Nothing -> T.pack (show cad)
 
 -- |Jazz-family variant of 'scoreProgressionOnline': pure components are
@@ -553,13 +562,13 @@ jazzChangeKey cs =
 -- no triad projection.
 scoreProgressionJazz
   :: TransitionCache               -- ^ Cross-attempt fetch cache ('newTransitionCache').
-  -> Q.ComposerWeights             -- ^ Resolved jazz blend ('resolveJazzBlend'); empty = wildcard.
+  -> Q.ComposerWeights             -- ^ Resolved jazz blend ('Q.ssJazz' of 'Q.resolveSeekSplit'); empty = wildcard.
   -> PC.ProgressionContext
   -> DbActionT ProgressionScore
 scoreProgressionJazz cache jazzBlend pc = do
   let basePure = scoreProgression pc
-      prog     = PC.triadLayer pc
-      keys     = map jazzChangeKey (toList (Prog.unProgression prog))
+      states   = toList (Prog.unProgression (PC.triadLayer pc))
+      keys     = map jazzChangeKey states
   pairs <- forM (nub keys) $ \k -> do
     resolved <- fetchCached cache k $
       if Map.null jazzBlend
@@ -567,20 +576,8 @@ scoreProgressionJazz cache jazzBlend pc = do
         else map (first Q.ccShow) . Q.resolveWeights jazzBlend
                <$> Q.fetchChangeTransitions k
     pure (k, resolved)
-  let cf = cadenceFavFromKeys (Map.fromList pairs) keys
+  let cf = cadenceFavFromKeys (Map.fromList pairs) keys (closingKey H.BassMotion jazzChangeKey states)
   pure basePure { psCadenceFav = cf }
-
--- |Resolve a seek string's jazz half once (one 'Q.fetchJazzComposers'
--- round trip), for threading through a multi-attempt loop. An empty seek
--- blend (wildcard) resolves to the empty map without touching the graph.
-resolveJazzBlend :: Text -> DbActionT Q.ComposerWeights
-resolveJazzBlend seekStr = do
-  let blend = Q.parseComposerWeights seekStr
-  if Map.null blend
-    then pure Map.empty
-    else do
-      jazzKeys <- Q.fetchJazzComposers
-      pure (fst (Q.splitSeekByCorpus jazzKeys blend))
 
 -------------------------------------------------------------------------------
 -- Internal helpers

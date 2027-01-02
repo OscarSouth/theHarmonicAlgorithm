@@ -1,5 +1,5 @@
 -- |
--- Module      : Harmonic.Core.HarmonySpec
+-- Module      : Harmonic.Rules.Types.HarmonySpec
 -- Description : Golden tests for legacy chord naming fidelity
 --
 -- These tests verify that nameFunc produces EXACTLY the same output
@@ -10,7 +10,7 @@ module Harmonic.Rules.Types.HarmonySpec (spec) where
 
 import Test.Hspec
 
-import Harmonic.Rules.Types.Pitch (PitchClass(..), NoteName(..), flat, sharp, unPitchClass)
+import Harmonic.Rules.Types.Pitch (PitchClass(..), NoteName(..), flat, unPitchClass, pitchClass)
 import Harmonic.Rules.Types.Harmony
 
 -------------------------------------------------------------------------------
@@ -19,6 +19,16 @@ import Harmonic.Rules.Types.Harmony
 
 spec :: Spec
 spec = do
+  describe "initCadenceState tones" $ do
+    let stored q = cadenceIntervals (stateCadence (initCadenceState 0 "C" q))
+
+    it "a doubled tone is one pitch class: the fifth keeps its place" $ do
+      stored [0,4,7,12] `shouldBe` map P [0,4,7]
+      stored [0,0,4,7]  `shouldBe` map P [0,4,7]
+
+    it "no tones at all is an empty bar, not an error" $
+      stored [] `shouldBe` []
+
   describe "initCadenceState movement fidelity" $ do
     let storedMv mv q = cadenceMovement (stateCadence (initCadenceState mv "C" q))
 
@@ -32,6 +42,15 @@ spec = do
       storedMv (-5) [0,5,9] `shouldBe` Desc (P 5)  -- maj 2nd inv (was pedal)
       storedMv 0 [0,5,8]    `shouldBe` Unison      -- min 2nd inv (was asc 5)
 
+  describe "toCadence (the corpus edge between two chords)" $ do
+    it "moves between harmonic roots and keeps the target's intervals above its bass" $ do
+      -- C to C over E: the root holds; E G C is [0,3,8] above E
+      toCadence (flatTriad [0,4,7], flatTriad [4,7,0])
+        `shouldBe` Cadence "maj_1stInv" Unison [P 0, P 3, P 8]
+      -- C to G over B: the root falls a fourth, five semitones
+      toCadence (flatTriad [0,4,7], flatTriad [11,2,7])
+        `shouldBe` Cadence "maj_1stInv" (Desc (P 5)) [P 0, P 3, P 8]
+
   describe "inferSpelling cardinality stability" $ do
     it "adding a 9th to a C triad keeps the triad's flat spelling" $ do
       inferSpelling [0, 4, 7]    `shouldBe` FlatSpelling
@@ -42,52 +61,47 @@ spec = do
     describe "Basic Triads" $ do
       
       it "[0,4,7] -> maj (major triad)" $
-        chordFunctionality (flatTriad [0,4,7]) `shouldContain` "maj"
+        chordFunctionality (flatTriad [0,4,7]) `shouldBe` "maj"
       
       it "[0,3,7] -> min (minor triad)" $
-        chordFunctionality (flatTriad [0,3,7]) `shouldContain` "min"
+        chordFunctionality (flatTriad [0,3,7]) `shouldBe` "min"
       
       it "[0,4,8] -> aug (augmented triad)" $
-        chordFunctionality (flatTriad [0,4,8]) `shouldContain` "aug"
+        chordFunctionality (flatTriad [0,4,8]) `shouldBe` "aug"
       
       it "[0,3,6] -> dim (diminished triad)" $
-        chordFunctionality (flatTriad [0,3,6]) `shouldContain` "dim"
+        chordFunctionality (flatTriad [0,3,6]) `shouldBe` "dim"
     
     describe "Suspended Chords" $ do
       
       it "[0,2,7] -> sus2 (root position)" $
-        chordFunctionality (flatTriad [0,2,7]) `shouldContain` "sus2"
+        chordFunctionality (flatTriad [0,2,7]) `shouldBe` "sus2"
       
       it "[0,5,7] -> sus4" $
-        chordFunctionality (flatTriad [0,5,7]) `shouldContain` "sus4"
+        chordFunctionality (flatTriad [0,5,7]) `shouldBe` "sus4"
       
       it "[0,2,5,7] -> sus2/4 (combined)" $
-        toFunctionalityChord [P 0, P 2, P 5, P 7] `shouldContain` "sus2/4"
+        toFunctionalityChord [P 0, P 2, P 5, P 7] `shouldBe` "sus2/4"
     
     describe "Sixth Chords" $ do
       
       it "[0,4,7,9] -> 6 (major sixth)" $
-        toFunctionalityChord [P 0, P 4, P 7, P 9] `shouldContain` "6"
+        toFunctionalityChord [P 0, P 4, P 7, P 9] `shouldBe` "6"
       
       -- Note: Legacy uses "m" not "min" for minor sixth
-      it "[0,3,7,9] -> m6 (minor sixth)" $ do
-        let func = toFunctionalityChord [P 0, P 3, P 7, P 9]
-        func `shouldContain` "m"
-        func `shouldContain` "6"
+      it "[0,3,7,9] -> m6 (minor sixth)" $
+        toFunctionalityChord [P 0, P 3, P 7, P 9] `shouldBe` "m6"
     
     describe "Seventh Chords (using toFunctionalityChord for extended harmonies)" $ do
       
-      it "[0,4,7,10] -> 7 (dominant seventh, not maj7 or min7)" $ do
-        let func = toFunctionalityChord [P 0, P 4, P 7, P 10]
-        func `shouldContain` "7"
-        func `shouldNotContain` "maj"
-        func `shouldNotContain` "min"
+      it "[0,4,7,10] -> 7 (dominant seventh, not maj7 or min7)" $
+        toFunctionalityChord [P 0, P 4, P 7, P 10] `shouldBe` "7"
       
       it "[0,4,7,11] -> maj7 (major seventh)" $
-        toFunctionalityChord [P 0, P 4, P 7, P 11] `shouldContain` "maj7"
+        toFunctionalityChord [P 0, P 4, P 7, P 11] `shouldBe` "maj7"
       
-      it "[0,3,7,10] -> min7 (minor seventh)" $ do
-        toFunctionalityChord [P 0, P 3, P 7, P 10] `shouldContain` "m7"
+      it "[0,3,7,10] -> m7 (minor seventh)" $
+        toFunctionalityChord [P 0, P 3, P 7, P 10] `shouldBe` "m7"
     
   describe "Chord Construction" $ do
     
@@ -180,11 +194,8 @@ spec = do
     
   describe "Inversions" $ do
     
-    -- NOTE: Current flatTriad/toTriad implementation uses the FIRST element
-    -- (bass note) as the reported root. True inversion detection (finding the
-    -- "real" root of an inverted chord) is a complex topic that requires
-    -- comparing against known chord shapes. The tests below document the
-    -- Inversion detection now correctly identifies the root and adds inversion suffix
+    -- flatTriad/toTriad report the harmonic root of an inverted triad, not
+    -- its bass, and name the inversion with a suffix.
     
     describe "Inversions correctly identify root and add suffix" $ do
       
@@ -225,17 +236,17 @@ spec = do
       it "[4,7,0] (C major 1st inv) is correctly identified as major" $ do
         -- E-G-C is C major in 1st inversion
         let chord = flatTriad [4,7,0]
-        chordFunctionality chord `shouldContain` "maj"
+        chordFunctionality chord `shouldBe` "maj_1stInv"
       
       it "[8,0,4] is detected as augmented (symmetric)" $ do
         -- Augmented triads are symmetric, any rotation is equivalent
         let chord = flatTriad [8,0,4]
-        chordFunctionality chord `shouldContain` "aug"
+        chordFunctionality chord `shouldBe` "aug"
       
       -- Diminished in root position
       it "[0,3,6] is detected as diminished" $ do
         let chord = flatTriad [0,3,6]
-        chordFunctionality chord `shouldContain` "dim"
+        chordFunctionality chord `shouldBe` "dim"
     
     describe "normalForm preserves inversional equivalence" $ do
       
@@ -326,16 +337,85 @@ spec = do
       let cs = mkCadenceStatePCs Eb Unison [0,3,7,10]
       stateSpelling cs `shouldBe` FlatSpelling
 
+  describe "movement frames (what a graph movement measures)" $ do
+    let onBass nn name mv f = CadenceState (Cadence name mv (map P f)) nn FlatSpelling
+        cMaj      = onBass C "maj" Unison [0,4,7]
+        allMoves  = Unison : Tritone : [ m (P n) | m <- [Asc, Desc], n <- [1 .. 5] ]
+        land frame prev cad =
+          CadenceState cad (flat (arrivalBass frame prev cad)) FlatSpelling
+
+    it "the inversion offset is the one the chord namer's inversion detection reads" $
+      mapM_ (\(f, b) ->
+               pitchClass (chordNoteName (fromCadenceState (onBass (flat (P b)) "x" Unison f)))
+                 `shouldBe` P b + inversionOffset (map P f))
+            [ (f, b) | f <- threeToneForms, b <- [0, 4, 9] ]
+
+    it "is nonzero for exactly the six inversion forms" $
+      [ f | f <- threeToneForms, inversionOffset (map P f) /= P 0 ]
+        `shouldBe` [[0,3,8],[0,3,9],[0,4,9],[0,5,8],[0,5,9],[0,6,9]]
+
+    it "C major followed by ( pedal -> maj_1stInv ) is C over E in the root frame" $ do
+      let firstInv = Cadence "maj_1stInv" Unison [P 0, P 3, P 8]
+          landed   = land RootMotion cMaj firstInv
+      arrivalBass RootMotion cMaj firstInv `shouldBe` P 4
+      -- E G C: the same triad, its third in the bass
+      chordNoteName (fromCadenceState landed) `shouldBe` C
+      -- the bass frame carries the bass instead, and lands on Ab over C
+      arrivalBass BassMotion cMaj firstInv `shouldBe` P 0
+
+    it "places the textbook inversion idioms where the corpus recorded them" $ do
+      let cOverE = onBass E "maj_1stInv" Unison [0,3,8]
+          cOverG = onBass G "maj_2ndInv" Unison [0,5,9]
+          bDimD  = onBass D "dim_1stInv" Unison [0,3,9]
+      -- I6 to IV: root up a fourth, bass E to F
+      arrivalBass RootMotion cOverE (Cadence "maj" (Asc (P 5)) [P 0, P 4, P 7]) `shouldBe` P 5
+      -- I to V6: root down a fourth to G, B in the bass
+      arrivalBass RootMotion cMaj (Cadence "maj_1stInv" (Desc (P 5)) [P 0, P 3, P 8]) `shouldBe` P 11
+      -- cadential six-four to V: root C to G over a held bass G
+      arrivalBass RootMotion cOverG (Cadence "maj" (Desc (P 5)) [P 0, P 4, P 7]) `shouldBe` P 7
+      -- vii°6 to I: root B to C, bass D to C
+      arrivalBass RootMotion bDimD (Cadence "maj" (Asc (P 1)) [P 0, P 4, P 7]) `shouldBe` P 0
+
+    it "movementBetween is the inverse of arrivalBass, in both frames and for every form" $
+      mapM_ (\frame ->
+        [ movementBetween frame prev (land frame prev (Cadence "y" mv (map P g)))
+        | f <- threeToneForms, g <- threeToneForms, mv <- allMoves
+        , let prev = onBass D "x" Unison f ]
+          `shouldSatisfy` (== concat [ allMoves | _ <- threeToneForms, _ <- threeToneForms ]))
+        [RootMotion, BassMotion]
+
+    it "the two frames agree wherever neither chord is an inversion" $
+      [ arrivalBass RootMotion cMaj (Cadence "y" mv (map P g))
+          == arrivalBass BassMotion cMaj (Cadence "y" mv (map P g))
+      | g <- threeToneForms, inversionOffset (map P g) == P 0, mv <- allMoves ]
+        `shouldSatisfy` and
+
+    it "a larger chord is read through its walk triad" $
+      -- C Eb Ab Bb walks as Ab major over C, so its root is Ab
+      frameRoot RootMotion (mkCadenceStatePCs C Unison [0,3,8,10]) `shouldBe` P 8
+
   describe "walkTriadCadence / walkTriadState (corpus-shaped walk projection)" $ do
 
     it "is identity for triad cadences" $ do
       let cad = Cadence "maj" Unison [P 0, P 4, P 7]
       walkTriadCadence cad `shouldBe` cad
 
-    it "is identity for every corpus inversion zero-form" $ do
-      let forms = [[0,3,8],[0,4,9],[0,5,9],[0,5,8],[0,6,9],[0,3,9],[0,4,7],[0,3,7],[0,3,6]]
-      mapM_ (\f -> let cad = Cadence "x" Unison (map P f)
-                   in walkTriadCadence cad `shouldBe` cad) forms
+    it "a triad keeps its tones and movement and takes the name the corpus stores" $
+      mapM_ (\f -> let ivs = map P f
+                   in walkTriadCadence (Cadence "x" (Asc (P 2)) ivs)
+                        `shouldBe` Cadence (corpusFunctionality ivs) (Asc (P 2)) ivs)
+            threeToneForms
+
+    it "names the eight forms the modern namer spells differently as the graph does" $
+      [ cadenceFunctionality (walkTriadCadence (Cadence "x" Unison (map P f)))
+      | f <- [[0,2,7],[0,3,8],[0,3,9],[0,4,9],[0,5,8],[0,5,9],[0,5,10],[0,6,9]] ]
+        `shouldBe` [ "sus4_1stInv", "maj_1stInv", "dim_1stInv", "min_1stInv"
+                   , "min_2ndInv", "maj_2ndInv", "sus4_2ndInv", "dim_2ndInv" ]
+
+    it "a hand-typed inversion and a jazz-named triad show as graph keys" $ do
+      show (stateCadence (walkTriadState (mkCadenceStatePCs E (Asc (P 5)) [0,3,8])))
+        `shouldBe` "( asc 5 -> maj_1stInv )"
+      show (walkTriadCadence (Cadence "m" Unison [P 0, P 3, P 7])) `shouldBe` "( pedal -> min )"
 
     it "projects a dominant 7th to its rooted major triad" $ do
       let cad = Cadence "7" Unison [P 0, P 4, P 7, P 10]
@@ -361,6 +441,6 @@ spec = do
 -- Helper
 -------------------------------------------------------------------------------
 
--- Local helper to unwrap PitchClass
-unwrapPC :: PitchClass -> Int
-unwrapPC (P n) = n
+-- Every zero-form set of three pitch classes: the 55 forms the corpus names.
+threeToneForms :: [[Int]]
+threeToneForms = [ [0, a, b] | a <- [1 .. 11], b <- [a + 1 .. 11] ]

@@ -473,7 +473,9 @@ octave suffix — octave and divisi tier are orthogonal:
 ### `divisi N` — auto-wrap
 
 Prefix an instrument (space form, not `$`) to stack `N` desks reading successive
-tiers, scaled `1/√N`. Octave rides the `Voice` arg as usual:
+tiers, scaled `1/√N`. The desks stop at the voice's last tier and `N` counts only
+those (`divisi 4` on `Soprano` is three desks at `1/√3`); a continuo voice stays
+one line at full level. Octave rides the `Voice` arg as usual:
 
 ```tidal
 , divisi 3 violin1 T (0, 1) k vl grid Soprano       -- Soprano / Soprano' / Soprano''
@@ -557,8 +559,8 @@ together in each bar block, so the file reads like the score and the editor's hi
 down the page as it plays. One equation above it unpacks a launcher function per section, each the
 same shape as a kinetic section (`f k d`) and on its own stream, so the launcher is the same as a
 kinetic piece's: one line per section with its own balance, a commented line mutes that section
-(`launch` silences every stream but the MIDI clock), and Tidal's `solo "strg"` / `mute "wind"`
-work by name. The piece sits in the equation's `where`, so the whole of it is one evaluation (no
+(`launch` silences every stream but the MIDI clock), and `solo "strg"` / `mute "wind"`
+work by name (a solo leaves the clock playing). The piece sits in the equation's `where`, so the whole of it is one evaluation (no
 blank lines inside it; comment lines are fine). A block that recurs is `let`-bound at the top of
 the piece. The tempo is the `"t"` stream, as in every launcher: `setbpm tempo`, or `tempi [bars a b
 $ bpm t, …]` when it changes (a 6/4 piece: `tempo = 66 * 4 / 6`, four cycles a bar). `setbpm`

@@ -17,48 +17,25 @@ module Harmonic.Framework.Builder.Portmanteau
 
 import qualified Data.Text as T
 import           Data.Text (Text)
-import           Data.Maybe (mapMaybe)
+import qualified Harmonic.Evaluation.Database.Query as Q
 
 -- | Parse composer string preserving input order
 -- Returns list of (name, normalized weight) tuples in order of appearance
 parseComposersWithOrder :: Text -> [(Text, Double)]
 parseComposersWithOrder input
-  | T.null input || input == "*" = []
-  | otherwise = normalizeList parsed
+  | T.null (T.strip input) || T.strip input == "*" = []
+  | total <= 0 = pairs
+  | otherwise  = [ (n, w / total) | (n, w) <- pairs ]
   where
-    tokens = filter (not . T.null) $ T.split isSeparator input
-    parsed = mapMaybe parseToken tokens
-
-    isSeparator c = c == ' ' || c == ','
-
-    parseToken :: Text -> Maybe (Text, Double)
-    parseToken tok =
-      case T.splitOn ":" tok of
-        [name]       -> Just (T.strip name, 1.0)
-        [name, wStr] ->
-          let weight = parseWeight (T.strip wStr)
-           in Just (T.strip name, weight)
-        _            -> Nothing
-
-    parseWeight wStr =
-      case reads (T.unpack wStr) of
-        [(d, "")] -> d
-        _         -> 1.0
-
-    -- Normalize weights to sum to 1.0, preserving order
-    normalizeList :: [(Text, Double)] -> [(Text, Double)]
-    normalizeList pairs
-      | total <= 0 = pairs
-      | otherwise  = map (\(n, w) -> (n, w / total)) pairs
-      where
-        total = sum (map snd pairs)
+    pairs = fst (Q.parseComposerTokens input)
+    total = sum (map snd pairs)
 
 -- | Generate portmanteau from composer string (preserving input order)
 -- Takes weighted portions from beginning\/middle\/end based on POSITION
 -- Returns Nothing for "*", empty input, or "none" (offline mode)
 makePortmanteau :: Text -> Maybe Text
 makePortmanteau input
-  | T.toLower input == "none" = Nothing
+  | Q.isOfflineSeek input = Nothing
   | otherwise = case parseComposersWithOrder input of
       []               -> Nothing
       [(name, _)]      -> Just (T.toTitle name)

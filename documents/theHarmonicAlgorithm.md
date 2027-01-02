@@ -265,14 +265,16 @@ Key functions:
 
 Vertical dissonance is scored using a model derived from **Hindemith's *The Craft of Musical Composition*** (1937). Interval classes are ranked by consonance:
 
-| Rank | Interval | Quality |
-|------|----------|---------|
-| 1 | Unison/Octave | Most consonant |
-| 2 | Perfect fifth | |
-| 3 | Perfect fourth | |
-| 4 | Major third/sixth | |
-| 5 | Minor third/sixth | |
-| 6 | Tritone | Most dissonant |
+| Rank | Interval class | Intervals | Weight |
+|------|----------------|-----------|--------|
+| 1 | 5 | Perfect fourth / perfect fifth | 1 (most consonant) |
+| 2 | 4 | Major third / minor sixth | 2 |
+| 3 | 3 | Minor third / major sixth | 4 |
+| 4 | 2 | Major second / minor seventh | 8 |
+| 5 | 1 | Minor second / major seventh | 16 |
+| 6 | 6 | Tritone | 24 (most dissonant) |
+
+A chord is a set of pitch classes, so an interval and its inversion are one class and the octave has none. A chord's score is the sum of these weights over every pair of its tones, less 1 when a perfect fifth stands over its lowest tone: a major or minor triad scores 6 in root position and 7 in either inversion. A set whose intervals are all of one class, a bare dyad or the augmented triad, scores 27.
 
 This ranking drives the **consonance drift** feature: when `dissonant` or `consonant` is applied to a `HarmonicContext`, the generation engine filters candidates so that only chords with equal or greater (or lesser) dissonance than the current chord are eligible at each step (advisory: the filter relaxes at any step it would empty).
 
@@ -310,7 +312,7 @@ Edge weights from each composer are multiplied by their blend coefficient before
 The V3 system includes an **overtone annotation** feature that brings the thesis's rightmost chart columns into the live coding environment. When overtones are declared in `hcOvertones` (e.g., `"E A D G"`), the `gen'` diagnostic output annotates each pitch with its possible overtone sources:
 
 ```
-  3  | G maj  [G, B, D]  {G: E2/A3, B: E2/G4, D: A3/G2}
+  1: G ( pedal -> maj ) [starting state]  overtones=| G: G1 | B: E2/G3 | D: D1/G2 |
 ```
 
 The reverse mapping algorithm: for each chord pitch `p` and each string fundamental `f`, if `(p - f) mod 12` matches one of the overtone offsets `[0, 7, 4]` (OT1--OT3, the playable tapped-harmonic domain), then `p` can be produced from that string at the corresponding overtone number. The "/" separator preserves the thesis notation for alternative sources.
@@ -373,7 +375,7 @@ Alex McLean's TidalCycles (originating from *Improvising with Synthesised Vocabl
 
 ### 7.6 Paul Hindemith: The Craft of Musical Composition
 
-Hindemith's consonance ranking of interval classes provides the theoretical foundation for the dissonance scoring system. His hierarchy (unison > fifth > fourth > major third > minor third > tritone) is encoded directly in the `Dissonance` module and drives both the absolute dissonance score of chords and the consonance/dissonance drift feature of the generation engine.
+Hindemith's consonance ranking of interval classes provides the theoretical foundation for the dissonance scoring system. His hierarchy, folded to interval classes (fourth and fifth > major third and minor sixth > minor third and major sixth > major second and minor seventh > minor second and major seventh > tritone), is encoded directly in the `Dissonance` module and drives both the absolute dissonance score of chords and the consonance/dissonance drift feature of the generation engine.
 
 ---
 
@@ -483,7 +485,7 @@ Wiggins identifies three failure modes, each with its own remedy:
 - **Conceptual Uninspiration**: nothing inside the space R admits is valued --- rules and taste have come apart. No amount of better traversal helps; the remedy is to transform R.
 - **Hopeless Uninspiration**: nothing anywhere in U is valued. Unfixable from inside the system --- no change to R or T can help, because every possible output already fails E.
 
-V3 is the systematic resolution of the *generative* case, and claims no more than that: entropy and composer blending are T- and E-refinements within a space whose rules the performer still curates by hand. Wiggins also names **aberration** --- output that violates R --- and its productive form, where rule-breaking output is valued anyway and becomes the mechanism by which R legitimately changes. V3's R is enforced as a pre-scoring filter, so the generator cannot aberrate; the human input path (`lead`) is where that happens. `ARCHITECTURE.md` §2 covers this in full.
+V3 is the systematic resolution of the *generative* case, and claims no more than that: entropy and composer blending are T- and E-refinements within a space whose rules the performer still curates by hand. Wiggins also names **aberration** --- output that violates R --- and its productive form, where rule-breaking output is valued anyway and becomes the mechanism by which R legitimately changes. V3's R is enforced as a pre-scoring filter, so the classical generator cannot aberrate (`genJ`, which has no fallback to fill a pool its rules have emptied, gives them up for that step, and its `genJ'` trace says so); the human input path (`lead`) is where that happens. `ARCHITECTURE.md` §2 covers this in full.
 
 ## Appendix D: Pitch Class Algebra (Z12)
 

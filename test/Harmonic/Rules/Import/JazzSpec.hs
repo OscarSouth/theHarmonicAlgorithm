@@ -14,8 +14,8 @@ import qualified Data.Map.Strict as Map
 import Data.List (nub, sort)
 import qualified Data.Text as T
 import Harmonic.Rules.Import.Jazz
-import Harmonic.Rules.Types.Pitch (PitchClass(..))
-import Harmonic.Rules.Types.Harmony (Movement(..))
+import Harmonic.Rules.Types.Pitch (PitchClass(..), NoteName(..))
+import Harmonic.Rules.Types.Harmony (Movement(..), Cadence(..), CadenceState(..), mkCadenceStatePCs)
 
 -- Every quality string in the corpus (census 2026-08-25: 134,355 tokens,
 -- 123 unique qualities of which NC is token-level, leaving 122).
@@ -223,6 +223,17 @@ spec = do
       jazzShow (JazzCadence Unison [0,3,7,10] "m7")
         `shouldBe` "( pedal -> m7 )"
 
+  describe "jazzKey" $ do
+    it "builds the key a jazz cadence is stored under" $ do
+      jazzKey (Asc 5) "7/3" `shouldBe` "( asc 5 -> 7/3 )"
+      jazzKey (Asc 5) "7" `shouldBe` jazzShow (JazzCadence (Asc 5) [0,4,7,10] "7")
+    it "ends, under every movement, with the tail a lookup by functionality matches" $
+      and [ jazzKeyTail nm `T.isSuffixOf` jazzKey mv nm
+            && not (jazzKeyTail nm `T.isSuffixOf` jazzKey mv ("m" <> nm))
+          | mv <- Unison : Tritone : [ f (P n) | f <- [Asc, Desc], n <- [1..5] ]
+          , nm <- ["7", "m7", "7/3", "M7#11"] ]
+        `shouldBe` True
+
   describe "normalizeComposer" $
     it "lower-cases, strips non-alphanumerics, maps empty to unknown" $ do
       normalizeComposer "Richard Rodgers" `shouldBe` "richardrodgers"
@@ -245,6 +256,70 @@ spec = do
       let shared = [ w | ((a, b), w) <- edges
                        , jzName a == "m7", jzMovement b /= Unison, jzName b == "7" ]
       map (Map.keys) shared `shouldBe` [["alpha", "beta"]]
+
+  describe "anchoredBassVocab (a slash bar is read from its root, answered above its bass)" $ do
+
+    it "C over G: targets are C, E and G, and the fifth is the bass itself" $ do
+      -- stored above the anchor G as [0,5,9]: G C E
+      let v = anchoredBassVocab [0, 5, 9]
+      bvTarget v `shouldMatchList` [0, 5, 9]
+      bvFifth v `shouldBe` 0
+      -- read as it stands it would aim for D, a fifth above G that the chord does not hold
+      bvFifth (bassVocabFor [0, 5, 9]) `shouldBe` 7
+
+    it "C7 over E: the root C is a target, not an avoid tone" $ do
+      -- stored above the anchor E as [0,3,6,8]: E G Bb C
+      let v = anchoredBassVocab [0, 3, 6, 8]
+      bvTarget v `shouldMatchList` [0, 3, 8]
+      bvStrong v `shouldMatchList` [0, 3, 6, 8]
+      bvAvoid v `shouldBe` []
+      bvFifth v `shouldBe` 3
+      -- the natural ninth of C7 is D, not the F# a ninth above E
+      bvPassing v `shouldBe` [10]
+      bvAvoid (bassVocabFor [0, 3, 6, 8]) `shouldBe` [8]
+
+    it "a triad over a bass that is no tone of it is read from the bass" $ do
+      -- F over G, stored above the anchor G as [0,2,5,10]: G9sus4, whose
+      -- bass line aims for G, D and C, not for the F triad's root and fifth
+      jazzRootOffset [0, 2, 5, 10] `shouldBe` 0
+      let v = anchoredBassVocab [0, 2, 5, 10]
+      v `shouldBe` bassVocabFor [0, 2, 5, 10]
+      bvTarget v `shouldMatchList` [0, 5, 7]
+      bvFifth v `shouldBe` 7
+
+    it "an inversion is read from its root: the bass is a tone of the chord" $ do
+      jazzRootOffset [0, 2, 6, 9] `shouldBe` 2          -- D7 over C
+      jazzRootOffset [0, 3, 7, 8, 10] `shouldBe` 8      -- AbM9 over C
+      jazzRootOffset [0, 4, 7, 10] `shouldBe` 0         -- C7 as it stands
+
+  describe "soundingRoot (one root rule for the fundamental, the key reader and the walking bass)" $ do
+    let on nn = mkCadenceStatePCs nn Unison
+
+    it "a thirteenth is rooted on its own root, not on the triad a reduction finds in it" $ do
+      soundingRoot (on C [0,2,4,9,10]) `shouldBe` 0    -- C13, not A minor over C
+      soundingRoot (on C [0,2,5,9,10]) `shouldBe` 0    -- C13sus4, not F over C
+
+    it "a chord voiced with its fifth keeps its root" $ do
+      -- as sets these are G minor 6/9 and G minor 9 over C
+      soundingRoot (on C [0,2,4,7,9,10]) `shouldBe` 0  -- C13
+      soundingRoot (on C [0,2,5,7,9,10]) `shouldBe` 0  -- C13sus4
+
+    it "an inversion is rooted above its bass, an upper structure on it" $ do
+      soundingRoot (on Ab [0,2,6,9]) `shouldBe` 10     -- Bb7 over Ab
+      soundingRoot (on G [0,2,5,10]) `shouldBe` 7      -- F over G is G9sus4
+
+    it "an inverted triad is rooted by inversion detection" $ do
+      soundingRoot (on E [0,3,8]) `shouldBe` 0         -- C over E
+      soundingRoot (on C [0,4,7]) `shouldBe` 0
+
+    it "a triad under its jazz name is rooted by the jazz namer" $ do
+      let named nm cs = cs { stateCadence = (stateCadence cs) { cadenceFunctionality = nm } }
+      soundingRoot (named "m+" (on C [0,3,8])) `shouldBe` 0       -- Cm+, not Ab over C
+      soundingRoot (named "maj/5" (on C [0,5,9])) `shouldBe` 5    -- F over C, by either reading
+      soundingRoot (named "m" (on C [0,3,7])) `shouldBe` 0
+
+    it "a set no rotation names keeps its bass" $
+      soundingRoot (on D [0,1,2,3]) `shouldBe` 2
 
   describe "bassVocabFor (walking-bass symbol understanding)" $ do
 

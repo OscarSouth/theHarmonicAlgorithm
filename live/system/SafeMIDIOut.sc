@@ -1,5 +1,9 @@
 SafeMIDIOut {
     var <>midiOut;
+    // The output of the second block of sixteen channels (16-31 as SuperDirt
+    // counts them, 17-32 as a piece writes them). A machine with one port
+    // leaves it nil, and the block plays on the first.
+    var <>second;
     var <>noteOnCounts;
     // Optional hooks for downstream observers (e.g. LED coordinator).
     // onNoteOn / onNoteOff fire after the message is emitted to the device;
@@ -18,15 +22,23 @@ SafeMIDIOut {
         noteOnCounts = Dictionary.new;
     }
 
+    // The output a channel plays on, and the channel it has on that wire.
+    out { |chan| ^if((chan >= 16) and: { second.notNil }) { second } { midiOut } }
+    wire { |chan| ^chan.asInteger % 16 }
+    // What a held note is counted by: its output and wire channel, so the
+    // two blocks share a count only where they share a wire.
+    line { |chan| ^(if((chan >= 16) and: { second.notNil }) { 16 } { 0 }) + this.wire(chan) }
+
     noteOn { |chan, note, vel|
-        var key = (chan * 128) + note;
+        var out = this.out(chan), wire = this.wire(chan);
+        var key = (this.line(chan) * 128) + note;
         var count = noteOnCounts[key] ? 0;
         // Retrigger: clear this pitch first, but only when it is sounding.
         // Each message costs about 1 ms on the DIN, so an unconditional
         // noteOff would add a third to every chord's spread.
-        if(count > 0) { midiOut.noteOff(chan, note, 0) };
+        if(count > 0) { out.noteOff(wire, note, 0) };
         // Send the actual noteOn
-        midiOut.noteOn(chan, note, vel);
+        out.noteOn(wire, note, vel);
         // Track reference count
         noteOnCounts[key] = count + 1;
         // Notify observers of the user-intent noteOn
@@ -34,11 +46,11 @@ SafeMIDIOut {
     }
 
     noteOff { |chan, note, vel|
-        var key = (chan * 128) + note;
+        var key = (this.line(chan) * 128) + note;
         var count = (noteOnCounts[key] ? 0) - 1;
         if(count <= 0) {
             // Last reference — send the real noteOff
-            midiOut.noteOff(chan, note, vel);
+            this.out(chan).noteOff(this.wire(chan), note, vel);
             noteOnCounts[key] = 0;
             // Notify observers only when the wire actually sees a noteOff
             onNoteOff !? { |fn| fn.value(chan, note, vel) };
@@ -52,8 +64,9 @@ SafeMIDIOut {
     control { |chan, ctlNum, val|
         if((ctlNum == 123) or: { ctlNum == 120 }) {
             // Reset all counts for this channel
+            var line = this.line(chan);
             noteOnCounts.keysValuesDo { |key, count|
-                if((key div: 128) == chan) {
+                if((key div: 128) == line) {
                     noteOnCounts[key] = 0;
                 };
             };
@@ -62,9 +75,19 @@ SafeMIDIOut {
         // 121 / 123 and the display protocol). One that returns true has
         // consumed the message, and it does not reach the wire.
         if((onControl !? { |fn| fn.value(chan, ctlNum, val) }) != true) {
-            midiOut.control(chan, ctlNum, val);
+            this.out(chan).control(this.wire(chan), ctlNum, val);
         };
     }
+
+    // All Notes Off as a message of its own: the same as its controller, so
+    // it goes to the channel's output and clears its counts.
+    allNotesOff { |chan| this.control(chan, 123, 0) }
+
+    // The other messages that name a channel go by its block too.
+    program   { |chan, num|       this.out(chan).program(this.wire(chan), num) }
+    bend      { |chan, val|       this.out(chan).bend(this.wire(chan), val) }
+    touch     { |chan, val|       this.out(chan).touch(this.wire(chan), val) }
+    polyTouch { |chan, note, val| this.out(chan).polyTouch(this.wire(chan), note, val) }
 
     // Forward all other MIDIOut methods transparently
     doesNotUnderstand { |selector ... args|

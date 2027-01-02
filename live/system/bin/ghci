@@ -23,7 +23,8 @@
 # The first instance to claim the PID lock gets the object cache; another
 # waits up to 30 s for it -- the autocomplete browser releases it within
 # seconds -- and past that (an accidental reboot over a live session) falls
-# back to a plain bytecode GHCi, which writes nothing and needs no lock.
+# back to a plain bytecode GHCi, which writes nothing and needs no lock, and
+# says so in one console line.
 # The lock lives inside the odir, so wiping a poisoned
 # odir (rm -rf .stack-work/live-odir) also clears it; a crashed session's
 # stale lock is ignored via a liveness check.
@@ -44,7 +45,11 @@ lock="$odir/.session.pid"
 
 export GHCRTS="-N2 -qg"
 
+# The notice goes to stdout, which reaches the console view; stderr would
+# raise an error notification. The autocomplete parse reads only what follows
+# GHCi's first prompt, so the extra line does not reach it.
 bytecode() {
+  echo "live ghci: object cache busy - bytecode session, voicing will be slow; reboot when the other instance exits"
   exec stack --verbosity=error --stack-yaml "$repo/stack.yaml" \
     ghci theHarmonicAlgorithm:lib
 }

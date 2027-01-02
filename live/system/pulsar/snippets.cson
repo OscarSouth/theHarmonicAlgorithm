@@ -42,7 +42,7 @@
 
       do
         let
-          r = warp "[1 2 3 4]/4"
+          r = warp "[1 2 3 4]/4"   -- chords 1-4 of s, a bar each (rep s 1: every chord of s)
           f = swing8 0.5
           d = (* 1)
           k = iK tempo form r -- (rep s 1)
@@ -54,7 +54,7 @@
           -- ,setContinuo harpsichordV     -- the continuo voice (harpV for the harp)
           -- ,kmap f k T                 -- X3 mapper state: T | S | M | TS | TM | SM | TSM | PT
           -- ,rc10 f k $ d 1               -- RC-10R looper structure
-          -- ,dkit f k $ d 0.99            -- RC-10R drum kit, through the MPC
+          -- ,dkit f k $ d 0.99            -- RC-10R drum kit, through the X3
           -- ,count k $ d 0.1
           -- ,metronome 4 $ d 0.3
           -- ,strg f k  $ d 0.99
@@ -144,7 +144,7 @@
     'body': '''
       do
         let
-          r = warp "[1 2 3 4]/4"
+          r = warp "[1 2 3 4]/4"   -- chords 1-4 of s, a bar each (rep s 1: every chord of s)
           f = swing8 0.5
           d = (* 1)
           -- k = lK exP exP s r
@@ -167,7 +167,7 @@
           -- ,hmnx f k $ d 0.8
           -- ,kmap f k T                 -- X3 mapper state: T | S | M | TS | TM | SM | TSM | PT
           -- ,rc10 f k $ d 1               -- RC-10R looper structure
-          -- ,dkit f k $ d 0.99            -- RC-10R drum kit, through the MPC
+          -- ,dkit f k $ d 0.99            -- RC-10R drum kit, through the X3
           -- ,k909 f k $ d 0.99
           -- ,kmpc f k $ d 0.99
           -- ,slce f k $ d 0.9
@@ -543,7 +543,7 @@
           ]# o # legato 0.01 |* vel d
     '''
 
-  'grand piano (soft, ch 7)':
+  'grand piano (soft; ch 7 is the home rig, the studio map has 1)':
     'prefix': 'grnd'
     'body': '''
       grnd f k d = p "piano" $ do
@@ -606,7 +606,7 @@
       slce f k d = p "slce" $ do
         f
           $ stack [silence
-             -- speech — form-relative, once per loop (bars as written in the form; display shows +1)
+             -- speech — form-relative, once per loop (bars as written in the form)
             ,mark ${1:32} k [silence
               ,padbank 1 1 |* vel 0.9
               -- ,padbank 5 1 |* vel 0.7                 -- stack more at the same bar; comment individually
@@ -749,9 +749,9 @@
     '''
 
   # The RC-10R's drum kit as 16 pads, in the shared drum names (notes 0-15).
-  # x3rc10 turns each hit into ch 10 CC 33-48; the X3 sends it through the MPC's
-  # dkit track (port 2 in, port 3 out) to the pedal's note channel.
-  'dkit RC-10R drum kit (through the MPC)':
+  # x3rc10 turns each hit into ch 10 CC 33-48; the X3 plays it as the kit's
+  # note on the pedal's note channel, straight out to the pedal.
+  'dkit RC-10R drum kit (through the X3)':
     'prefix': 'dkit'
     'body': '''
       dkit f k d = p "dkit" $ do

@@ -70,6 +70,16 @@ Strayhorn's solo and co-written credits alike, and the name's weight is shared
 equally among the credits it matches. Jazz keys carry no separators
 (`theloniousmonk`, not `thelonious_monk`). They are not catalogued here.
 
+A name that is exactly a classical composer's key is read as that
+composer first, and steers the jazz walk in place of blending credits:
+`"bach"` is J. S. Bach, and only by accident part of `burtbacharach`
+and `louisahirschandottoharbach`. When such a name also sits inside jazz credits `genJ`
+prints one line saying how it was read and which keys to write for the
+credit (`seek: "bach" read as the classical composer … for the jazz
+credit write "burtbacharach"`). A name that is in neither graph steers
+nothing: `genJ` says so (`⚠ seek: "bahc" matched no composer in either
+corpus`) and walks without it.
+
 ## Syntax
 
 Composer specs are accepted anywhere a composer string is taken

@@ -28,7 +28,7 @@ spec = describe "Symphonic rig (one voice per track, the piano as continuo, pizz
     (rigContinuo symphonic, rigHarp symphonic) `shouldBe` (7, 11)
 
   it "pizz re-routes to channel 12; the other articulations leave the line alone" $ do
-    let line = note 1 # ch 13 :: ControlPattern
+    let line = note 1 # ch (13 :: Int) :: ControlPattern
     [ field "midichan" e | e <- queryArc (line # pizz symphonic) (Arc 0 1) ] `shouldBe` [Just 11]
     [ map value (queryArc (line # art symphonic) (Arc 0 1)) | art <- [spicc, marc, legg, arco] ]
       `shouldBe` replicate 4 (map value (queryArc line (Arc 0 1)))

@@ -45,11 +45,15 @@
 module Harmonic.Framework.Builder.PolyGen
   ( runPolyGen
   , runPolyGenFrom
+    -- * Partner steps (exposed for testing)
+  , listEligible
+  , Elig
+  , harmonicRoot
   ) where
 
 import           Data.Bits ((.&.), (.|.), popCount, setBit, testBit)
 import           Data.Foldable (toList)
-import           Data.List (intercalate, sort, sortBy)
+import           Data.List (intercalate, nub, sort, sortBy)
 import qualified Data.Map.Strict as Map
 import           Data.Ord (comparing)
 import qualified Data.Text as T
@@ -65,8 +69,7 @@ import           Harmonic.Traversal.Probabilistic (gammaIndexScaledWith)
 
 import           Harmonic.Framework.Builder.Types
 import           Harmonic.Framework.Builder.Core
-                   ( TransitionSource, sourceFor, buildChainWith, tonalStartCue
-                   , chainToProgression, extractCadence
+                   ( walkSource, buildChainWith, tonalStartCue
                    , matchesContextWithTarget )
 import           Harmonic.Framework.Builder.StrataGen (mkStarterDiag)
 
@@ -96,34 +99,49 @@ allTriadMasks = [ m | m <- [7 .. 4095], popCount m == 3 ]
 unionOK :: Int -> Int -> Int -> Bool
 unionOK t s m = popCount (t .|. s .|. m) == 5
 
--- Harmonic root of an unrooted PC set: build from the lowest tone and let
--- inversion detection name the true root (deterministic on rotation ties).
+-- |Harmonic root of an unrooted three-note set, given as a pitch-class
+-- mask: the same tone of the set in every transposition. A triad of thirds
+-- has one root in any rotation, and inversion detection finds it. Any other
+-- set is read from the tone the corpus most often hears beneath it
+-- (@commonForms@).
 harmonicRoot :: Int -> Int
 harmonicRoot m =
   let pcs = pcsOf m
+      formOn r = sort [ (p - r) `mod` 12 | p <- pcs ]
       low = minimum pcs
-      cs  = H.mkCadenceStatePCs (P.flat (P.mkPitchClass low)) H.Unison
-              [ (p - low) `mod` 12 | p <- pcs ]
-  in P.unPitchClass (P.pitchClass (H.chordNoteName (H.fromCadenceState cs)))
+      cs  = H.mkCadenceStatePCs (P.flat (P.mkPitchClass low)) H.Unison (formOn low)
+  in case [ r | r <- pcs, formOn r `elem` commonForms ] of
+       (r : _) -> r
+       []      -> P.unPitchClass (P.pitchClass (H.chordNoteName (H.fromCadenceState cs)))
+
+-- The bass reading that carries most edge weight in the corpus graph, for
+-- each three-note set that is not a triad of thirds: a shell on its root
+-- (@[0,4,10]@, @[0,7,10]@), the suspended fourth in root position. One form
+-- for each of the sixteen sets; the augmented triad has only the one.
+commonForms :: [[Int]]
+commonForms =
+  [ [0,1,2],  [0,1,4],  [0,1,7],  [0,2,3],  [0,2,4],  [0,2,11], [0,3,10], [0,4,8]
+  , [0,4,10], [0,4,11], [0,5,7],  [0,5,11], [0,6,10], [0,7,10], [0,7,11], [0,8,11] ]
 
 -------------------------------------------------------------------------------
 -- Partner chain steps
 -------------------------------------------------------------------------------
 
--- Advance a partner chain onto a candidate cadence: root moves by the
--- cadence's movement, spelling carries over (partner chains keep a stable
--- enharmonic side rather than re-inferring per bar).
+-- Advance a partner chain onto a candidate cadence: the harmonic root
+-- moves by the cadence's movement and the bass lands where the candidate's
+-- shape puts it, as in the foundation walk. Spelling carries over (partner
+-- chains keep a stable enharmonic side rather than re-inferring per bar).
 advCand :: H.CadenceState -> H.Cadence -> H.CadenceState
 advCand prev cad =
-  let r' = P.pitchClass (H.stateCadenceRoot prev) + H.fromMovement (H.cadenceMovement cad)
+  let r' = H.arrivalBass H.RootMotion prev cad
       sp = H.stateSpelling prev
   in H.CadenceState cad (H.enharmonicFunc sp r') sp
 
--- A ranked eligible continuation: rank in the (corpus-sorted) source it
--- came from, and the advanced state.
+-- |A ranked eligible continuation: its pitch-class mask, its rank in the
+-- (corpus-sorted) source it came from, and the advanced state.
 type Elig = (Int, (Int, H.CadenceState))   -- (mask, (rank, state))
 
--- Eligible continuations from a partner's own transition list: advanced
+-- |Eligible continuations from a partner's own transition list: advanced
 -- set shares exactly 2 tones with the foundation bar, differs from it, and
 -- passes the harmonic-space R predicate (no bass target — direction specs
 -- never bind partners). Deduped by advanced set, best list rank kept.
@@ -156,7 +174,9 @@ enumEligible space pctx baseRank tMask prev =
   | (i, (mk, cad)) <- zip [0 ..] ranked
   , not space || matchesContextWithTarget Nothing pctx prev cad ]
   where
-    prevRootPC = P.pitchClass (H.stateCadenceRoot prev)
+    -- The set sits in root position on its detected root, so the movement
+    -- that reaches it is root to root from the partner's previous bar.
+    prevRootPC = H.frameRoot H.RootMotion prev
     candOf mk =
       let root = harmonicRoot mk
           zf   = sort [ (p - root) `mod` 12 | p <- pcsOf mk ]
@@ -193,15 +213,28 @@ data RawStep = RawStep
   , rsRank2 :: Maybe Int
   }
 
--- One partner step: both chains fetch their own lists, tiers relax from
--- list×list through enumeration until a pool exists (the unconstrained
--- floor is total).
+-- One partner step: both chains fetch their own lists, then draw.
 stepPartners :: GenIO -> TransitionSource -> ParsedContext -> Double
              -> H.CadenceState -> (H.CadenceState, H.CadenceState)
              -> IO (H.CadenceState, H.CadenceState, RawStep)
-stepPartners rng source pctx ent tBar (prev1, prev2) = do
-  ts1 <- source (T.pack (show (H.stateCadence prev1)))
-  ts2 <- source (T.pack (show (H.stateCadence prev2)))
+stepPartners rng source pctx ent tBar prevs =
+  partnerLists source prevs >>= drawPartners rng pctx ent tBar prevs
+
+-- The transition lists of both chains' previous bars.
+partnerLists :: TransitionSource -> (H.CadenceState, H.CadenceState)
+             -> IO ([(H.Cadence, Double)], [(H.Cadence, Double)])
+partnerLists source (prev1, prev2) =
+  (,) <$> source (T.pack (show (H.stateCadence prev1)))
+      <*> source (T.pack (show (H.stateCadence prev2)))
+
+-- One joint draw from the chains' lists: tiers relax from list×list
+-- through enumeration until a pool exists (the unconstrained floor is
+-- total).
+drawPartners :: GenIO -> ParsedContext -> Double
+             -> H.CadenceState -> (H.CadenceState, H.CadenceState)
+             -> ([(H.Cadence, Double)], [(H.Cadence, Double)])
+             -> IO (H.CadenceState, H.CadenceState, RawStep)
+drawPartners rng pctx ent tBar (prev1, prev2) (ts1, ts2) = do
   let tMask = absMask tBar
       l1 = listEligible pctx tMask prev1 ts1
       l2 = listEligible pctx tMask prev2 ts2
@@ -270,28 +303,26 @@ orderChains c1 c2 =
 -- Runner
 -------------------------------------------------------------------------------
 
-diagLevel :: Verbosity -> Maybe Int
-diagLevel Silent   = Nothing
-diagLevel Standard = Just 1
-diagLevel Verbose  = Just 2
-
 -- |Execute a 'PolyMode' config: foundation walk (byte-identical to 'gen'),
 -- then the partner pass, then S\/M assignment.
 runPolyGen :: GenConfig -> IO (PC.ProgressionContext, GenerationDiagnostics)
 runPolyGen gc = do
   start <- if _gcCueExplicit gc then _gcCue gc else tonalStartCue gc
-  when (length (H.cadenceIntervals (H.stateCadence start)) /= 3) $
+  -- Three stored tones, all different: a doubled tone leaves two pitch
+  -- classes, and no layer triad can be drawn over those.
+  let cueIvs = H.cadenceIntervals (H.stateCadence start)
+  when (length cueIvs /= 3 || length (nub cueIvs) /= 3) $
     error "genE cues are exactly 3 tones — each layer is a triad by the overlap algebra; richer structures come from combining layers (TS/TM/SM/TSM), not from the cue"
   let pctx = parseContextOnce (_gcTonal gc)
       n    = _gcLen gc
   rng    <- createSystemRandom
-  source <- sourceFor (T.pack (_gcSeek gc))
+  source <- walkSource gc
   (chain, stepDiags) <- buildChainWith source rng
-                          (diagLevel (_gcVerbosity gc)) (_gcEntropy gc)
-                          (_gcTonal gc) (const pctx) start (n - 1)
+                          (diagLevelOf (_gcVerbosity gc)) (_gcEntropy gc)
+                          (const pctx) start (n - 1)
   (p1, p2, raws) <- partnerPass rng source pctx (_gcEntropy gc) chain
   let (sChain, mChain, swapped) = orderChains p1 p2
-      prog = chainToProgression chain
+      prog = Prog.fromCadenceStates chain
       pcx = PC.ProgressionContext
         { PC.triadLayer   = prog
         , PC.strataLayer  = Prog.fromCadenceStates sChain
@@ -311,7 +342,7 @@ runPolyGen gc = do
               | (i, d, pd) <- zip3 [1 ..] (mkStarterDiag start : stepDiags)
                                    (polyDiagsFor pcx swapped raws) ]
       diag = GenerationDiagnostics
-        { gdStartCadence = show (extractCadence start)
+        { gdStartCadence = show (H.stateCadence start)
         , gdStartRoot    = show (H.stateCadenceRoot start)
         , gdRequestedLen = n
         , gdActualLen    = Prog.progLength prog
@@ -319,6 +350,7 @@ runPolyGen gc = do
         , gdSteps        = polySteps
         , gdProgression  = prog
         , gdJazzTrace    = []
+        , gdNotes        = []
         }
   pure (pcx, diag)
 
@@ -341,8 +373,7 @@ runPolyGenFrom srcPC s _e gc = do
   start <- _gcCue gc
   let pctx  = parseContextOnce (_gcTonal gc)
       srcN  = PC.pcLength srcPC
-      rSize = _gcLen gc
-      effE  = ((s - 1 + rSize - 1) `mod` srcN) + 1
+      (rSize, effE) = Prog.regenRange srcN s (_gcLen gc)
       cuePos = ((s - 2) `mod` srcN) + 1
       barAt lyr i = case Prog.getCadenceState (lyr srcPC) i of
         Just cs -> cs
@@ -356,10 +387,10 @@ runPolyGenFrom srcPC s _e gc = do
             let nextPos = (effE `mod` srcN) + 1
             in Just (barAt PC.strataLayer nextPos, barAt PC.modeLayer nextPos)
   rng    <- createSystemRandom
-  source <- sourceFor (T.pack (_gcSeek gc))
+  source <- walkSource gc
   (chain, stepDiags) <- buildChainWith source rng
-                          (diagLevel (_gcVerbosity gc)) (_gcEntropy gc)
-                          (_gcTonal gc) (const pctx) start rSize
+                          (diagLevelOf (_gcVerbosity gc)) (_gcEntropy gc)
+                          (const pctx) start rSize
   let newFound = drop 1 chain
       -- Offline (empty list) can't verify continuity — accept rather than
       -- spin the retry budget on an unverifiable preference.
@@ -367,32 +398,31 @@ runPolyGenFrom srcPC s _e gc = do
         null ts || show (H.stateCadence next) `elem` [ show cad | (cad, _) <- ts ]
       go _ [] acc = pure (reverse acc)
       go prevs (tBar : more) acc = do
-        (st1, st2, raw) <- stepPartners rng source pctx (_gcEntropy gc) tBar prevs
-        -- Seam preference on the final regenerated bar: keep drawing pairs
-        -- until one reaches the kept next partner bars, bounded by the
-        -- pool-shaped retry budget; fall back to the unfiltered draw.
+        lists <- partnerLists source prevs
+        let draw = drawPartners rng pctx (_gcEntropy gc) tBar prevs lists
+        first <- draw
+        -- Seam preference on the final regenerated bar: redraw from the
+        -- same lists until a pair reaches the kept next partner bars, at
+        -- most eight redraws; the last draw stands if none does.
         (st1', st2', raw') <-
           case (more, keptNext) of
             ([], Just (sNext, mNext)) -> do
               let retry 0 best = pure best
                   retry k best@(b1, b2, _) = do
-                    tsS <- source (T.pack (show (H.stateCadence b1)))
-                    tsM <- source (T.pack (show (H.stateCadence b2)))
+                    (tsS, tsM) <- partnerLists source (b1, b2)
                     if canContinue sNext tsS && canContinue mNext tsM
                       then pure best
-                      else do
-                        cand <- stepPartners rng source pctx (_gcEntropy gc) tBar prevs
-                        retry (k - 1 :: Int) cand
-              retry 8 (st1, st2, raw)
-            _ -> pure (st1, st2, raw)
+                      else draw >>= retry (k - 1 :: Int)
+              retry 8 first
+            _ -> pure first
         go (st1', st2') more ((st1', st2', raw') : acc)
   steps <- go (sSeed, mSeed) newFound []
   let newS = [ a | (a, _, _) <- steps ]
       newM = [ b | (_, b, _) <- steps ]
       raws = RawStep "seed" 0 Nothing Nothing : [ r | (_, _, r) <- steps ]
-      triad'  = Prog.spliceProgression (PC.triadLayer srcPC)  s effE newFound
-      strata' = Prog.spliceProgression (PC.strataLayer srcPC) s effE newS
-      mode'   = Prog.spliceProgression (PC.modeLayer srcPC)   s effE newM
+      triad'  = Prog.spliceProgression H.RootMotion (PC.triadLayer srcPC)  s effE newFound
+      strata' = Prog.spliceProgression H.RootMotion (PC.strataLayer srcPC) s effE newS
+      mode'   = Prog.spliceProgression H.RootMotion (PC.modeLayer srcPC)   s effE newM
       pcx = PC.ProgressionContext triad' strata' mode' Nothing PC.FPoly
       -- Trace context: seed bar + regenerated bars, in walk order.
       insPC = PC.ProgressionContext
@@ -408,7 +438,7 @@ runPolyGenFrom srcPC s _e gc = do
               | (i, d, pd) <- zip3 [1 ..] (mkStarterDiag start : stepDiags)
                                    (polyDiagsFor insPC False raws) ]
       diag = GenerationDiagnostics
-        { gdStartCadence = show (extractCadence start)
+        { gdStartCadence = show (H.stateCadence start)
         , gdStartRoot    = show (H.stateCadenceRoot start)
         , gdRequestedLen = rSize + 1
         , gdActualLen    = length chain
@@ -416,6 +446,7 @@ runPolyGenFrom srcPC s _e gc = do
         , gdSteps        = polySteps
         , gdProgression  = Prog.fromCadenceStates chain
         , gdJazzTrace    = []
+        , gdNotes        = []
         }
   pure (pcx, diag)
 

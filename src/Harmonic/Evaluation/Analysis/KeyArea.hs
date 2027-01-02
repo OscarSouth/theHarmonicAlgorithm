@@ -12,8 +12,10 @@
 -- natural (the relative-major set), harmonic minor, melodic minor — chosen
 -- per bar by chord fit. A minor ii-V-i therefore reads as ONE key area:
 -- the iiO7 and V7b9 bars take the harmonic form (Locrian ♮6 \/ Phrygian
--- dominant), the tonic bars the melodic\/natural forms. Melodic minor is
--- never an independent key whose ii-V-i sits on its own scale degrees.
+-- dominant), a tonic bar the melodic form where its chord raises the
+-- seventh or the sixth and the natural form where it is a bare triad.
+-- Melodic minor is never an independent key whose ii-V-i sits on its own
+-- scale degrees.
 --
 -- BOUNDARY: analysis is a PURE, DERIVED annotation computed over a finished
 -- progression. The generation system deliberately operates without key
@@ -116,6 +118,17 @@ showKeyArea (KeyArea t q) =
 allKeys :: [KeyArea]
 allKeys = [ KeyArea t q | q <- [MajorKey, MinorKey], t <- [0 .. 11] ]
 
+-- A key's position in 'allKeys'.
+keyIndex :: KeyArea -> Int
+keyIndex (KeyArea t q) = 12 * fromEnum q + t
+
+-- The first of the candidates that score highest. The keys run major
+-- before minor and low tonic before high, and the modes plainest first, so
+-- a tie between them goes to the plainest reading.
+firstBestOn :: Ord b => (a -> b) -> [a] -> a
+firstBestOn _ []       = error "firstBestOn: no candidates"
+firstBestOn f (x : xs) = foldl' (\best y -> if f y > f best then y else best) x xs
+
 scaleSetAt :: Int -> [Int] -> Set Int
 scaleSetAt t steps = Set.fromList [ (t + s) `mod` 12 | s <- steps ]
 
@@ -125,7 +138,12 @@ harmSteps = [0, 2, 3, 5, 7, 8, 11]
 melSteps  = [0, 2, 3, 5, 7, 9, 11]
 altSteps  = [0, 1, 3, 4, 6, 8, 10]
 
--- |The form sets of a key area, in preference order.
+-- |The form sets of a key area, plainest first. Of two forms a bar fits
+-- equally 'emission' reads the later: harmonic over natural for a bar that
+-- states the flat sixth (the half-diminished ii), melodic over harmonic for
+-- one that states the raised seventh (the minor-major seventh). A bar that
+-- fits all three states neither the sixth nor the seventh, and reads
+-- natural: a bare minor tonic triad is Aeolian.
 keyForms :: KeyArea -> [(KeyForm, Set Int)]
 keyForms (KeyArea t MajorKey) = [(MajForm, scaleSetAt t majSteps)]
 keyForms (KeyArea t MinorKey) =
@@ -146,15 +164,16 @@ data BarFacts = BarFacts
   , bfVocab   :: !J.BassVocab
   }
 
--- Harmonic root via the chord namer (the bass of an inverted gen triad is
--- NOT the root); bassVocabFor is total over any zero-form set, so one
--- fact extractor serves classical triads and jazz extensions alike.
+-- Harmonic root via 'J.soundingRoot' (the bass of an inverted gen triad
+-- is NOT the root, and neither is the anchor of a jazz slash bar);
+-- bassVocabFor is total over any zero-form set, so one fact extractor
+-- serves classical triads and jazz extensions alike.
 barFacts :: H.CadenceState -> BarFacts
 barFacts cs =
   let bassPC = Pt.unPitchClass (Pt.pitchClass (H.stateCadenceRoot cs))
       absPCs = Set.fromList [ (bassPC + Pt.unPitchClass iv) `mod` 12
                             | iv <- H.cadenceIntervals (H.stateCadence cs) ]
-      harmR  = Pt.unPitchClass (Pt.pitchClass (H.chordNoteName (H.fromCadenceState cs)))
+      harmR  = J.soundingRoot cs
       zf     = sort [ (p - harmR) `mod` 12 | p <- Set.toList absPCs ]
   in BarFacts harmR absPCs zf (Set.fromList zf) (J.bassVocabFor zf)
 
@@ -222,10 +241,16 @@ votes bf =
   in offsets
 
 -- Best form for the bar within one key, plus this key's functional votes.
+-- Of equal fits the last form in 'keyForms' is read, unless every form fits
+-- alike: the bar then takes no side, and reads the first.
 emission :: Map.Map KeyArea Double -> BarFacts -> KeyArea -> (Double, KeyForm)
 emission voteMap bf key =
-  let (best, fm) = maximumBy (comparing fst)
-                     [ (membScore bf s, f) | (f, s) <- keyForms key ]
+  let scored = [ (membScore bf s, f) | (f, s) <- keyForms key ]
+      best   = maximum (map fst scored)
+      tied   = [ f | (sc, f) <- scored, sc == best ]
+      fm     = case tied of
+                 plainest : _ | length tied == length scored -> plainest
+                 _                                            -> last tied
   in (best + Map.findWithDefault 0 key voteMap, fm)
 
 -------------------------------------------------------------------------------
@@ -273,7 +298,16 @@ switchCostTo prevBf curBf = Map.fromList
 
 -- Exact cyclic Viterbi: condition on bar 0's key, run the linear DP, close
 -- the wrap edge, take the global optimum. Ties resolve deterministically
--- (lowest tonic pitch class, major before minor).
+-- to the earlier key in 'allKeys' order: major before minor, then the lower
+-- tonic pitch class.
+--
+-- Because a switch costs the same from every source, each target's best
+-- predecessor is either itself (stay) or the leading key of the previous
+-- step (switch), so a step scans the keys once rather than once per
+-- target. The leading key stays with itself: every switch costs more than
+-- nothing. The scores are sums of halves and so exact, and the two
+-- candidates are weighed in 'allKeys' order, which keeps every tie where
+-- the full scan of sources puts it.
 bestKeyPath :: [BarFacts] -> [(KeyArea, KeyForm)]
 bestKeyPath []  = []
 bestKeyPath bfs =
@@ -291,15 +325,17 @@ bestKeyPath bfs =
         let e0 = fst (emV V.! 0 Map.! k0)
             step (scores, bps) i =
               let costTo = costV V.! (i - 1)
+                  lead   = firstBestOn (scores Map.!) allKeys
                   scores' = Map.fromList
                     [ (k', cand)
                     | k' <- allKeys
-                    , let e   = fst (emV V.! i Map.! k')
-                          c   = costTo Map.! k'
-                          cand = maximumBy (comparing fst)
-                            [ ( scores Map.! k + e - (if k == k' then 0 else c)
-                              , k )
-                            | k <- allKeys ]
+                    , let e      = fst (emV V.! i Map.! k')
+                          stay   = (scores Map.! k' + e, k')
+                          switch = (scores Map.! lead + e - costTo Map.! k', lead)
+                          cand
+                            | k' == lead = stay
+                            | keyIndex k' < keyIndex lead = firstBestOn fst [stay, switch]
+                            | otherwise                   = firstBestOn fst [switch, stay]
                     ]
               in ( Map.map fst scores', Map.insert i (Map.map snd scores') bps )
             init0 = ( Map.fromList
@@ -307,12 +343,12 @@ bestKeyPath bfs =
                     , Map.empty )
             (final, paths) = foldl' step init0 [1 .. n - 1]
             wrap k = final Map.! k - (if k == k0 then 0 else wrapCost Map.! k0)
-            kLast  = maximumBy (comparing wrap) allKeys
+            kLast  = firstBestOn wrap allKeys
             walkBack i k acc
               | i == 0    = k : acc
               | otherwise = walkBack (i - 1) ((paths Map.! i) Map.! k) (k : acc)
         in (wrap kLast, if n == 1 then [k0] else walkBack (n - 1) kLast [])
-      (_, keys) = maximumBy (comparing fst) (map run allKeys)
+      (_, keys) = firstBestOn fst (map run allKeys)
   in [ (key, snd (emV V.! i Map.! key)) | (i, key) <- zip [0 ..] keys ]
 
 -------------------------------------------------------------------------------
@@ -353,7 +389,7 @@ mSetFor bf (key, formNm) =
       coverage s = length [ p | p <- absOf r (J.bvTarget (bfVocab bf)
                                               ++ J.bvStrong (bfVocab bf))
                               , p `Set.member` s ]
-      gapBest = snd (maximumBy (comparing (coverage . snd)) (allModeSetsAt r))
+      gapBest = snd (firstBestOn (coverage . snd) (allModeSetsAt r))
   in if fits formSet then (formSet, TierForm)
      else case seeded of
             Just s | fits s -> (s, TierSeed)
@@ -394,6 +430,9 @@ pentaEmission bf mset pr =
       foreignN = fromIntegral (Set.size (p `Set.difference` mset))
   in 3 * count tgt + 2 * count strong - 3 * count avoid - 2 * foreignN
 
+-- The pentatonic root of each bar, by the same cyclic Viterbi as the keys,
+-- stay-or-switch from the leading root as there. No root is plainer than
+-- another, so of equal paths the later root is kept.
 pentaPath :: [BarFacts] -> [Set Int] -> [Int]
 pentaPath [] _ = []
 pentaPath bfs msets =
@@ -403,13 +442,17 @@ pentaPath bfs msets =
                | (bf, ms) <- zip bfs msets ]
       run p0 =
         let step (scores, bps) i =
-              let scores' = Map.fromList
+              let lead    = maximumBy (comparing (scores Map.!)) [0 .. 11]
+                  scores' = Map.fromList
                     [ (p', cand)
                     | p' <- [0 .. 11]
-                    , let cand = maximumBy (comparing fst)
-                            [ ( scores Map.! p + emit V.! i Map.! p'
-                                - (if p == p' then 0 else kaPentaLambda), p )
-                            | p <- [0 .. 11] ] ]
+                    , let em     = emit V.! i Map.! p'
+                          stay   = (scores Map.! p' + em, p')
+                          switch = (scores Map.! lead + em - kaPentaLambda, lead)
+                          cand
+                            | p' == lead = stay
+                            | p' < lead  = maximumBy (comparing fst) [stay, switch]
+                            | otherwise  = maximumBy (comparing fst) [switch, stay] ]
               in (Map.map fst scores', Map.insert i (Map.map snd scores') bps)
             init0 = ( Map.fromList
                         [ (p, if p == p0 then emit V.! 0 Map.! p0 else -1 / 0)
@@ -508,14 +551,15 @@ chordscale ctx
           spellAs cs = case H.stateSpelling cs of
             H.FlatSpelling -> Pt.flat . Pt.mkPitchClass
             _              -> Pt.sharp . Pt.mkPitchClass
-          -- The M bar roots on the harmonic root; when that root is not a
-          -- member of the set (a silent bar's default root, never a real
-          -- override tier), fall to the set's lowest member — the
-          -- constructor force-inserts interval 0, so an outside root would
-          -- silently grow the bar to 8 tones.
+          -- The M bar roots on the harmonic root the analysis read the bar
+          -- from, so a mode's first degree is the chord's root: C for C13
+          -- and for a jazz Cm+, B flat for B flat 7 over A flat. When that
+          -- root is not a member of the set (a silent bar's default root,
+          -- never a real override tier), fall to the set's lowest member —
+          -- the constructor force-inserts interval 0, so an outside root
+          -- would silently grow the bar to 8 tones.
           mRootFor cs a
-            | bfRoot facts `Set.member` baModeSet a =
-                H.chordNoteName (H.fromCadenceState cs)
+            | bfRoot facts `Set.member` baModeSet a = spellAs cs (bfRoot facts)
             | otherwise = spellAs cs (Set.findMin (baModeSet a))
             where facts = barFacts cs
           sBars = [ mk (spellAs cs (baPentaRoot a)) (pentaSet (baPentaRoot a))

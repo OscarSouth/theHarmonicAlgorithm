@@ -32,6 +32,12 @@ import qualified Harmonic.Rules.Import.Jazz as J
 
 import qualified Data.Text.IO as TIO
 
+import System.Directory (getHomeDirectory)
+
+import System.Environment (lookupEnv)
+
+import System.FilePath ((</>))
+
 import Harmonic.Database (connectNeo4jAt, runDb, runQuery)
 
 import Harmonic.Rules.Types.Pitch (unPitchClass)
@@ -132,7 +138,9 @@ J.jazzFunctionality [0,1,2]
 -- 4. A REAL TUNE, BEAT BY BEAT
 -- ══════════════════════════════════════════════════════════
 
-birdText <- TIO.readFile "/Users/oscarsouth/musicdata/Jazz-Chord-Progressions-Corpus/SongDB/Songs[H-O]/LullabyOfBirdland.txt"
+corpus <- maybe ((</> "musicdata/Jazz-Chord-Progressions-Corpus") <$> getHomeDirectory) pure =<< lookupEnv "HA_JAZZ_CORPUS"
+
+birdText <- TIO.readFile (corpus </> "SongDB" </> "Songs[H-O]" </> "LullabyOfBirdland.txt")
 
 bird <- either (fail . show) pure (J.parseSong "LullabyOfBirdland" birdText)
 

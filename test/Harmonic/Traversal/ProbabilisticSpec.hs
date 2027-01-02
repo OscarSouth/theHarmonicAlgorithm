@@ -28,14 +28,19 @@ spec = do
   describe "gammaIndexScaledWith" $ do
     it "stays within [0, poolSize-1] across the entropy range" $ do
       gen <- createSystemRandom
-      results <- sequence [ gammaIndexScaledWith gen e p
+      results <- sequence [ (,) p <$> gammaIndexScaledWith gen e p
                           | e <- [0.0, 0.5, 1.0, 2.0]
                           , p <- [1, 3, 30]
                           , _ <- [1 .. 40 :: Int] ]
-      results `shouldSatisfy` all (>= 0)
+      results `shouldSatisfy` all (\(p, r) -> r >= 0 && r <= p - 1)
       -- pool of 1 can only ever yield 0
       r1 <- sampleMany 40 (gammaIndexScaledWith gen 1.0 1)
       r1 `shouldSatisfy` all (== 0)
+
+    it "refuses an empty pool by name" $ do
+      gen <- createSystemRandom
+      gammaIndexScaledWith gen 0.5 0
+        `shouldThrow` errorCall "gammaIndexScaledWith: empty candidate pool"
 
     it "clamps negative entropy instead of crashing" $ do
       gen <- createSystemRandom

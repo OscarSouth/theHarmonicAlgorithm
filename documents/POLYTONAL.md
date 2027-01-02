@@ -161,7 +161,7 @@ K = 1 → 4 → 12 at the shipped weight, while quality still climbs 0.128.
 - `test/Harmonic/Framework/PolyGenSpec.hs`: overlap and regen invariants.
 - `USER_GUIDE.md` and `live/USER_GUIDE.tidal`: Three layers, Polytonal harmony.
 
-## Status (V3.1.0)
+## Status (V3.3.0)
 
 Implemented: `FPoly`, the eight-constructor `Layer`, `PolyGen`
 (fresh + regen), `PolyDiag` diagnostics at all three prime levels,
@@ -174,8 +174,12 @@ with a printed notice.
 ### Per-bar diagnostic shape (`genE''`)
 
 ```
-    2:         C → Ab              maj                     [graph] γ=2
-    partners   S Ab maj/C          M F min                 pivot C+Eb
-    combined   TS Ab 6#11          TM C madd11             SM Ab madd9   TSM Ab 6add9#11
-    poly       common-dyad         tier list pool 216      ranks S:3 M:7
+    2:         C → F               F maj                   [graph] γ=3
+    partners   S C sus2/4no5       M C minadd11no5         pivot C+F
+    combined   TS F 6              TM F 7                  SM C madd9/11no5   TSM F 67
+    poly       common-dyad         tier list pool 648      ranks S:5 M:10
 ```
+
+The bar is F major with two partners over it, C D F and C E♭ F. All
+three hold C and F, the pivot dyad, and the pairs read as F 6 (T with S)
+and F 7 (T with M).

@@ -7,8 +7,9 @@
 -- replaced both the Bolt binary protocol dependency and the deprecated
 -- @tx\/commit@ HTTP API. HTTP keep-alive pooling in the shared
 -- 'Network.HTTP.Client.Manager' plays the role a long-lived Bolt pipe used
--- to: one 'DbConn' serves a whole generation run, including the full
--- K-attempt loop under @attempt N K@.
+-- to: one 'DbConn' serves a whole run of @gen@, @genE@ or @genP@,
+-- including the full K-attempt loop under @attempt N K@. @genJ@ opens one
+-- for each attempt.
 --
 -- Why not Bolt: the last maintained Haskell Bolt driver speaks protocol 3.0
 -- only, which Neo4j 5 removed — it pinned this project to the EOL Neo4j 4.4.
@@ -23,7 +24,9 @@ module Harmonic.Database (
     -- * Connection
     DbConn,
     connectNeo4j,
+    connectNeo4jLive,
     connectNeo4jAt,
+    emptyGraphNote,
 
     -- * Running actions
     DbActionT,
@@ -32,9 +35,11 @@ module Harmonic.Database (
     -- * Queries
     runQuery,
     runQueryP,
+    decodeRows,
 ) where
 
-import           Control.Exception (throwIO)
+import           Control.Exception (handle, throwIO)
+import           Data.List (dropWhileEnd)
 import           Control.Monad.IO.Class (liftIO)
 import           Control.Monad.Reader (ReaderT, ask, runReaderT)
 import qualified Data.Aeson as A
@@ -74,15 +79,50 @@ runDb conn action = runReaderT action conn
 -- so an unreachable database surfaces the error here, at connect time —
 -- matching what every online generation path expects.
 connectNeo4j :: IO DbConn
-connectNeo4j = do
-  override <- lookupEnv "HA_NEO4J_URL"
-  connectNeo4jAt (maybe (T.unpack neo4jUri) id override)
+connectNeo4j = connectNeo4jAt =<< neo4jBase
 
--- | 'connectNeo4j' against an explicit base URL (no trailing slash).
+-- | 'connectNeo4j' for generation in a live session, which runs at the
+-- prompt where @hush@ and @panic@ are typed: a graph that takes the
+-- connection and then says nothing is given up on after three seconds.
+-- The hottest node answers in a few hundredths of one. Ingestion, whose
+-- writes can take longer, keeps the transport's own patience.
+--
+-- The probe also asks whether the classical graph holds a cadence, and a
+-- graph that holds none is reported in one line ('emptyGraphNote'): the
+-- walks would otherwise fall back to consonance at every step without a
+-- word.
+connectNeo4jLive :: IO DbConn
+connectNeo4jLive = do
+  (conn, rows) <- connectWithin (Just 3000000) "RETURN EXISTS { MATCH (:Cadence) } AS cadence" =<< neo4jBase
+  mapM_ putStrLn (emptyGraphNote (graphAddress (dcRequest conn)) rows)
+  pure conn
+
+-- | What the live probe's answer says to the player: a line when the graph
+-- answered that it holds no @:Cadence@ node, nothing otherwise.
+emptyGraphNote :: String -> [Map Text A.Value] -> Maybe String
+emptyGraphNote address rows = case rows of
+  [row] | Map.lookup "cadence" row == Just (A.Bool False) -> Just $
+    "⚠ Neo4j at " <> address <> " holds no classical graph, so the classical walks fall back"
+      <> " to consonance alone — load it as the README's \"Add the composer graph\" shows,"
+      <> " or generate with seek \"none\""
+  _ -> Nothing
+
+neo4jBase :: IO String
+neo4jBase = maybe (T.unpack neo4jUri) id <$> lookupEnv "HA_NEO4J_URL"
+
+-- | 'connectNeo4j' against an explicit base URL.
 connectNeo4jAt :: String -> IO DbConn
-connectNeo4jAt base = do
-  manager <- newManager defaultManagerSettings
-  template <- parseUrlThrow (base ++ "/db/neo4j/query/v2")
+connectNeo4jAt base = fst <$> connectWithin Nothing "RETURN 1" base
+
+-- Connect, waiting at most the given microseconds for each answer (the
+-- transport's default when 'Nothing'), and answer the probe query.
+connectWithin :: Maybe Int -> Text -> String -> IO (DbConn, [Map Text A.Value])
+connectWithin patience probe base = do
+  -- The graph is addressed directly: a proxy named in the environment is
+  -- for the outside world, and would answer for a graph that is down.
+  manager <- newManager $ managerSetProxy noProxy defaultManagerSettings
+               { managerResponseTimeout = maybe (managerResponseTimeout defaultManagerSettings) responseTimeoutMicro patience }
+  template <- parseUrlThrow (dropWhileEnd (== '/') base ++ "/db/neo4j/query/v2")
   let request = applyBasicAuth (TE.encodeUtf8 neo4jUser) (TE.encodeUtf8 neo4jPassword)
               $ template
                   { method = "POST"
@@ -90,8 +130,12 @@ connectNeo4jAt base = do
                                    : requestHeaders template
                   }
       conn = DbConn manager request
-  _ <- runDb conn (runQuery "RETURN 1")
-  pure conn
+  rows <- runDb conn (runQuery probe)
+  pure (conn, rows)
+
+-- The graph's host and port, as messages name it.
+graphAddress :: Request -> String
+graphAddress req = BS8.unpack (host req) <> ":" <> show (port req)
 
 -- | Run a Cypher query with no parameters.
 runQuery :: Text -> DbActionT [Map Text A.Value]
@@ -113,12 +157,27 @@ runQueryP cypher params = do
           { requestBody = RequestBodyLBS (A.encode payload)
           , checkResponse = \_ _ -> pure ()  -- surface 4xx bodies ourselves
           }
-    response <- httpLbs request (dcManager conn)
-    decodeRows (responseBody response)
+    response <- handle (graphDown request) (httpLbs request (dcManager conn))
+    either (throwIO . userError) pure (decodeRows (responseBody response))
+  where
+    -- A transport failure as one line that names the graph and the way
+    -- out, in place of the request record the transport would print.
+    graphDown :: Request -> HttpException -> IO a
+    graphDown req e = throwIO . userError $
+      "Neo4j at " <> graphAddress req <> " " <> what
+        <> " — start it with `docker compose up -d neo4j`, or generate with seek \"none\""
+      where
+        what = case e of
+          HttpExceptionRequest _ ResponseTimeout       -> "did not answer in time"
+          HttpExceptionRequest _ ConnectionTimeout     -> "is not reachable"
+          HttpExceptionRequest _ (ConnectionFailure _) -> "is not reachable"
+          HttpExceptionRequest _ content               -> "failed (" <> takeWhile (/= '\n') (show content) <> ")"
+          InvalidUrlException _ reason                 -> "has no usable address (" <> reason <> ")"
 
 -- | Parse a query\/v2 response: @{"data": {"fields": [...], "values": [[...]]}}@
--- on success, @{"errors": [{"code", "message"}]}@ on failure.
-decodeRows :: BL.ByteString -> IO [Map Text A.Value]
+-- on success, @{"errors": [{"code", "message"}]}@ on failure. A failure is
+-- the one-line message 'runQueryP' raises.
+decodeRows :: BL.ByteString -> Either String [Map Text A.Value]
 decodeRows body =
   case A.decode body of
     Nothing -> failWith ("unparseable response: " <> preview)
@@ -131,11 +190,11 @@ decodeRows body =
       , Just (A.Array valuesV) <- KM.lookup "values" d ->
           let fields = [ f | A.String f <- foldr (:) [] fieldsV ]
               row vs = Map.fromList (zip fields (foldr (:) [] vs))
-          in pure [ row vs | A.Array vs <- foldr (:) [] valuesV ]
+          in Right [ row vs | A.Array vs <- foldr (:) [] valuesV ]
     _ -> failWith ("unexpected response shape: " <> preview)
   where
     preview = TE.decodeUtf8 (BS8.take 200 (BL.toStrict body))
     errText (A.Object e)
       | Just (A.String m) <- KM.lookup "message" e = m
     errText v = T.pack (show v)
-    failWith msg = throwIO (userError ("Neo4j query failed: " <> T.unpack msg))
+    failWith msg = Left ("Neo4j query failed: " <> T.unpack msg)

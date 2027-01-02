@@ -9,7 +9,11 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import Data.List (isInfixOf)
 
-import Harmonic.Interface.Tidal.Info (infoLines, Cues(..), cuesAt, kineticsAt)
+import Harmonic.Interface.Tidal.Info (infoLines, Cues(..), cuesAt, cueMessage, kineticsAt)
+import qualified Data.ByteString as BS
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import qualified Sound.Osc.Fd as Osc
 import Harmonic.Interface.Tidal.Score (inKey, loopBars, dyn, degrees)
 import Harmonic.Interface.Tidal.Form (IK, lK, iK, rh)
 import Harmonic.Interface.Tidal.Arranger (fuse)
@@ -17,6 +21,8 @@ import Harmonic.Interface.Tidal.Bridge (warp)
 import Harmonic.Interface.Tidal.Orchestra (flute', violin1')
 import Harmonic.Interface.Tidal.Devices.JV1010 (jv1010)
 import qualified Harmonic.Rules.Types.Pitch as Pitch
+import qualified Harmonic.Rules.Types.Harmony as H
+import qualified Harmonic.Rules.Types.Progression as Prog
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import Harmonic.Rules.Types.ProgressionContext (Layer(..))
 import qualified Harmonic.Rules.Types.Scale as Sc
@@ -42,6 +48,12 @@ spec = do
       head (panel (iK 120 [rh 1 1 0.5 (inKey Pitch.D "major"), rh 3 1 1 (inKey Pitch.D "major")] "1") [] 20)
         `shouldSatisfy` isInfixOf "BAR 6  | ♩ 52 | form 2/2"
 
+    it "counts the form bar from the form's exact length when it ends inside a bar" $ do
+      -- a form six and a half bars long: its third pass begins on piece bar 14
+      let k = iK 120 [rh 1 1 1 (inKey Pitch.D "major"), rh 7.5 1 1 (inKey Pitch.D "major")] "1"
+      head (panel k [] 52) `shouldSatisfy` isInfixOf "BAR 14 | ♩ 52 | form 1/7"
+      head (panel k [] 28) `shouldSatisfy` isInfixOf "BAR 8  | ♩ 52 | form 1/7"
+
     it "a level fed by a controller has no direction" $ do
       let k = lK (cF 0 "kin") 0.5 (inKey Pitch.D "major") "1"
       head (infoLines k id Nothing [] (Map.fromList [("kin", VF 0.7)]) 1 0)
@@ -55,6 +67,14 @@ spec = do
 
     it "NEXT at the end of a rehearsal loop is the loop's first bar" $
       (infoLines air (loopBars 1 3) (Just (1, 3)) [] Map.empty 1 8 !! 2) `shouldBe` "NEXT   | D maj | D penta  | D Ionian"
+
+    it "names an inverted triad on its root, not on the bass it stands over" $ do
+      -- C major over E, then F major: stored on the bass, as the walk writes them
+      let bar nn f ivs = H.CadenceState (H.Cadence f H.Unison (map Pitch.mkPitchClass ivs)) nn H.FlatSpelling
+          pcx = PC.fromProgression (Prog.fromCadenceStates [bar Pitch.E "maj_1stInv" [0, 3, 8], bar Pitch.F "maj" [0, 4, 7]])
+          k   = iK 80 [rh 1 1 1 pcx] (warp "<1 2>")
+      (panel k [] 0 !! 1) `shouldSatisfy` isInfixOf "NOW    | C maj_1stInv |"
+      (panel k [] 0 !! 2) `shouldSatisfy` isInfixOf "NEXT   | F maj"
 
     it "a change off the 1-2-3-4 grid reads complex" $ do
       let k = iK 52 [rh 1 1 1 (fuse [inKey Pitch.D "major", inKey Pitch.D "lydian"])] (warp "[1 2 2 2 2 2 2 2]")
@@ -91,6 +111,15 @@ spec = do
           key = inKey Pitch.D "major"
           c = cuesAt k id Map.empty [] 44   -- bar 12, the second row's fourth bar
       (cueRow c, takeWhile (/= ' ') (drop 4 (cueLabel c))) `shouldBe` (1, "4/8")
+
+  describe "the cue message" $ do
+    it "sends its strings as UTF-8, as the editor decodes them" $ do
+      let label = "bar 4/16 · kin 0.62 ↗ · dyn 0.40 →"
+          Osc.Message _ args = cueMessage (Cues 4 1 label 0 [1] [] ["strg", "струнные"])
+          texts = [ TE.decodeUtf8 b | Osc.AsciiString b <- args ]
+      texts `shouldBe` map T.pack [label, "1", "", "strg струнные"]
+      -- one byte a character would have left 0xB7 for the dot: not UTF-8
+      [ BS.length b | Osc.AsciiString b <- take 3 args ] `shouldBe` [BS.length (TE.encodeUtf8 (T.pack label))]
 
   describe "where the kinetics stand" $ do
     it "a timed form is read as its position, wrapping with the form" $ do

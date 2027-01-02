@@ -25,8 +25,7 @@
 --   * Perfect fourth\/perfect fifth (ic 5): 1 (most consonant)
 --   * Tritone (ic 6): 24 (most dissonant)
 --
--- (Matches the authoritative table on 'hindemithVector' below; an earlier
--- version of this header had the interval names shifted one class up.)
+-- (Matches the authoritative table on 'hindemithVector' below.)
 
 module Harmonic.Evaluation.Scoring.Dissonance
   ( -- * Core Dissonance Calculation
@@ -136,7 +135,7 @@ intervalVector xs = [toInteger (vectCounts ic) | ic <- [1..6]]
     vectCounts ic = length $ filter (== ic) intervals
 
 -------------------------------------------------------------------------------
--- Dissonance Calculation (VERBATIM PRINCIPLE from legacy MusicData.hs)
+-- Dissonance Calculation (ported from legacy MusicData.hs)
 -------------------------------------------------------------------------------
 
 -- |Calculate dissonance level for a pitch set.
@@ -145,12 +144,21 @@ intervalVector xs = [toInteger (vectCounts ic) | ic <- [1..6]]
 -- The calculation:
 --   1. Compute interval vector [ic1, ic2, ic3, ic4, ic5, ic6]
 --   2. Dot product with Hindemith weights [16, 8, 4, 2, 1, 24]
---   3. Special case: if only one interval class is present and it's the fifth,
---      subtract 1 (bonus for "pure" fifths)
---   4. Special case: if interval vector is all zeros except one slot,
---      return 27 (penalty for degenerate sets)
+--   3. Special case, checked first: if the interval vector is all zeros
+--      except one slot (a single interval class), return 27 (penalty for
+--      degenerate sets)
+--   4. Otherwise, if a perfect fifth (mod 12) sits above the FIRST element,
+--      subtract 1 (bonus for containing the fifth). The first element is
+--      the root, so the score depends on the order of the input: @[0,4,7]@
+--      scores 6 and the same notes as @[4,7,0]@ score 7.
 --
--- VERBATIM from legacy MusicData.hs (lines 394-401):
+-- A set of fewer than two distinct pitch classes has no intervals, so it
+-- scores 0, below every triad; the ranking callers pass sets of two or
+-- more.
+--
+-- Legacy form, from MusicData.hs (lines 394-401). The running code tests
+-- the fifth mod 12 (@hasPerfectFifth@); the legacy @elem (7+head xs) xs@
+-- test does not reduce mod 12:
 -- @
 -- dissonanceLevel xs
 --   | countElem iVect 0 == 5 = (27, xs)

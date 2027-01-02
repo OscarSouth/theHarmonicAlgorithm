@@ -51,9 +51,9 @@
 // The layout, the octaves and the strip's reading are worked out in
 // src/Harmonic/Interface/Tidal/Devices/MPCStudio.hs and arrive as:
 //
-//   /mpc/pads    <channel 1-16, 0 = off> [<home: MIDI note of the bottom-left pad's C>
+//   /mpc/pads    <channel 1-32, 0 = off> [<home: MIDI note of the bottom-left pad's C>
 //                [<low: the C of bank D>]]
-//   /mpc/blend   <home> <low> <lines>, then for each line: <channel 1-16>
+//   /mpc/blend   <home> <low> <lines>, then for each line: <channel 1-32>
 //                <lowest note> <highest note> <layer 0-7> <octave> <band from>
 //                <band to> <period in cycles> <notes>, and for each note
 //                <onset> <length> (in cycles) <step>
@@ -461,7 +461,7 @@ if (src.isNil or: { dst.isNil } or: { ~midiSafe.isNil }) {
 	OSCdef(\mpcPads, { |msg|
 		var c = msg[1].asInteger, home = (msg[2] ? 48).asInteger;
 		16.do { |i| release.(i) };
-		~mpcBlend = if (c >= 1 and: { c <= 16 }) { [[c - 1, 0, 127, 2, 0, 0, 1, 1, [[0, 1, 0]]]] } { [] };
+		~mpcBlend = if (c >= 1 and: { c <= 32 }) { [[c - 1, 0, 127, 2, 0, 0, 1, 1, [[0, 1, 0]]]] } { [] };
 		~mpcPlace.(home, (msg[3] ? (home - 12)).asInteger);
 	}, '/mpc/pads');
 

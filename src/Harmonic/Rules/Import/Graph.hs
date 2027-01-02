@@ -1,10 +1,9 @@
 -- |
 -- Module      : Harmonic.Rules.Import.Graph
--- Description : Neo4j graph database connection and cadence storage
+-- Description : Writing the cadence and change graphs to Neo4j during ingestion
 --
 -- Write operations for storing cadence nodes and transition edges during
--- data ingestion, plus a re-export of 'connectNeo4j' (the connection itself
--- lives in "Harmonic.Database").
+-- data ingestion, over a connection from "Harmonic.Database".
 --
 -- Writes are BATCHED and PARAMETERISED: edges travel as a @$rows@ JSON
 -- parameter into one @UNWIND@ + @MERGE@ statement per batch, so a full
@@ -13,9 +12,6 @@
 -- Cypher text.
 
 module Harmonic.Rules.Import.Graph (
-    -- * Connection
-    connectNeo4j,
-
     -- * Schema
     initGraph, truncateCadenceGraph,
 
@@ -27,7 +23,7 @@ module Harmonic.Rules.Import.Graph (
     writeChangeEdges, changeEdgeRow, changeBatchCypher,
 ) where
 
-import           Harmonic.Database (DbActionT, connectNeo4j, runQuery, runQueryP)
+import           Harmonic.Database (DbActionT, runQuery, runQueryP)
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Import.Jazz as J
 import qualified Harmonic.Rules.Types.Pitch as P
@@ -80,9 +76,12 @@ writeCadenceEdges edges =
       let rows = A.toJSON (map edgeRow batch)
       _ <- runQueryP batchCypher (Map.singleton "rows" rows)
       pure ()
-    chunksOf n xs = case splitAt n xs of
-      (chunk, [])   -> [chunk]
-      (chunk, rest) -> chunk : chunksOf n rest
+
+-- | Consecutive runs of @n@ items; the last may be short.
+chunksOf :: Int -> [a] -> [[a]]
+chunksOf n xs = case splitAt n xs of
+  (chunk, [])   -> [chunk]
+  (chunk, rest) -> chunk : chunksOf n rest
 
 -- | The one write statement: unwind the batch, merge both endpoint nodes
 -- and the @NEXT@ edge, stamp the edge's confidence and per-composer
@@ -156,9 +155,6 @@ writeChangeEdges edges =
       let rows = A.toJSON (map changeEdgeRow batch)
       _ <- runQueryP changeBatchCypher (Map.singleton "rows" rows)
       pure ()
-    chunksOf n xs = case splitAt n xs of
-      (chunk, [])   -> [chunk]
-      (chunk, rest) -> chunk : chunksOf n rest
 
 -- | The jazz write statement: identical shape to 'batchCypher' with the
 -- @Change@ label.

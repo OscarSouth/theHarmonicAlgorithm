@@ -98,7 +98,10 @@ Each strata label appears in several tristratas at a specific position (1,
 ### The "semidiatonic" framing
 
 Any two strata of a tristrata union to a 7-note diatonic set classified via
-the 28-mode taxonomy (`Harmonic.Rules.Types.Scale.ModeQuality`). The third
+the 28-mode taxonomy (`Harmonic.Rules.Types.Scale.ModeQuality`): diatonic
+in the wide sense, a mode of the major, harmonic minor or harmonic major
+scale. The taxonomy's fourth family, the melodic minor, is the union of
+no two strata. The third
 strata adds a single extra PC, taking the union from diatonic (7) to
 octatripentatonic (8).
 
@@ -150,9 +153,10 @@ from given the previous bar's assignment and the `hcTristrata` allow-list:
 |--------|------|
 | `adjacentInTristrata` | In-tristrata circular neighbourhood `{p-1, p, p+1}`: in a three-strata cycle, every member |
 | `allowedNext`         | Candidate pool for the next bar |
-| `initialPlacement`    | Bar-0 seed: starting strata + lowest-dissonance tristrata |
+| `initialPlacement`    | Bar 1: the starting strata in the least dissonant allowed tristrata that holds it; none when the lock holds no such tristrata |
 | `modeForTriad`        | Bar's mode: pair-union classification pinned to the triad's root |
-| `selectNextSeeded`    | Seeded pick: a different stratum first (same tristrata preferred), the current one only when nothing else is allowed |
+| `stepWeight`          | A candidate's weight in the draw, from the walk's three leans |
+| `selectNextSeeded`    | Seeded draw from the pool by those weights |
 
 ### `genP` paradigm (`Harmonic.Framework.Builder`) — filter over R→E→T
 
@@ -162,26 +166,42 @@ traversal, computed up front before any bar generates, which then *defines*
 each bar's R (see `ARCHITECTURE.md` §2 on pipeline-order deviations). Each
 bar:
 
-1. The strata walk picks `(s_i, t_i)` via `Strata.initialPlacement` +
+1. The strata walk draws `(s_i, t_i)` via `Strata.initialPlacement` +
    `Strata.allowedNext`/`Strata.selectNextSeeded`, optionally narrowed by
-   `relStrata` / `absStrata`.
+   `relStrata` / `absStrata`. The pool for a bar holds every way on from
+   the bar before: staying on its strata, or moving to a strata that
+   shares a tristrata with it, in each allowed tristrata that holds
+   both. The draw is weighted by three leans, each a multiplier on a
+   candidate's cost, so below 1 favours and above 1 disfavours:
+   `sameBoost` on staying on the strata, `flipBoost` on returning to the
+   strata of two bars before, `triBoost` on keeping the tristrata. A
+   candidate is drawn in proportion to the inverse of its cost, and with
+   every lean at 1 the draw is even.
 2. The `HarmonicContext`'s `_hcOvertones` is narrowed to the 5-PC
    `strataChroma s_i` (prime-notation string). `parseContextOnce` rebuilds
    `ParsedContext`; every other R rule (key, roots, pedal, drift,
    inversion-spacing) continues to apply on top.
-3. The soft-boost `_gcBoostSame * _gcBoostFlip * _gcBoostTri` is attached
-   to `pcSoftBoost` based on continuity against bars `i-1` and `i-2`.
-4. `stepChainBody` runs the normal R→E→T step: graph transitions from
+3. `stepChainBody` runs the normal R→E→T step: graph transitions from
    Neo4j (when `seek "bach:…"`) + `consonanceFallbackParsed` for missing
-   coverage. `badness` is multiplied by the soft-boost at
-   `computeFallbackScoreWithBoost`; graph confidence is divided by the
-   same boost (inverted sense). Gamma selection is unchanged.
-5. Single-strata containment is guaranteed by construction — every triad
+   coverage. The leans act on the strata walk alone; scoring and gamma
+   selection inside a bar are those of `gen`.
+4. Single-strata containment is guaranteed by construction — every triad
    produced belongs to the narrowed overtone set.
+
+Measured over 40 walks of 32 bars from each strata, the defaults
+(0.90 / 0.80 / 0.70) stay on a strata 35% of the time, return to the
+strata of two bars before 14% and keep the tristrata 38%, against 33%,
+11% and 30% with no lean: a walk that roams the lattice, about eight
+strata and ten tristrata in 32 bars. `triBoost 0.2` keeps the tristrata
+65% of the time and `0.05` 88%; `sameBoost 0.3` stays 62%; `flipBoost
+0.2` returns 36%. `sameBoost 100 $ triBoost 0.01` gives a walk that
+changes strata every bar and all but never leaves its tristrata.
 
 `genP` is seeded by a `StrataLabel`, not a `Tristrata` — the active
 tristrata is free to move between any of the twelve corpus tristratas
-that contain the current strata.
+that contain the current strata. A lock (`hcTristrata`) that holds none
+of the seeding strata's tristrata prints `⚠ strata … is in none of the
+locked tristrata` and returns an empty progression.
 
 Uncued, `genP` draws a root-position starting triad from inside the seeding
 stratum, so `genI` to `genXI` need no `cue`. A given cue is never swapped
@@ -216,9 +236,16 @@ absStrata :: String -> GenConfig -> GenConfig
 -- Per-bar absolute strata label. Sets _gcLenOverride to the list length.
 
 sameBoost, flipBoost, triBoost :: Double -> GenConfig -> GenConfig
--- Override the soft-boost multipliers (defaults 0.90 / 0.80 / 0.70).
--- Pass 1.0 to disable the bias for that dimension.
+-- The walk's leans (defaults 0.90 / 0.80 / 0.70): below 1 favours staying
+-- on the strata, returning to the strata of two bars before, keeping the
+-- tristrata; above 1 disfavours it. 1.0 removes the lean.
 ```
+
+Both lists narrow the walk's pool and never widen it: a bar whose entry
+shares no tristrata with the bar before stays on that bar's strata and
+is named in a `⚠ strata pattern` line. Bar 1 is the strata the `gen` label names, so a
+list that begins elsewhere is told so (`⚠ absStrata: the pattern begins
+on …`).
 
 Live-coding recipes (offline examples — use `"none"` to skip Neo4j):
 
@@ -249,14 +276,17 @@ genPReport            :: ProgressionContext -> IO ()
 
 ### Progression-transformation rules
 
-| Class | Combinators | Behaviour |
-|-------|-------------|-----------|
-| 1 (pointwise)   | `rotate`, `excerpt`, `insert`, `clone`, `extract`, `switch`, `transposeP`, `expandP`, `reverse`, `fromChords`, `fuse`/`fuse2`, `interleave` | Apply to all layers via `liftPC`; provenance dropped (see `ProgressionContext.hs` for Class-1-specific permutation upgrades) |
-| 2 (layer-tagged) | `grid`, `flow`, `lite`, `literal`, `root`, `fund`, `subKick` | Take a `Layer` argument; voicing extracts from `layer l pc` |
-| 3 (anchored)     | `progOverlap*`, `spliceProgression`, `fixMovementAt`, `lineHarmony` | Triad-anchored; reclassify strata/mode from `pcProvenance`, fall back to pointwise lift when the invariant breaks |
+| Kind | Combinators | Behaviour |
+|------|-------------|-----------|
+| Bar-aligned | `rotate`, `excerpt`, `reverseP`, `expandP`, `transposeP` by octaves | Whole bars are reordered or repeated across all three layers and the provenance together (`liftPCAligned`); provenance and family travel with the bars, so `genFrom` still regenerates the result as strata material |
+| Joining | `fuse`/`fuse2`, `interleave` | `fuse` sets contexts end to end and `interleave` alternates their bars; provenance is kept only when both sides carry it, and the family only when both are the same |
+| Bar-substituting | `insert`, `switch`, `clone` | A bar is replaced (`liftPCSubst`); provenance is dropped and the result walks and voices as plain triad material |
+| Pointwise | `transposeP` by any other interval | Every layer moves (`liftPC`); provenance is dropped, since the strata of the transposed bars are other strata |
+| Voicing | `grid`, `flow`, `lite`, `literal`, `root`, `fund` | Turn one `Progression` into pitches; the caller (`arrange`, an instrument) names the layer they are given. `subKick` reads T |
+| Progression-level | `progOverlap*`, `spliceProgression`, `fixMovementAt` | Work on one `Progression` and never see a context |
 
-In a session `reverse` is written `Harmonic.Interface.Tidal.Arranger.reverse`,
-because the Prelude's `reverse` is also in scope.
+`extract` returns one bar as a `CadenceState`, and `fromChords` builds a
+context with no provenance.
 
 ## Cross-references
 
@@ -264,25 +294,23 @@ because the Prelude's `reverse` is also in scope.
 * `test/Harmonic/Framework/BuilderPSpec.hs` — invariant tests.
 * `test/Harmonic/Rules/Types/ScaleSpec.hs` — vocabulary tests.
 
-## Status (V3.1.0)
+## Status (V3.3.0)
 
 Landed:
 
 * Vocabulary (`Scale.hs`, `ProgressionContext.hs`).
 * `ProgressionContext` widening of the `gen` family.
 * `genP` as a **filter over R→E→T** — per-bar `_hcOvertones` narrowing
-  to the strata's chroma, soft-boost multipliers wired through
-  `computeFallbackScoreWithBoost` and graph-confidence inverse.
+  to the strata's chroma, over a strata walk drawn by its three leans.
 * `hcTristrata` + `relStrata` / `absStrata` / `sameBoost` / `flipBoost` /
   `triBoost` modifiers.
 * 33 live-coding aliases (`genI..genXI` × `{primary, ', ''}`).
 * `Interface/Tidal/OctatripentatonicT` helpers.
 * Live-script migration (467 pitched-instrument calls in 58 `.tidal`
   files prefixed with `T`).
-* Per-bar diagnostics for `genP'` / `genP''`. Standard verbosity now
+* Per-bar diagnostics for `genP'` / `genP''`. Standard verbosity
   prints a per-bar block showing the triad selection + active strata
-  (5 PCs) + classified mode (7 PCs) + tristrata identity; verbose
-  verbosity adds the soft-boost product applied that bar.
+  (5 PCs) + classified mode (7 PCs) + tristrata identity.
 
 ### Per-bar diagnostic shape (genP')
 
@@ -345,24 +373,27 @@ are musically valid under their respective contexts.
 3. Classify the union exhaustively against the 28-mode taxonomy
    (`classifyModeAt`), pinning the root to the triad's harmonic root
    PC. This always succeeds for walk-legal input: every 7-PC union of
-   two strata is a transposition of one of the four parent scale
-   families and classifies at all seven of its tones (verified
+   two strata is a transposition of the major, the harmonic minor or
+   the harmonic major scale (of the 55 pairs of strata 32 make seven
+   notes: 12 major, 10 harmonic minor, 10 harmonic major, and no melodic
+   minor) and classifies at all seven of its tones (verified
    exhaustively), and the triad root is always in the union.
 4. Annotate the parent key by inverting `modeDegree` over the matched
    `ModeQuality` to recover the parent root and family.
 
-When a non-natural walk (e.g. `absStrata "I XI"`, two strata that
-aren't members of the same tristrata) produces a union of ≠ 7 PCs,
-the diagnostic prints `mode  invalid overlap   {<overlap PCs>}` with
-no parent-key tag.
+No walk produces a union of other than 7 PCs: every step is one
+`allowedNext` allows, `absStrata` and `relStrata` only narrow that pool,
+and a lock that leaves the seeding strata out does not start. The
+diagnostic keeps a line for a bar built otherwise, `mode  invalid
+overlap   {<overlap PCs>}` with no parent-key tag.
 
-**Strata-containment guarantee.** With the new `pcStrictContainment`
-flag, both fallback and graph candidates are filtered against every
-absolute PC of the candidate triad — including the bass. An inverted
-chord can no longer escape the strata via its bass note. Legacy `gen`
-behaviour (where the bass is exempted from the overtone check to
-allow `hcRoots "fall<…>"` chromatic passing tones) is unchanged; the
-flag only fires inside `runStrataGen` and `runStrataGenFrom`.
+**Strata-containment guarantee.** Under `pcStrictContainment`, both
+fallback and graph candidates are filtered against every absolute PC of
+the candidate triad — including the bass — so an inverted chord cannot
+leave the strata by its bass note. The flag is set only inside
+`runStrataGen` and `runStrataGenFrom`; `gen` exempts the bass from the
+overtone check, which is what lets `hcRoots "fall<…>"` pass through
+chromatic tones.
 
 Deferred follow-ups:
 

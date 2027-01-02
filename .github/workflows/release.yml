@@ -51,7 +51,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.stack
-          key: ${{ runner.os }}-stack-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
+          key: ${{ runner.os }}-stack-test-${{ hashFiles('stack.yaml.lock', 'package.yaml') }}
           restore-keys: ${{ runner.os }}-stack-
 
       # A release should not be cut from a tree that does not build.

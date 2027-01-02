@@ -53,7 +53,6 @@ module Harmonic.Interface.Tidal.Bridge
   , degreeLookup
   , closedPosition
   , lookupChord
-  , lookupProgression
 
     -- * Progression Overlap (Re-exports from Arranger)
   , overlapF
@@ -66,6 +65,7 @@ module Harmonic.Interface.Tidal.Bridge
 
 -- Phase B imports
 import qualified Harmonic.Rules.Types.Progression as P
+import Harmonic.Rules.Types.Progression (VoiceFunction)
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import Harmonic.Rules.Types.ProgressionContext (Layer(..))
 import qualified Harmonic.Rules.Types.Harmony as H
@@ -75,17 +75,11 @@ import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, inBand, blockOffset, pie
 import Harmonic.Interface.Tidal.Utils (mono')
 
 import Data.Foldable (toList)
-import Data.List (sort, nub, nubBy, intercalate)
-import Data.Maybe (isJust)
+import Data.List (sort, nub, nubBy, intercalate, tails, zip4)
+import Data.Char (isDigit, isSpace)
+import Data.Maybe (isJust, listToMaybe)
 import qualified Data.Map.Strict as Map
 import Sound.Tidal.Context hiding (voice)
-
--------------------------------------------------------------------------------
--- Voice Function Types
--------------------------------------------------------------------------------
-
--- |Voice function type: extracts integer pitch sequences from progression
-type VoiceFunction = P.Progression -> [[Int]]
 
 -- |Filter pattern events by DEGREE-INDEX range — the raw @Pattern Int@
 -- values before the degree→pitch mapping, NOT MIDI notes. Instrument
@@ -107,13 +101,74 @@ forceAll = foldr (\xs acc -> foldr seq acc xs) ()
 
 -- |Parse a mininotation chord selection pattern (bar-relative).
 -- The @/N@ divisor specifies the number of bars the pattern spans.
+-- Two signs are read as a chart writes them: a rest (@~@) is a bar in which
+-- nothing that follows the selection plays, and @%@ is the step before it
+-- again, whatever that held (a divided bar whole; after a rest, a rest).
+-- It is lengthened as any step is (@%\@2@, @% _@). A selection is one
+-- line: in a stack a @%@ repeats every layer.
 --
 -- @
 -- let r = warp \"[1 2 3 4]\/4\"   -- 4 chords over 4 bars (1 per bar)
 -- let r = warp \"[1 2]\/8\"       -- 2 chords over 8 bars (4 bars each)
+-- let r = warp \"[1 % 4 ~]\/4\"   -- bar 1 twice, bar 4, then a bar of silence
 -- @
 warp :: String -> Pattern Int
-warp str = slow 4 $ parseBP_E str
+warp str = slow 4 $ similes marks $ parseBP_E $ markSimiles (map fst marks) str
+  where marks = simileColumns str
+
+-- Where the similes of a selection stand, as the columns Tidal's parser
+-- counts (from 1), each with the weight its step is given (@\@n@, and one
+-- more for each @_@ that holds it on): each @%@ that stands alone. One
+-- after a closing brace is the parser's own sign (the steps of a
+-- polymeter), and one between digits is left for it to refuse.
+simileColumns :: String -> [(Int, Rational)]
+simileColumns str =
+  [ (col, weight after)
+  | (col, before, c, after) <- zip4 [1 ..] (' ' : str) str (drop 1 (tails str))
+  , c == '%', before /= '}', not (isDigit before), not (any isDigit (take 1 after)) ]
+  where
+    weight after =
+      let (own, rest) = case after of
+            '@' : more | [(given, r)] <- reads more, given > (0 :: Double) -> (toRational given, r)
+            _                                                            -> (1, after)
+      in own + holds rest
+    holds txt = case dropWhile isSpace txt of
+      '_' : more -> 1 + holds more
+      _          -> 0
+
+-- The same text with a number standing where each simile stood, so that the
+-- parser reads a step there. Which steps they were is known by their
+-- columns, and every other word keeps its own, for the editor's cues.
+markSimiles :: [Int] -> String -> String
+markSimiles cols str = [ if col `elem` cols then '0' else c | (col, c) <- zip [1 ..] str ]
+
+-- Each simile plays the step before it again: what stood in the one step's
+-- length before it, drawn out over the simile's own. So it is the whole
+-- bar again where the bar before was divided, a rest where it was a rest,
+-- one held chord where the simile is lengthened, and the same through as
+-- many similes as stand in a row; at the head of a loop it is the loop's
+-- last step.
+similes :: [(Int, Rational)] -> Pattern Int -> Pattern Int
+similes [] pat = pat
+similes marks pat = settled (256 :: Int)
+  where
+    weightOf e = listToMaybe [ k | ((x, _), _) <- contextPosition (context e), Just k <- [lookup x marks] ]
+    settled 0 = silence
+    settled depth = Pattern (\st -> concatMap (step depth st) (query pat st)) Nothing Nothing
+    step depth st e = case (weightOf e, whole e) of
+      (Nothing, _)     -> [e]
+      (_, Nothing)     -> []
+      (Just k, Just w) ->
+        let begun    = start w
+            u        = (stop w - begun) / k
+            -- a time of the simile, and the time of the step before that it plays
+            back t   = begun - u + (t - begun) / k
+            forth t  = begun + (t - begun + u) * k
+            over f (Arc x y) = Arc (f x) (f y)
+            Arc a b  = part e
+            -- the step's own place in the text lights when it plays
+            again ev = ev { whole = fmap (sect w . over forth) (whole ev), part = over forth (part ev), context = context e }
+        in map again (query (settled (depth - 1)) st { arc = Arc (back a) (back b) })
 
 -- |Generate a sequential chord selection pattern from a progression.
 -- Auto-derives length from the progression. Timing is bar-relative.
@@ -131,16 +186,6 @@ rep pc repVal =
 -- Arrangement: arrange (onset-join)
 -------------------------------------------------------------------------------
 
--- |Map notes through chords using onset-time lookup, with kinetics range gating.
---
--- The base progression and chord selection are read from @IK@.
--- The modifier function transforms the progression (e.g. @overlapF 0@, @id@).
--- Events are masked by the kinetics signal: only active when kSignal is
--- within the @(lo, hi)@ range. Form-driven dynamics (@kDynamic@) are applied
--- automatically.
---
--- Parameter order: context first (kinetics range, IK, MIDI range), then
--- interactive (voice function, modifier, patterns).
 -- |Project the requested layer from a context together with its voicing
 -- route. Chroma routing: the S\/M layers of a genP-provenance context are
 -- THE curated 5\/7-PC chroma, and the S\/M layers of a chordscale-derived
@@ -179,10 +224,17 @@ layerForVoicing lyr ctx =
   in (chroma, PC.layer lyr ctx)
 
 -- | Render scale-degree patterns into a playable 'ControlPattern', reading
--- pitches from the progression under the given voicing strategy.
+-- pitches from the progression under the given voicing strategy: each degree
+-- reads the chord selected at its onset.
 --
 -- The workhorse of the Tidal interface: every orchestral instrument in
 -- "Harmonic.Interface.Tidal.Orchestra" is a thin wrapper around it.
+--
+-- The base progression and chord selection are read from @IK@, and the
+-- modifier transforms the progression (e.g. @overlapF 0@, @id@). Events pass
+-- only while 'kSignal' is in the band, and the form's dynamics ('kDynamic')
+-- are applied. Parameter order: context first (kinetics band, IK, degree
+-- range, layer), then interactive (voice function, modifier, patterns).
 --
 -- @d1 $ arrange (0,1) k (-9,9) T flow id [\"0 1 2 3\"]@
 arrange :: (Double, Double)                     -- ^ Kinetics gate: events pass only while 'kSignal' is in the band — 'Harmonic.Interface.Tidal.Form.inBand', the predicate behind 'Harmonic.Interface.Tidal.Form.ki', applied here so every instrument line carries its own activation band
@@ -193,7 +245,14 @@ arrange :: (Double, Double)                     -- ^ Kinetics gate: events pass 
         -> (P.Progression -> P.Progression)      -- ^ Progression modifier (overlapF 0, id, etc.)
         -> [Pattern Int]                         -- ^ Input patterns to harmonize
         -> Pattern ValueMap
-arrange (lo, hi) (kin, chordPat) register lyr voiceFunc modifier pats =
+arrange = arrangeWith arrangeLookup
+
+-- The body 'arrange' and 'arrange'' share, parameterised by how a bar's
+-- cached pitches meet the degree pattern.
+arrangeWith :: (([[Note]], Int) -> Pattern Int -> Pattern Int -> Pattern ValueMap)
+            -> (Double, Double) -> IK -> (Int, Int) -> Layer -> VoiceFunction
+            -> (P.Progression -> P.Progression) -> [Pattern Int] -> Pattern ValueMap
+arrangeWith lookupBars (lo, hi) (kin, chordPat) register lyr voiceFunc modifier pats =
   let -- Pre-compute note range filter ONCE (shared across all innerJoin invocations)
       ranged = filterValues (kDegrees kin) (voiceRange register (stack pats))  -- the line's range, then the launcher's ('isolate')
       -- The pattern carries the raw context; projection (layer synthesis
@@ -212,10 +271,10 @@ arrange (lo, hi) (kin, chordPat) register lyr voiceFunc modifier pats =
       -- bar — hoisting the work from the audio thread (where it would
       -- cause 'skip:' events on first query) to REPL evaluation time.
       -- Exact cache domain: the form's own distinct contexts (kProgs is
-      -- already nub'd at form build). No time-window sampling (the old
-      -- @queryArc … (Arc 0 1000)@ allocated 1000 events per instrument
-      -- and silently missed progressions past the horizon, forcing a
-      -- full voice-leading solve on the audio thread mid-set).
+      -- already nub'd at form build), not a sampled time window, which
+      -- would allocate events per instrument and miss progressions past
+      -- its horizon, forcing a full voice-leading solve on the audio
+      -- thread mid-set.
       cache = [ (ctx, voicingsOf ctx) | ctx <- kProgs kin ]
       cacheForced = foldr (\(_, (scs, _)) acc -> forceAll scs `seq` acc) () cache
       lookupCache ctx = case lookup ctx cache of
@@ -224,7 +283,7 @@ arrange (lo, hi) (kin, chordPat) register lyr voiceFunc modifier pats =
   in cacheForced `seq` (|* pF "amp" (kDynamic kin)) $
      mask (fmap (inBand (lo, hi)) (kSignal kin)) $
        innerJoin $ fmap (\ctx ->
-         arrangeLookup (lookupCache ctx) chordPat ranged
+         lookupBars (lookupCache ctx) chordPat ranged
        ) progPat
 
 -- |Cached onset-join: takes pre-computed (scales, nChords) and pre-built ranged pattern.
@@ -237,9 +296,10 @@ arrangeLookup cached chordPat ranged = note (degreeLookup cached chordPat ranged
 -- |The onset join itself, shared with score mode: each degree event reads
 -- the chord selected at its onset (1-indexed, modulo the bar count) and
 -- indexes that bar's pitch list, wrapping by octave (@n \`mod\` len@ picks
--- the tone, @n \`div\` len@ the octave). A bar with no pitch content (a
--- typo'd empty chord in a hand-written prog) emits nothing rather than
--- indexing [] on the audio thread.
+-- the tone, @n \`div\` len@ the octave). An onset in a rest of the
+-- selection emits nothing: no chord is selected there. A bar with no pitch
+-- content (a typo'd empty chord in a hand-written prog) emits nothing
+-- rather than indexing [] on the audio thread.
 degreeLookup :: ([[Note]], Int)
              -> Pattern Int        -- ^ Chord selection pattern (1-indexed)
              -> Pattern Int        -- ^ Degree pattern
@@ -254,14 +314,14 @@ degreeLookup (scales, nChords) chordPat degs
               Nothing -> []
               Just wArc ->
                 let onsetT  = start wArc
-                    ci      = lookupChordWith (pieceControls st) (onsetT + blockOffset st) chordIdx
-                    sc      = scales !! (ci `mod` nChords)
                     noteVal = value nEv
-                    scLen   = length sc
-                    octv    = noteVal `div` max 1 scLen
-                    idx     = noteVal `mod` max 1 scLen
                 in [ nEv { value = (sc !! idx) + fromIntegral (octv * 12) }
-                   | scLen > 0 ]
+                   | Just ci <- [lookupChordWith (pieceControls st) (onsetT + blockOffset st) chordIdx]
+                   , let sc    = scales !! (ci `mod` nChords)
+                         scLen = length sc
+                         octv  = noteVal `div` max 1 scLen
+                         idx   = noteVal `mod` max 1 scLen
+                   , scLen > 0 ]
               ) noteEvs
             ) Nothing Nothing
 
@@ -393,11 +453,11 @@ seriesLookup (viable, nChords) keep chordPat contour
            concatMap (\ev -> case whole ev of
              Nothing -> []
              Just w  ->
-               let ci = lookupChordWith (pieceControls st) (start w + blockOffset st) chordIdx
-                   vs = viable !! (ci `mod` nChords)
-               in [ ev { value = m } | not (null vs)
-                                     , let m = vs !! (value ev `mod` length vs)
-                                     , keep m ]
+               [ ev { value = m } | Just ci <- [lookupChordWith (pieceControls st) (start w + blockOffset st) chordIdx]
+                                  , let vs = viable !! (ci `mod` nChords)
+                                  , not (null vs)
+                                  , let m = vs !! (value ev `mod` length vs)
+                                  , keep m ]
              ) (query contour st)
            ) Nothing Nothing
 
@@ -463,28 +523,7 @@ arrange' :: (Double, Double)                     -- ^ Kinetics range
          -> (P.Progression -> P.Progression)      -- ^ Progression modifier
          -> [Pattern Int]                         -- ^ Input patterns to harmonize
          -> Pattern ValueMap
-arrange' (lo, hi) (kin, chordPat) register lyr voiceFunc modifier pats =
-  let -- Pre-compute note range filter ONCE (shared across all innerJoin invocations)
-      ranged = filterValues (kDegrees kin) (voiceRange register (stack pats))  -- the line's range, then the launcher's ('isolate')
-      -- Context-keyed cache; see 'arrange' — projection, modifier and
-      -- voicing all run at build, never per query.
-      progPat = kProg kin
-      effectiveVF (chroma, p) =
-        if chroma then A.strataModeFlow p else voiceFunc p
-      voicingsOf ctx =
-        let vs = effectiveVF (fmap modifier (layerForVoicing lyr ctx))
-            sc = map (map fromIntegral) vs :: [[Note]]
-        in forceAll sc `seq` (sc, length vs)
-      cache = [ (ctx, voicingsOf ctx) | ctx <- kProgs kin ]
-      cacheForced = foldr (\(_, (scs, _)) acc -> forceAll scs `seq` acc) () cache
-      lookupCache ctx = case lookup ctx cache of
-        Just hit -> hit
-        Nothing  -> voicingsOf ctx
-  in cacheForced `seq` (|* pF "amp" (kDynamic kin)) $
-     mask (fmap (inBand (lo, hi)) (kSignal kin)) $
-       innerJoin $ fmap (\ctx ->
-         arrangeLookup' (lookupCache ctx) chordPat ranged
-       ) progPat
+arrange' = arrangeWith arrangeLookup'
 
 -- |Cached squeeze: takes pre-computed (scales, nChords) and pre-built ranged pattern.
 arrangeLookup' :: ([[Note]], Int)
@@ -538,7 +577,8 @@ parallel offs pat = pat |+ note offs
 -- chord's own notes, and in place for keys played just before the downbeat.
 --
 -- Channel 10, notes 108-119 sits above everything else on that channel in both
--- rigs: the JV-map kit (0-9, 60-80), metronome and count, the MPC sub (35-48).
+-- rigs: the JV-map kit (0-15, 60-80), metronome, the MPC lane (0-32: sub and
+-- kick 11-24, count 25-32).
 -- The X3 consumes these notes before they reach the MPC.
 --
 -- @kmap f k lyr = p \"kmap\" $ f $ harmonicState lyr k@   (BootTidal)
@@ -566,18 +606,19 @@ stateLead = 7/64
 -------------------------------------------------------------------------------
 
 -- |Point-query a chord selection pattern at a specific time.
--- Returns the chord index (0-indexed) active at time @t@.
--- Falls back to chord 0 if no events found.
-lookupChordAt :: Time -> Pattern Int -> Int
+-- Returns the chord index (0-indexed) active at time @t@, and Nothing in a
+-- rest of the selection: a bar in which no chord is selected, and nothing
+-- that follows the selection plays.
+lookupChordAt :: Time -> Pattern Int -> Maybe Int
 lookupChordAt = lookupChordWith Map.empty
 
 -- |'lookupChordAt' under a query's controller state, so a selection that a
 -- control drives (@over qlink4 [1 .. 8]@) is read where the control stands.
-lookupChordWith :: ValueMap -> Time -> Pattern Int -> Int
+lookupChordWith :: ValueMap -> Time -> Pattern Int -> Maybe Int
 lookupChordWith cs t cpat =
   case query cpat (State (Arc t (t + 1/10000000)) cs) of
-    []    -> 0
-    (e:_) -> value e
+    []    -> Nothing
+    (e:_) -> Just (value e)
 
 -- |Lookup a chord from a progression context by index with modulo wrap.
 -- Operates on the triad layer (the harmonic content).
@@ -590,16 +631,6 @@ lookupChord pc idx =
   in if len == 0
        then error "lookupChord: empty progression"
        else chords !! wrappedIdx
-
--- |Lookup progression (triad layer) as a pattern of voicings via 'A.flow'.
-lookupProgression :: PC.ProgressionContext -> Pattern Int -> Pattern [Int]
-lookupProgression pc idxPat =
-  let prog = PC.triadLayer pc
-      len = P.progLength prog
-      voicings = A.flow prog
-  in if len == 0
-       then silence
-       else fmap (\idx -> voicings !! (idx `mod` len)) idxPat
 
 -------------------------------------------------------------------------------
 -- Progression Overlap (Re-exports from Arranger)

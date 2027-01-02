@@ -112,15 +112,10 @@ spec = do
         in not (null f) && not (null t) ==>
              voiceLeadingCost f t == voiceLeadingCost t f
 
-    it "mixed-cardinality seam picks an optimal cyclic solution" $ do
-      -- DP result must be at least as cheap as BOTH known-good hand
-      -- solutions (common-tone-on-top and 7th-below-resolving shapes)
+    it "a mixed-cardinality seam holds all three common tones" $ do
+      -- flow minimises the cyclic cost together with its parallels against
+      -- the bass, so the claim is the shape of the seam and not a cost
       let dp = solveFlow [[0,4,7],[0,4,7,10],[5,9,0]]
-          commonTop  = [[12,16,19],[12,16,19,22],[12,17,21]]
-          seventhLow = [[12,16,19],[10,12,16,19],[9,12,17]]
-      cyclicCost dp `shouldSatisfy` (<= cyclicCost commonTop)
-      cyclicCost dp `shouldSatisfy` (<= cyclicCost seventhLow)
-      -- and the seam bar holds all three common tones
       take 3 (dp !! 1) `shouldBe` head dp
     
     describe "voiceLeadingCost with boundary crossings" $ do

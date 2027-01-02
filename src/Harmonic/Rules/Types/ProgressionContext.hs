@@ -25,6 +25,7 @@ module Harmonic.Rules.Types.ProgressionContext
   , liftPCSubst
   , normalizeFamily
   , pcSplice
+  , movementFrame
   ) where
 
 import Data.Sequence (Seq, (><))
@@ -158,10 +159,13 @@ mergeLayers sels pc =
 -- Per-bar intersection of all three layers. Bars whose intersection equals
 -- the T bar's own set pass the T bar through unchanged (the duplicated-layer
 -- degrade); on chordscale-derived gen\/genJ bars the intersection is the
--- chord tones the pentatonic keeps — an anchor-tone selection. Otherwise
--- the surviving tones are rooted by fifth orientation —
--- a dyad roots on the tone whose partner sits within a tritone above it, a
--- single hub tone roots on itself.
+-- chord tones the pentatonic keeps — an anchor-tone selection. The
+-- surviving tones are rooted on one of themselves, so the root brings
+-- nothing back in from outside the intersection: a dyad roots by fifth
+-- orientation (on the tone whose partner sits within a tritone above it),
+-- a single hub tone on itself, three or more on the T root when it
+-- survives and otherwise on the first survivor above the T bass. A bar
+-- with nothing in common has no pivot tones and plays T.
 pivotLayer :: ProgressionContext -> Progression
 pivotLayer pc =
   let ts = Prog.unProgression (triadLayer pc)
@@ -170,14 +174,16 @@ pivotLayer pc =
       pivotBar tBar sBar mBar =
         let common = [ p | p <- barAbsPCs tBar
                          , p `elem` barAbsPCs sBar, p `elem` barAbsPCs mBar ]
-        in if length common == length (barAbsPCs tBar)
+        in if null common || length common == length (barAbsPCs tBar)
              then tBar
              else barFromPCs (anchorOn tBar common) common
       anchorOn tBar common =
-        let root = case common of
-              [a, b] -> if (b - a) `mod` 12 <= 6 then a else b
-              [a]    -> a
-              _      -> P.unPitchClass (P.pitchClass (H.stateCadenceRoot tBar))
+        let tRoot = P.unPitchClass (P.pitchClass (H.stateCadenceRoot tBar))
+            root = case common of
+              [a, b]                        -> if (b - a) `mod` 12 <= 6 then a else b
+              (a : _) | tRoot `elem` common -> tRoot
+                      | otherwise           -> a
+              []                            -> tRoot
         in tBar { H.stateCadenceRoot =
                     H.enharmonicFunc (H.stateSpelling tBar) (P.mkPitchClass root) }
   in Progression (Seq.zipWith3 pivotBar ts ss ms)
@@ -270,11 +276,10 @@ normalizeFamily pc
 
 instance Semigroup ProgressionContext where
   a <> b
-    -- The empty context is a true identity: fuse of a singleton or pair
-    -- must not meet-downgrade against mempty (Monoid law; Seq's Eq
-    -- rejects on length in O(1) so the check is cheap).
-    | a == mempty = b
-    | b == mempty = a
+    -- A context with no bars is an identity whatever family it carries: it
+    -- contributes nothing, so it must not meet-downgrade the other side.
+    | pcLength a == 0 = b
+    | pcLength b == 0 = a
     | otherwise = normalizeFamily ProgressionContext
         { triadLayer   = triadLayer  a <> triadLayer  b
         , strataLayer  = strataLayer a <> strataLayer b
@@ -287,6 +292,14 @@ instance Semigroup ProgressionContext where
 
 instance Monoid ProgressionContext where
   mempty = ProgressionContext mempty mempty mempty Nothing FTriad
+
+-- |The frame a context's movements are measured in: bass motion for the
+-- jazz family, whose graph keys each change on its notated bass; harmonic
+-- root motion for every other.
+movementFrame :: ProgressionContext -> H.MovementFrame
+movementFrame pc = case pcFamily pc of
+  FJazz -> H.BassMotion
+  _     -> H.RootMotion
 
 -- |Splice a range of bars within a 'ProgressionContext', replacing the
 -- triad \/ strata \/ mode layers and the 'pcProvenance' sequence in lockstep.
@@ -309,7 +322,7 @@ instance Monoid ProgressionContext where
 -- has length equal to the range size.
 pcSplice :: ProgressionContext -> Int -> Int -> ProgressionContext -> ProgressionContext
 pcSplice src start end ins =
-  let triad' = Prog.spliceProgression
+  let triad' = Prog.spliceProgression (movementFrame src)
                  (triadLayer src) start end
                  (toList (Prog.unProgression (triadLayer ins)))
       strata' = Progression
@@ -323,7 +336,7 @@ pcSplice src start end ins =
       prov'   = case (pcProvenance src, pcProvenance ins) of
                   (Just s, Just i) -> Just (spliceSeq s start end i)
                   _                -> Nothing
-  in ProgressionContext triad' strata' mode' prov' (pcFamily src)
+  in normalizeFamily (ProgressionContext triad' strata' mode' prov' (pcFamily src))
 
 -- |Plain sequence splice with 1-indexed wrap-aware semantics. Mirrors the
 -- geometry of 'Prog.spliceProgression' but without movement-fix

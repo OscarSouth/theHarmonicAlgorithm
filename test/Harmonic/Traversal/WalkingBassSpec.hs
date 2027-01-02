@@ -4,14 +4,18 @@
 --
 -- Invariants covered:
 --
---   Shape and determinism
+--   Shape
 --     * walkLine produces nBars rows of beatsPerBar columns
 --     * Degenerate input: empty progression -> []
---     * Same (voiceFn, progression) -> identical output
 --
 --   Voice-function wiring (beat 1 is a hard invariant)
 --     * Beat 0 PC equals the voice function's output PC for every bar
 --     * Holds for both 'fund' (harmonic root) and 'root' (bass, slash-aware)
+--
+--   Inverted bars
+--     * Passes 2 and 3 price from the harmonic root (C in C/E and C/G),
+--       in the classical and the strata walk; beat 1 stays the voice
+--       function's pitch class
 --
 --   Beat-3 consonance ranking
 --     * Beat 3 is always a chord tone
@@ -25,7 +29,6 @@
 --     * Diatonic progressions yield moderate entropy (<= 0.35)
 --     * Tritone-heavy progressions yield high entropy (>= 0.50)
 --     * Tritone entropy strictly exceeds diatonic entropy
---     * Deterministic: same progression -> same entropy
 --
 --   Repeat rate sensitivity to progression character
 --     * Diatonic progressions show connector repeat rate in a loose band
@@ -200,11 +203,6 @@ spec = do
       let ns = concat (walkLine fund prog8)
       all (\n -> n >= lowestMidi && n <= highestMidi) ns `shouldBe` True
 
-  describe "determinism" $ do
-
-    it "same voiceFn + progression produces identical lines" $ do
-      walkLine fund prog8 `shouldBe` walkLine fund prog8
-
   describe "beat 3 (chord-tone re-anchor)" $ do
 
     it "beat 3 of every bar is a chord tone of that bar" $ do
@@ -250,9 +248,6 @@ spec = do
       all id (zipWith ok bars line) `shouldBe` True
 
   describe "progressionEntropy" $ do
-
-    it "is deterministic for a given progression" $ do
-      progressionEntropy prog8 `shouldBe` progressionEntropy prog8
 
     it "is moderate (<= 0.35) for a diatonic progression" $ do
       progressionEntropy prog4 `shouldSatisfy` (<= 0.35)
@@ -485,6 +480,14 @@ spec = do
           b1pcs = map ((`mod` 12) . head) (walkLine fund vamp)
       b1pcs `shouldBe` [0, 7, 0, 7]
 
+    it "a chord held from an arrival alternates from its second bar, as generated progressions store it" $ do
+      -- the first statement keeps the movement it arrived by; the held bars are pedals
+      let arrive = mkCadenceStatePCs C (toMovement (mkPitchClass 7) (mkPitchClass 0)) [0,3,7,10]
+          held   = mkCS C [0,3,7,10]
+          vamp   = fromCadenceStates [arrive, held, held, held]
+          b1pcs  = map ((`mod` 12) . head) (walkLine fund vamp)
+      b1pcs `shouldBe` [0, 7, 0, 7]
+
     it "distinct-chord progressions never substitute the P5 on beat 1" $ do
       let b1pcs = map ((`mod` 12) . head) (walkLine fund prog8)
           roots = map fundPCOf (toList (unProgression prog8))
@@ -554,10 +557,6 @@ spec = do
                       (\x -> x >= lowestMidi && x <= highestMidi)) bar)
             line
 
-    it "is deterministic" $
-      walkLineP fund progGenP genPChromas
-        `shouldBe` walkLineP fund progGenP genPChromas
-
     it "falls back to walkLine when the chromas list length mismatches" $
       walkLineP fund progGenP [] `shouldBe` walkLine fund progGenP
 
@@ -602,6 +601,17 @@ spec = do
         progAlt = fromCadenceStates         -- A7alt A7alt Dm9 Dm9
           [ mkCS A [0,1,4,8,10], mkCS A [0,1,4,8,10]
           , mkCS D [0,2,3,7,10], mkCS D [0,2,3,7,10] ]
+
+    it "a held slash bar alternates onto the chord's own fifth, not a fifth above the slash bass" $ do
+      -- C over G twice, then C7 over E twice, as the jazz walk stores them:
+      -- intervals above the slash bass. The fifth of C is G, the bass of the
+      -- first pair and the alternative for the second. Read from the bass,
+      -- the alternatives would be D and Bb.
+      let slashes = fromCadenceStates
+            [ mkCS G [0,5,9], mkCS G [0,5,9], mkCS E [0,3,6,8], mkCS E [0,3,6,8] ]
+          anchored = [ J.anchoredBassVocab [ unPitchClass iv | iv <- cadenceIntervals (stateCadence cs) ]
+                     | cs <- toList (unProgression slashes) ]
+      map ((`mod` 12) . head) (walkLineJ root slashes anchored) `shouldBe` [7, 7, 4, 7]
 
     it "a duplicate-run 13th chord alternates onto the RESTORED fifth" $ do
       let line  = walkJ prog13
@@ -677,6 +687,66 @@ spec = do
       -- and the natural 5 the chord does not contain never appears there
       [ ivAt i k | i <- [0, 1], k <- [0, 2] ] `shouldSatisfy` notElem 7
 
+
+  describe "inverted bars price from the harmonic root" $ do
+
+    -- C/E is stored on E as [0,3,8] and C/G on G as [0,5,9]; their root
+    -- is C and their fifth G. Bar 2 of each fixture is the inverted bar.
+    let cE = mkCS E [0,3,8]
+        cG = mkCS G [0,5,9]
+        gB = mkCS B [0,3,8]
+        pcAt l bar beat = (l !! bar !! beat) `mod` 12
+        withRoot  = fromCadenceStates [mkCS C [0,4,7], cE, mkCS F [0,4,7], mkCS G [0,4,7]]
+        withFifth = fromCadenceStates [mkCS C [0,4,7], cG, mkCS F [0,4,7], mkCS G [0,4,7]]
+        toD       = fromCadenceStates [mkCS F [0,4,7], cE, mkCS D [0,3,7], mkCS G [0,4,7]]
+        toA       = fromCadenceStates [mkCS C [0,4,7], gB, mkCS A [0,3,7], mkCS F [0,4,7]]
+        -- the strata walk over the same bars, each bar's stratum the
+        -- major pentatonic on its root, all in C major
+        chromasOn = map (\r -> ChromaSources (absSetT r [0,2,4,7,9]) (absSetT 0 [0,2,4,5,7,9,11]))
+
+    it "beat 1 stays the voice function's pitch class on inverted bars" $
+      mapM_ (\p -> do
+               map (`mod` 12) (concatMap (take 1) (walkLine fund p)) `shouldBe` concatMap (take 1) (fund p)
+               map (`mod` 12) (concatMap (take 1) (walkLine root p)) `shouldBe` concatMap (take 1) (root p))
+            [withRoot, withFifth, toD, toA]
+
+    it "beat 3 of a C/G bar takes E as the chord's third, not as a sixth above the bass" $
+      pcAt (walkLine root withFifth) 1 2 `shouldBe` 4
+
+    it "the bass of a C/E bar, its third, does not take the beat-4 bonus kept for root and fifth" $ do
+      pcAt (walkLine fund withRoot) 1 3 `shouldNotBe` 4
+      pcAt (walkLine root withRoot) 1 3 `shouldNotBe` 4
+
+    it "beat 4 approaches the next bar from the harmonic root, a tone away" $ do
+      -- C/E into D minor: C, not E, leads in
+      pcAt (walkLine fund toD) 1 3 `shouldBe` 0
+      pcAt (walkLine root toD) 1 3 `shouldBe` 0
+      -- G/B into A minor: G, not B, leads in
+      pcAt (walkLine fund toA) 1 3 `shouldBe` 7
+      pcAt (walkLine root toA) 1 3 `shouldBe` 7
+
+    it "the strata walk approaches from the harmonic root too" $ do
+      pcAt (walkLineP fund toD (chromasOn [5, 0, 5, 7])) 1 3 `shouldBe` 0
+      pcAt (walkLineP root toD (chromasOn [5, 0, 5, 7])) 1 3 `shouldBe` 0
+      pcAt (walkLineP fund toA (chromasOn [0, 7, 0, 5])) 1 3 `shouldBe` 7
+      pcAt (walkLineP root toA (chromasOn [0, 7, 0, 5])) 1 3 `shouldBe` 7
+
+  describe "declared palettes (walkLineDynWith)" $ do
+
+    it "the analysis's own palettes, or none, walk exactly walkLine" $
+      mapM_ (\p -> do
+               walkLineDynWith (Just (V.toList (KA.barPalettes p))) Nothing fund p `shouldBe` walkLine fund p
+               walkLineDynWith Nothing Nothing root p `shouldBe` walkLine root p)
+            [prog4, prog8, progGoldGen, progDmG]
+
+    it "a declared mode chooses the passing tone: C down to A through B-flat in D aeolian, B in D dorian" $ do
+      -- Dm | G | F | A: beat 3 of the F bar is C, the next bar enters on A,
+      -- and the minor third between them is filled by the mode's sixth.
+      let p     = fromCadenceStates [mkCS D [0,3,7], mkCS G [0,4,7], mkCS F [0,4,7], mkCS A [0,4,7]]
+          in4 m = replicate 4 (absSetT 2 m)
+          b4 m  = (walkLineDynWith (Just (in4 m)) Nothing fund p !! 2 !! 3) `mod` 12
+      b4 [0,2,3,5,7,8,10] `shouldBe` 10
+      b4 [0,2,3,5,7,9,10] `shouldBe` 11
 
   describe "golden lines (one fixture per generation family)" $ do
 

@@ -50,28 +50,6 @@ be offline for a dump, so the script stops the container and restarts it via a t
 
 ---
 
-## midi2score.py
-
-A transcription aid for score-mode pieces. When the notation already exists as a Standard
-MIDI File (a LilyPond or MuseScore render of an edition), it writes the notes out as
-score-mode text so they do not have to be typed.
-
-```bash
-python3 -I scripts/midi2score.py piece.mid --blocks 1-16,17-46 --mark pp
-```
-
-Output is `bars` blocks ready to paste into a piece: each requested range is cut at every
-bar line no note is held across (one bar per block, or the run of bars a tie joins), with one
-single-line pattern literal per voice, so the file reads down the page in time and the
-editor's event highlighting follows it. The report on stderr lists the bar count, time
-signatures, tempos, range, every dropped note and any tie that crosses the end of a requested
-range. Dynamics and tempo are not written: read them from the print.
-
-Pure Python, no dependencies. The conversion rules are in the script's docstring
-(`--help` prints them).
-
----
-
 ## install-macos.sh, install-linux.sh
 
 Machine setup: one idempotent script per platform, the same eleven steps in each
@@ -83,10 +61,11 @@ packages and never edit shell files. `documents/PORTING_NOTES.md` records what e
 port found.
 
 `pulsar-apply-patches` re-applies the local edits to the tidalcycles and atom-hydra
-packages that `ppm install` wipes (step 7); `pulsar_config.py` writes the `tidalcycles:`
+packages that `ppm install` wipes (step 7; `--check` names the missing ones and writes
+nothing); `pulsar_config.py` writes the `tidalcycles:`
 settings into `~/.pulsar/config.cson` and copies every other line through unchanged
 (step 8); `tidal-monitor/listener.py` is the console mirror and bar panel on
-127.0.0.1:5000, started by `livecode` on Linux.
+127.0.0.1:5151, started by `livecode` on Linux.
 
 ## ci/
 
@@ -96,9 +75,10 @@ a failure is reproducible on your machine, not only in a runner.
 | script | what it guards |
 |---|---|
 | `check_guide.py` | Type-checks every code block in `live/USER_GUIDE.tidal` against the real library |
-| `check_corpus.py` | Type-checks a fixed list of performance files (catalogues, drum patterns, `live/examples/`, and `live/local` files when present) against the real library, block by block, without evaluating them |
+| `check_corpus.py` | Type-checks a fixed list of performance files (catalogues, drum patterns, `live/examples/`, and `live/local` files when present) against the real library, block by block, without evaluating them. A parse error, a type error or a name no checked file binds fails, named by file and block; a missing tracked file is an error |
+| `check_alternatives.py` | Switches in every commented alternative of `live/USER_GUIDE.tidal` and `live/examples/`, one at a time, and type-checks the result through the same session |
 | `check_lockstep.py` | `USER_GUIDE.md` and `live/USER_GUIDE.tidal` agree section for section and example for example, and every code block on the page is in the file; `--videos` lists the examples still waiting for a clip |
-| `check_snippets.py` | The prefix index in `USER_GUIDE.md` matches `live/system/pulsar/snippets.cson` |
+| `check_snippets.py` | The prefix index in `USER_GUIDE.md` matches `live/system/pulsar/snippets.cson`, and no snippet body holds a `$name` that Pulsar would expand to nothing |
 | `check_links.py` | Relative links in the public docs resolve to **tracked** files |
 | `check_haddock.py` | Haddock coverage and markup baselines from the documentation pass |
 | `extract_guide_blocks.py` | Helper for `check_guide.py`; also useful standalone for inspecting the payload |
@@ -108,7 +88,7 @@ a failure is reproducible on your machine, not only in a runner.
 Run them all:
 
 ```bash
-for s in lockstep snippets links guide corpus haddock; do python3 scripts/ci/check_$s.py; done
+for s in lockstep snippets links guide corpus alternatives haddock; do python3 scripts/ci/check_$s.py; done
 ```
 
 ### How check_guide.py works

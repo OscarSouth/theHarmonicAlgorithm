@@ -87,6 +87,9 @@ defaultGenConfig = GenConfig
   -- attempts (fallback-driven or tritone-leap runs), keeping
   -- 'attempt 3 12' reliable. Tune with the 'viability' modifier.
   , _gcViabilityFloor = 0.5
+  , _gcNotes       = []
+  , _gcSource      = Nothing
+  , _gcSeekSplit   = Nothing
   }
   where
     defaultCue = do
@@ -185,10 +188,13 @@ genJ'' = genJ { _gcVerbosity = Verbose }
 -- triads (with a printed notice), so the result re-infers as mixed
 -- material rather than pretending the fusion family still exists.
 --
--- * @pcProvenance = Just _@ — strata-aware path: regenerates all three
---   layers + provenance in lockstep, with one-step lookahead at the
---   @e → e+1@ seam to keep the spliced bar sequence walk-graph valid
---   under 'Harmonic.Framework.Builder.Strata.allowedNext'.
+-- * 'PC.FStrata' (genP source, which always carries its provenance) —
+--   strata-aware path: regenerates the triad and strata layers and the
+--   provenance in lockstep, with one-step lookahead at the @e → e+1@ seam
+--   to keep the spliced bar sequence walk-graph valid under
+--   'Harmonic.Framework.Builder.Strata.allowedNext', then works out the
+--   mode layer again over the whole spliced walk (a kept bar beside the
+--   new ones may take another mode; its chord and strata stay).
 -- * 'PC.FPoly' (genE source) — polytonal path: regenerates the foundation
 --   range plus both partner chains, seeded from the kept partner bars
 --   before the range; the S\/M labelling of the source is preserved
@@ -200,16 +206,20 @@ genJ'' = genJ { _gcVerbosity = Verbose }
 --   notice (hand-mixed material is the human aberration channel; regen
 --   does not amplify it).
 --
+-- The regeneration is a run of its own: a progression does not carry the
+-- context it was made under, so chain 'tonal' again to keep the new bars in
+-- the source's key.
+--
 -- @s' <- seek "*" $ entropy 0.3 $ genFrom s 2 3@
 -- @s' <- seek "*" $ cue start $ genFrom s 2 3    -- override inferred cue@
--- @s' <- seek "*" $ len 6 $ genFrom s 2 3        -- expand range@
+-- @s' <- seek "*" $ len 6 $ genFrom s 2 3        -- six bars from bar 2 (never more than the source holds)@
 -- @s' <- seek "*" $ genFrom'  s 2 3              -- Standard per-step trace@
 -- @s' <- seek "*" $ genFrom'' s 2 3              -- Verbose trace (+ scoreboard with 'attempt')@
 genFrom :: PC.ProgressionContext -> Int -> Int -> GenConfig
 genFrom pc s e = defaultGenConfig
   { _gcCue  = inferCue
   , _gcLen  = rSize
-  , _gcMode = case PC.pcFamily pc of
+  , _gcMode = inRange `seq` case PC.pcFamily pc of
       PC.FStrata -> FromProgPC pc s e
       PC.FJazz   -> FromProgJ pc s e
       PC.FPoly   -> FromProgPoly pc s e
@@ -223,11 +233,25 @@ genFrom pc s e = defaultGenConfig
     n = if n0 == 0
           then error "genFrom: source progression is empty (a failed generation?) — nothing to regenerate"
           else n0
+    -- A bar number outside the progression is a slip of the hand, and the
+    -- splice would quietly reshape the progression around it.
+    inRange
+      | all (\b -> b >= 1 && b <= n) [s, e] = ()
+      | otherwise = error ("genFrom: bars " ++ show s ++ " to " ++ show e
+                           ++ " are not all within the progression (1 to " ++ show n ++ ")")
     rSize = if s <= e then e - s + 1 else n - s + 1 + e
     cuePos = ((s - 2) `mod` n) + 1  -- 1-indexed, wraps to N when s=1
-    inferCue = case Prog.getCadenceState triad cuePos of
-      Just cs -> pure cs
-      Nothing -> _gcCue defaultGenConfig
+    barAt i = Prog.getCadenceState triad (((i - 1) `mod` n) + 1)
+    -- The cue is the bar before the range, keyed by the motion that
+    -- reaches it in the loop, where the last bar leads into the first.
+    -- The movement it stores need not be that: bar 1 keeps the movement
+    -- of the cue the progression began from, and a combinator (rotate,
+    -- fuse, fromChords) leaves movements that describe another order.
+    inferCue = case (barAt cuePos, barAt (cuePos - 1)) of
+      (Just cs, Just before) ->
+        pure cs { H.stateCadence = (H.stateCadence cs)
+                    { H.cadenceMovement = H.movementBetween (PC.movementFrame pc) before cs } }
+      _ -> _gcCue defaultGenConfig
 
 -- |Standard-verbosity alias of 'genFrom'. Mirrors @gen'@, @genP'@ and @genI'@.
 genFrom' :: PC.ProgressionContext -> Int -> Int -> GenConfig
@@ -320,17 +344,29 @@ tonal ctx gc = gc { _gcTonal = ctx }
 -- so '_gcLen' doesn't need to be set explicitly; 'len' applied later clears the
 -- override (last-writer-wins).
 --
+-- The entries count the bars the call writes. A fresh progression's first
+-- bar is placed by the gen label and its tristrata, so the first entry
+-- should be that bar's own position; under 'genFrom' the first entry is
+-- the first regenerated bar.
+--
 -- @s <- seek "none" $ relStrata "1 1 2 2 3 3" $ genVI@  -- 6 bars
 relStrata :: String -> GenConfig -> GenConfig
 relStrata s gc =
   let ns = Sc.parseRelStrata s
   in gc { _gcRelStrata = Just ns
         , _gcLenOverride = if null ns then Nothing else Just (length ns)
+        , _gcNotes = _gcNotes gc ++
+            [ "⚠ relStrata: '" ++ t ++ "' is not a position (1, 2 or 3) — left out of the pattern"
+            | t <- Sc.relStrataRejects s ]
         }
 
 -- |Per-bar absolute strata label across all tristratas. Elements are Roman
 -- numerals @I..XI@ cycling circularly. Sets '_gcLenOverride' to the parsed
 -- list length.
+--
+-- The entries count the bars the call writes. A fresh progression's first
+-- bar is the gen label's strata, so the first entry should name it; under
+-- 'genFrom' the first entry is the first regenerated bar.
 --
 -- @s <- seek "none" $ absStrata "I V X" $ genI@  -- 3 bars
 absStrata :: String -> GenConfig -> GenConfig
@@ -338,24 +374,30 @@ absStrata s gc =
   let ss = Sc.parseAbsStrata s
   in gc { _gcAbsStrata = Just ss
         , _gcLenOverride = if null ss then Nothing else Just (length ss)
+        , _gcNotes = _gcNotes gc ++
+            [ "⚠ absStrata: '" ++ t ++ "' is not a strata (I to XI) — left out of the pattern"
+            | t <- Sc.absStrataRejects s ]
         }
 
--- |Override the same-strata continuity boost multiplier. Values below 1.0
--- favour candidates whose strata matches the previous bar's. Default 0.90.
--- Pass 1.0 to disable the bias.
+-- |How far the strata walk leans toward staying on the strata of the bar
+-- before. The three boosts are multipliers on what a candidate strata
+-- costs, and a candidate is drawn in inverse proportion to its cost: a
+-- value below 1.0 leans toward it (0.5 doubles its weight against the
+-- other candidates), 1.0 is no lean, above 1.0 leans away. A value is
+-- held between 0.01 and 100. Default 0.90.
 --
--- @s <- seek "none" $ sameBoost 0.5 $ genVI@  -- strong same-strata pull
+-- @s <- seek "none" $ sameBoost 0.5 $ genVI@  -- staying weighs twice as much
 sameBoost :: Double -> GenConfig -> GenConfig
 sameBoost x gc = gc { _gcBoostSame = x }
 
--- |Override the flip-flop boost multiplier (candidates matching the
--- grandparent strata when the current /= previous). Default 0.80.
+-- |How far the strata walk leans toward returning to the strata of two
+-- bars before, so that two strata alternate. Default 0.80.
 flipBoost :: Double -> GenConfig -> GenConfig
 flipBoost x gc = gc { _gcBoostFlip = x }
 
--- |Override the same-tristrata continuity boost multiplier. Values below
--- 1.0 favour candidates whose active tristrata matches the previous bar's.
--- Default 0.70 (strongest of the three).
+-- |How far the strata walk leans toward keeping the tristrata of the bar
+-- before, where every strata it holds leads on to others. Default 0.70,
+-- the strongest of the three.
 triBoost :: Double -> GenConfig -> GenConfig
 triBoost x gc = gc { _gcBoostTri = x }
 

@@ -5,23 +5,36 @@
 # WHY THIS EXISTS: `ppm install` replaces a package's whole directory, so any local change is silently lost on every upgrade -- and the
 # feature just stops working with no error. Run this after any plugin upgrade.
 #
+#   scripts/pulsar-apply-patches           apply every patch
+#   scripts/pulsar-apply-patches --check   report which are missing, write nothing,
+#                                          exit 1 if any would change
+#
+# Each patch runs on its own: one whose anchor has moved is reported and the
+# others still apply, and the script exits 1 at the end.
+#
 # PATCH: console-view.js -> POST every console line to the tidal-monitor
-# (scripts/tidal-monitor/listener.py, Flask on :5000). In-progress work and
+# (scripts/tidal-monitor/listener.py, Flask on MONITOR_PORT below). In-progress work and
 # is fundamental to the rig; it is NOT obsolete. The fetch is fire-and-forget
 # and swallows its own errors, so the editor is unaffected when the listener
 # is not running.
-set -e
+CHECK=0
+[ "${1:-}" = "--check" ] && CHECK=1
+FAILED=0
 F=~/.pulsar/packages/tidalcycles/lib/console-view.js
-[ -f "$F" ] || { echo "tidalcycles package not found"; exit 1; }
+if [ ! -f "$F" ]; then
+  echo "  console-view.js: tidalcycles package not found"
+  FAILED=1
+else
 
 # Normalise, then apply. Stripping every remnant before applying makes this
 # converge from any prior state -- pristine, patched, or partially reverted --
 # where a presence check alone matches a leftover call site in a half-patched
 # file and skips the edit.
-python3 - "$F" <<'PY'
+python3 - "$F" "$CHECK" <<'PY' || FAILED=1
 import re, sys
 
 p = sys.argv[1]
+CHECK = sys.argv[2] == "1"
 s = open(p).read()
 
 # Markers this patch writes. The legacy entries let a re-run strip a patch
@@ -35,13 +48,18 @@ LOGTEXT     = "  logText(text, error) {"
 ANCHOR      = "  logText(text, error) {\n    if (!text) return;\n"
 CALL        = "\n    // mirror to the tidal-monitor\n    this.sendToListener(text);\n"
 
+# The listener's port, as scripts/tidal-monitor/listener.py binds it. The
+# address is 127.0.0.1 and not localhost, which may resolve to ::1, where the
+# listener is not.
+MONITOR_PORT = 5151
+
 METHOD = """  // --- tidal-monitor bridge (local patch; see scripts/pulsar-apply-patches)
-  // Mirrors the plugin console to scripts/tidal-monitor/listener.py (Flask, :5000).
+  // Mirrors the plugin console to scripts/tidal-monitor/listener.py (Flask, :MONITOR_PORT).
   // Fire-and-forget: failures are swallowed so a stopped listener never
   // disturbs the editor or a live set.
   async sendToListener(text) {
       try {
-          await fetch('http://localhost:5000/tidalcycles', {
+          await fetch('http://127.0.0.1:MONITOR_PORT/tidalcycles', {
               method: 'POST',
               headers: {
                   'Content-Type': 'application/json',
@@ -54,6 +72,8 @@ METHOD = """  // --- tidal-monitor bridge (local patch; see scripts/pulsar-apply
   }
 
 """
+
+METHOD = METHOD.replace("MONITOR_PORT", str(MONITOR_PORT))
 
 original = s
 
@@ -84,11 +104,14 @@ if n != 1:
 out = s.replace(ANCHOR, METHOD + ANCHOR + CALL)
 if out == original:
     print("  console-view.js: listener patch already correct")
+elif CHECK:
+    sys.exit("  console-view.js: listener patch missing or out of date")
 else:
     open(p, "w").write(out)
     print("  console-view.js: listener patch %s"
           % ("re-applied" if "sendToListener" in original else "applied"))
 PY
+fi
 
 # PATCH: tidalcycles event-highlighter.js, three changes.
 #
@@ -106,9 +129,14 @@ PY
 #    sounding before the session's first literal (tempo, then runSync) causes.
 # 3. The highlight is a white underline, as ha-cues marks a word in play.
 E=~/.pulsar/packages/tidalcycles/lib/event-highlighter.js
-python3 - "$E" <<'PY3'
+if [ ! -f "$E" ]; then
+  echo "  event-highlighter.js: not found -- the tidalcycles plugin must be 4.1.3 or later"
+  FAILED=1
+else
+python3 - "$E" "$CHECK" <<'PY3' || FAILED=1
 import sys
 p = sys.argv[1]
+CHECK = sys.argv[2] == "1"
 s = open(p).read()
 original = s
 
@@ -147,10 +175,27 @@ for name, pristine, patched in EDITS:
 
 if s == original:
     print("  event-highlighter.js: highlight patches already correct")
+elif CHECK:
+    sys.exit("  event-highlighter.js: highlight patches missing or out of date")
 else:
     open(p, "w").write(s)
     print("  event-highlighter.js: highlight patches applied")
 PY3
+fi
+
+# CHECK, no edit: tidalcycles line-processor.js. The plugin leaves a literal
+# unrewritten when the text before it matches exceptedFunctionPatterns, and
+# `warp "…"` literals match only through its `p\s.*$` arm (the `p ` that ends
+# `warp `). ha-cues' selection-step cue reads warp literals on row 1, which
+# holds only while they stay unrewritten, so a changed rule is reported here.
+# Nothing is written and the exit status is unaffected.
+L=~/.pulsar/packages/tidalcycles/lib/line-processor.js
+if [ -f "$L" ] && grep -qF 'return /numerals\s*=.*$|p\s.*$|^\s*:/;' "$L"; then
+  echo "  line-processor.js: warp literals still left unrewritten"
+elif [ -f "$L" ]; then
+  echo "  !! line-processor.js: exceptedFunctionPatterns has changed -- the ha-cues"
+  echo "     warp cue depends on warp literals staying unrewritten; check it still lights"
+fi
 
 # PATCH: atom-hydra main.js, two edits.
 #
@@ -166,9 +211,10 @@ PY3
 #    throws "range is not defined" before evaluating anything.
 H=~/.pulsar/packages/atom-hydra/lib/main.js
 if [ -f "$H" ]; then
-python3 - "$H" <<'PY2'
+python3 - "$H" "$CHECK" <<'PY2' || FAILED=1
 import sys
 p = sys.argv[1]
+CHECK = sys.argv[2] == "1"
 s = open(p).read()
 original = s
 
@@ -195,6 +241,8 @@ for name, pristine, patched in EDITS:
 
 if s == original:
     print("  atom-hydra main.js: fps/audio + evalCode patches already correct")
+elif CHECK:
+    sys.exit("  atom-hydra main.js: fps/audio + evalCode patches missing or out of date")
 else:
     open(p, "w").write(s)
     print("  atom-hydra main.js: fps/audio + evalCode patches applied")
@@ -202,3 +250,5 @@ PY2
 else
   echo "  atom-hydra not installed - skipping"
 fi
+
+exit "$FAILED"

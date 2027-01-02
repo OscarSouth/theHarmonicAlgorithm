@@ -29,50 +29,24 @@
 //   order      the words at those offsets in `order = "…"`
 //
 // Following (`,follow` in a launcher; `launch` ends it) keeps each visible file
-// on the newest line to light: a `bars` block, or in a file with none a
-// section's head. The view moves and the cursor stays, so a key pressed in a
-// file brings its view back to the cursor, and any touch (key, click, wheel,
-// cursor) leaves that file alone until FOLLOW_AFTER has passed.
+// on the newest line to light: a score's `bars` block (the tempo map's rows
+// light and are not followed), or in a file with none a section's head. The
+// view moves and the cursor stays, so a key pressed in a file brings its view
+// back to the cursor. Any touch leaves that file alone for a while, and then
+// it is followed again: FOLLOW_AFTER for a key, a click or a move of the
+// cursor, FOLLOW_AFTER_SCROLL for the wheel or the scrollbar, which is reading
+// elsewhere. When the piece ends (`/ha/clear`) a file that following moved goes
+// back to its cursor; one the reader has touched since stays where it was put.
 
 const dgram = require('dgram');
 const { CompositeDisposable, Disposable, Range } = require('atom');
-const { pick } = require('./follow');
+const { pick, mapped } = require('./follow');
+const { CUES, read, cuesOf } = require('./osc');
 
 const PORT = 6014;
-const FOLLOW_AFTER = 2000;   // ms
+const FOLLOW_AFTER = 2000;          // ms
+const FOLLOW_AFTER_SCROLL = 5000;   // ms
 const BARS = /\bbars\s+(\d+)\s+(\d+)\b/g;
-
-// ---- OSC ------------------------------------------------------------------
-
-function oscString(buf, i) {
-  const end = buf.indexOf(0, i);
-  return [buf.toString('utf8', i, end), (Math.floor(end / 4) + 1) * 4];
-}
-
-function oscParse(buf) {
-  let [address, i] = oscString(buf, 0);
-  let tags;
-  [tags, i] = oscString(buf, i);
-  const args = [];
-  for (const t of tags.slice(1)) {
-    if (t === 'i') { args.push(buf.readInt32BE(i)); i += 4; }
-    else if (t === 'f') { args.push(buf.readFloatBE(i)); i += 4; }
-    else if (t === 's') { let v; [v, i] = oscString(buf, i); args.push(v); }
-    else return null;
-  }
-  return { address, args };
-}
-
-function cuesOf(args) {
-  const [bar, row, label, state, warp, order, sections] = args;
-  const words = (s) => s.split(' ').filter(Boolean);
-  return {
-    bar, row, label, state,
-    warp: words(warp).map(Number),
-    order: words(order).map((w) => w.split(':').map(Number)),
-    sections: words(sections),
-  };
-}
 
 // ---- reading the code -----------------------------------------------------
 
@@ -91,7 +65,7 @@ function codeOf(line) {
 // The extent of the word starting at column c.
 function wordAt(text, c) {
   let e = c;
-  while (e < text.length && /[0-9A-Za-z.\-:~]/.test(text[e])) e++;
+  while (e < text.length && /[0-9A-Za-z.\-:~%]/.test(text[e])) e++;
   return e > c ? [c, e] : null;
 }
 
@@ -159,7 +133,14 @@ module.exports = {
 
     this.socket = dgram.createSocket('udp4');
     this.socket.on('message', (buf) => this.receive(buf));
-    this.socket.on('error', (err) => console.error(`ha-cues: UDP ${PORT}: ${err.message}`));
+    // A port already taken (a second window, or a stale process) leaves this
+    // window's cues dark, so it is said where the reader sees it.
+    this.socket.on('error', (err) => {
+      console.error(`ha-cues: UDP ${PORT}: ${err.message}`);
+      if (err.code === 'EADDRINUSE') {
+        atom.notifications.addWarning(`ha-cues: UDP ${PORT} is taken, so this window shows no cues`);
+      }
+    });
     this.socket.bind(PORT, '127.0.0.1');
   },
 
@@ -173,11 +154,11 @@ module.exports = {
   },
 
   receive(buf) {
-    const msg = oscParse(buf);
+    const msg = read(buf);
     if (!msg) return;
     if (msg.address === '/ha/clear') this.cues = null;
-    else if (msg.address === '/ha/cues' && msg.args.length === 7) this.cues = cuesOf(msg.args);
-    else if (msg.address === '/ha/follow' && msg.args.length === 1) return this.follow(msg.args[0] === 1);
+    else if (msg.address === '/ha/cues' && msg.tags === CUES) this.cues = cuesOf(msg.args);
+    else if (msg.address === '/ha/follow' && msg.tags === 'i') return this.follow(msg.args[0] === 1);
     else return;
     this.schedule();
   },
@@ -218,7 +199,7 @@ module.exports = {
     this.clear();
     const cues = this.cues;
     this.setLabel(cues ? cues.label : '');
-    if (!cues) { for (const v of this.views.values()) { v.record = null; v.row = null; } return; }
+    if (!cues) { this.rest(); return; }
     const editors = this.visibleEditors().map((ed) => ({ ed, ...scan(ed) }));
 
     // the function names each sounding stream plays under, from every head on screen
@@ -234,7 +215,7 @@ module.exports = {
 
     for (const e of editors) {
       const { ed, lines, code, nodes, heads } = e;
-      const scored = code.some((c) => c.search(BARS) >= 0);   // a score is followed by its bars
+      const scored = code.some((c) => c.search(BARS) >= 0 && !mapped(c));   // a score is followed by its bars
       const targets = [];
       const line = (r, ...classes) => this.decorate(ed, new Range([r, 0], [r, 0]),
         ...classes.flatMap((cls) => [{ type: 'line', class: cls }, { type: 'line-number', class: cls }]));
@@ -270,7 +251,7 @@ module.exports = {
           for (const m of c.matchAll(BARS)) {
             if (+m[1] <= cues.bar && cues.bar <= +m[2]) {
               line(r, 'ha-cues-here');
-              targets.push({ row: r, text: lines[r] });
+              if (!mapped(c)) targets.push({ row: r, text: lines[r] });
               break;
             }
           }
@@ -307,35 +288,57 @@ module.exports = {
     }
   },
 
+  // Nothing is in play: the piece has ended or been stopped. A view that
+  // following moved, and the reader has not touched since, returns to its cursor.
+  rest() {
+    for (const [ed, v] of this.views) {
+      clearTimeout(v.timer);
+      v.record = null; v.row = null; v.key = null;
+      if (v.away) ed.scrollToCursorPosition({ center: true });
+      v.away = false;
+    }
+  },
+
   // What follow knows of an editor: the lines in play there (record), the row
-  // to show, when it was last touched, and whether its view has left its cursor.
+  // to show, until when the file is the reader's (free), and whether following
+  // has moved its view off its cursor (away).
   view(editor) {
     let v = this.views.get(editor);
     if (v) return v;
-    v = { record: null, key: null, row: null, touched: 0, timer: null, away: false, subs: new CompositeDisposable() };
+    v = { record: null, key: null, row: null, free: 0, timer: null, away: false, subs: new CompositeDisposable() };
     this.views.set(editor, v);
     const el = editor.getElement();
-    const touch = (e) => this.touch(editor, e.type === 'keydown');
+    const touch = (e) => this.touch(editor, e.type === 'keydown', FOLLOW_AFTER);
     const key = (e) => { if (!['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) touch(e); };
+    // The wheel is heard by the name the editor itself scrolls by. A `wheel`
+    // listener here would silence the editor's: Chromium gives a `mousewheel`
+    // listener its turn only on an element that has no `wheel` listener.
+    const wheel = () => this.touch(editor, false, FOLLOW_AFTER_SCROLL);
+    // a press on a scrollbar is a scroll, like the wheel
+    const press = (e) => {
+      if (e.target.closest && e.target.closest('.vertical-scrollbar, .horizontal-scrollbar')) wheel();
+      else touch(e);
+    };
     el.addEventListener('keydown', key, true);
-    el.addEventListener('mousedown', touch, true);
-    el.addEventListener('wheel', touch, { passive: true });
+    el.addEventListener('mousedown', press, true);
+    el.addEventListener('mousewheel', wheel, { passive: true });
     v.subs.add(
       new Disposable(() => {
         el.removeEventListener('keydown', key, true);
-        el.removeEventListener('mousedown', touch, true);
-        el.removeEventListener('wheel', touch);
+        el.removeEventListener('mousedown', press, true);
+        el.removeEventListener('mousewheel', wheel);
         clearTimeout(v.timer);
       }),
-      editor.onDidChangeCursorPosition(() => this.touch(editor, false)),
+      editor.onDidChangeCursorPosition(() => this.touch(editor, false, FOLLOW_AFTER)),
       editor.onDidDestroy(() => { v.subs.dispose(); this.views.delete(editor); }));
     return v;
   },
 
-  touch(editor, key) {
+  // The reader's hand is on the file: it is theirs for `pause` ms more.
+  touch(editor, key, pause) {
     const v = this.views.get(editor);
     if (!v) return;
-    v.touched = Date.now();
+    v.free = Math.max(v.free, Date.now() + pause);
     if (key && v.away && !this.cursorShows(editor)) editor.scrollToCursorPosition({ center: true });
     v.away = false;
     if (this.following) this.settle(editor);
@@ -363,7 +366,7 @@ module.exports = {
     if (!v) return;
     clearTimeout(v.timer);
     if (!this.following || v.row === null) return;
-    const wait = v.touched + FOLLOW_AFTER - Date.now();
+    const wait = v.free - Date.now();
     if (wait > 0) { v.timer = setTimeout(() => this.settle(editor), wait); return; }
     if (!this.visibleEditors().includes(editor)) return;
     const el = editor.getElement();

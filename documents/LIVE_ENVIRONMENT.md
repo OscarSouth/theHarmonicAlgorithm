@@ -4,7 +4,8 @@ This is the rig the project is written and performed on, written down — the ed
 boot chain, SuperCollider, the launcher, and the instruments behind the MIDI channels:
 the MPC programs, the AIRA units, the Moog and soft-synth channels. It is not a
 requirement and not a canonical setup — the library is ordinary TidalCycles code and will
-run from any editor, any boot file, any sound source. What genuinely has to be installed
+run from any editor, any boot file, any sound source behind a SuperDirt MIDI target named
+`thru` (every line plays through it; `live/superdirt_startup.scd` binds it). What genuinely has to be installed
 is short, and it lives in [README.md](../README.md) under `## Installation`.
 
 What earns a document is everything around that. A handful of these choices are
@@ -52,6 +53,34 @@ compete for it. They are not performed together:
 
 Only one is loaded at a time, so the maps overlap freely and nothing needs renumbering.
 
+### A second port
+
+A module on the interface and soft synths inside the Mac can be played in one session,
+each with all sixteen channels. Where the IAC bus (`IAC Driver Bus 1`) is present beside
+the port bound first, SuperCollider takes it as a second port, and a channel's block of
+sixteen names its port: 1 to 16 are the first, 17 to 32 the second. Every orchestral
+instrument, the MPC lane and any `# ch N` written so far are on the first.
+
+A line for the second port adds `syn` to its channel:
+
+```haskell
+let o = ch $ syn |+ 3                      -- channel 3 of the second port
+note "0 4 7" # ch (syn |+ 3) # legato 1    -- inside a chain it keeps its brackets
+```
+
+`syn` is the port, and a channel on it is a number added inside `ch`. With the `$` or
+the brackets left out, `ch syn |+ 3` reads as `(ch syn) |+ 3` and is refused when the
+pattern is sent; `# ch 3 |+ syn` does not type-check. A plain number past 16 is the same
+channel (`ch 19`). Where a machine has one port (no interface plugged in, or Linux, which
+has no IAC bus) the second block plays on it, so a piece written for the second port
+needs no change there. `hush` and `panic` silence both; MIDI clock, Start and Stop go to
+the first.
+
+Synths heard through audio buffers sound a little after a module on the wire.
+`portLag 1 0.015` holds the first port back 15 ms (`portLag 2 …` the second). Once the
+two meet on a beat the lag is kept in `live/local/ports.scd`, as `~portLag.(1, 0.015);`,
+which SuperCollider runs at every start.
+
 ### Studio rig channel map
 
 Every channel has exactly one owner. A block sets its channel with the `ch N` postfix; the
@@ -82,9 +111,19 @@ Device side: DFAM's MIDI-to-CV on 3/4/5, Mother-32 on 6, S-1 on 13, P-6 Auto/S.C
 (`hmnxPedalOff`) and sweeps all 16 via `allNotesOff`. The boot file binds `d01` to `d16` and
 `d1` to `d9` as streams with the IDs 1 to 16 and 101 to 109. An ID sets no channel and no
 orbit, so a pattern on one still names its own `# ch`.
-`launch` silences every stream but the MIDI clock, `hush` is `launch` plus the two pedal lifts
-and `allNotesOff`, and `panic` sends `allNotesOff`, lifts the pedals and stops every stream,
-the clock included.
+`launch` silences every stream but the MIDI clock, and `hush` is `launch` plus the two pedal
+lifts, the kick's lamp put out (CC 32 on 10) and `allNotesOff`. `hush'` stops every stream, the
+clock included, and so sends MIDI Stop: the hardware is not left running on a clock that has
+gone. It then lifts the pedals, puts the lamp out and closes the panel. `panic` is `hush'`
+followed by `allNotesOff`: the streams are silenced first, so nothing sounds again behind the
+notes-off.
+
+`p` asks a pattern for what it is about to play before it sends it. One that raises an error
+is refused at the prompt (`⚠ <stream> not sent: …`) and its stream keeps what it had; Tidal's
+own answer to an error met in play is to step every stream back, the clock among them. Each
+stream keeps its last three patterns, as far back as a transition reads. `solo` leaves the
+clock running: the streams that carry it (`transport`, `t`, the display clock and the count-in)
+are soloed with any stream and released with the last `unsolo`.
 
 ### The AIRA program
 
@@ -442,13 +481,17 @@ MPC note names count from C-2 = MIDI 0.
 | Silence (no sample) | 11 | B-2 |
 | `count` 1–8 (`kmpc`) | 25–32 | C#0–G#0 |
 
+`count` lights one pad per chord selected, 1 to 8; a selection past 8 lights the eighth.
+
 Sub pitches are normalised from the progression's harmonic root pitch class: `pitch_class + 12`. The layout is the same on both rigs: it sits below the NanoSynth's kit (which answers from 35) and below the JV-map kit's upper set (60–80), so one MPC project and one 12 Step preset serve home and studio.
 
 #### Note durations (no CC64)
 
-Each sub note is held by its own duration: from its onset to the next kill boundary — the
-manual offs (`subOffPat`) and, for `maxDur < 1`, each onset shifted by `maxDur*4` — emitted
-with `legato 1` so the MIDI note-off lands exactly on the boundary (`holdToNext`). No CC64
+Each sub note is held by its own duration, and the sub is one voice: a note ends at the
+first of the next manual off (`subOffPat`), the next sub note, and, for `maxDur < 1`, its
+own onset plus `maxDur` of a bar. It is emitted with `legato 1` so the MIDI note-off lands
+exactly on that end (`holdToNext`). One note's end never falls inside another, and no note
+is held for more than two bars. No CC64
 is emitted: the MPC sub program does not treat the sustain pedal as a damper (a MIDI
 note-off arriving under a held pedal is stranded and survives CC64=0 and All-Notes-Off;
 an external keyboard reproduces it), so holding by pedal cannot work on this hardware.
@@ -466,13 +509,13 @@ subk f k d = p "subKick"
     $ subKick d k root (maxDur, subOnStr, subOffStr, kickStr)
 ```
 
-- `root` or `fund` — always returns the harmonic root regardless of inversion
+- `fund` is the harmonic root whatever the inversion; `root` is the bass
 - Sub group gates at `(0.1, 1)`, kick at `(0.2, 1)` via `ki`
-- `maxDur < 1` triggers auto-off; `maxDur >= 1` means manual-off only
+- `maxDur < 1` is the longest a note lasts, as a share of a bar; at `maxDur >= 1` a note is held until the next note or the next manual off (two bars at most)
 
 `subKick'` takes a list in each of the four slots and walks every list across the
 kinetics range on its own grid — N items split 0–1 into N equal windows, as `kinPick`
-does for `lineHarmony`, boundaries belonging to the lower window — so the sub grows and
+does for `lineHarmony`, a shared edge belonging to the upper window — so the sub grows and
 relaxes with the form. A one-item list means "always"; `subKick` is the all-singletons case.
 
 ```tidal
@@ -608,8 +651,11 @@ in [`firmware/x3/`](../firmware/x3/README.md).
 The X3 also splits the laptop's stream. Tidal's JV channels go straight to the JV-1010,
 and only the MPC's own programs (channels 7 and 10) cross USB to the MPC, which feeds the
 JV with human input: the mapped keyboard, its pads and sequences. Channel 7, the continuo,
-goes both ways, so the MPC's `grnd` program can stand in when the JV is off. The studio
-rig has no X3: its U6 sends the whole stream to the MPC and the MPC filters by track (see
+goes both ways, so the MPC's `grnd` program can stand in when the JV is off. The home
+U6MIDI hub carries the X3's Out A on to the JV and the laptop, and its preset filters
+channel 10 out of the JV's feed: the MPC's Q-Link and pedal CCs (100–111 on channel 10)
+and the X3's own channel-10 traffic depend on it, and it is why the JV's Perform Ctrl CH
+is 16. The studio rig has no X3: its U6 sends the whole stream to the MPC and the MPC filters by track (see
 "Studio MIDI chain (NanoSynth)" above).
 
 ```haskell
@@ -781,7 +827,7 @@ annotated copy of the resulting block.
 > replaces the package directory and drops them silently, so run the script after every
 > plugin upgrade and restart Pulsar:
 >
-> - `lib/console-view.js` mirrors the plugin console to the tidal-monitor (`:5000`).
+> - `lib/console-view.js` mirrors the plugin console to the tidal-monitor (`:5151`).
 > - `lib/event-highlighter.js` keeps event highlighting alive and draws it as a white underline
 >   (see the next section).
 > - atom-hydra's `lib/main.js` builds Hydra with audio analysis off and a 60 fps default,
@@ -861,11 +907,14 @@ in play. `styles/ha-cues.less` holds the styles. The bar, row and order come fro
 highlights, they show before the sound by SuperDirt's latency.
 
 A launcher's `,follow` line makes the panes keep up. Each visible file scrolls to the newest
-line to light: the `bars` block in a score, a section's head in a file with no `bars`. A
-file with neither, such as a perform file, stays where it is. The view moves and the cursor
-does not, so a key pressed in a file brings its view back to the cursor, and any touch (a
-key, a click, the wheel) leaves that file alone for two seconds. `launch` ends following,
-so a launcher with the line commented out does not follow.
+line to light: the `bars` block in a score, a section's head in a file with no `bars`. The
+tempo map's rows light with the bar and are not followed. A file with neither, such as a
+perform file, stays where it is. The view moves and the cursor does not, so a key pressed
+in a file brings its view back to the cursor. Any touch leaves that file alone for a while
+and then it is followed again: two seconds after a key or a click, five after the wheel or
+the scrollbar. When the piece ends, played out or stopped, a file that following moved
+goes back to its cursor, and one touched since stays where it was put. `launch` ends
+following, so a launcher with the line commented out does not follow.
 
 ### Snippets
 
@@ -1004,7 +1053,9 @@ recorded. It boots the server (48000 Hz on Linux, the device's own rate on macOS
   `P-6 MIDI IN`, `S-1 MIDI IN`, `IAC Driver Bus 1` — and takes the first one the system
   actually offers, registering it as SuperDirt's `\thru` sound. Change this list, not the
   patterns, when the interface changes. On Linux the list is `Midi Through` alone, carried
-  on to the hardware by an ALSA sequencer connection.
+  on to the hardware by an ALSA sequencer connection. Where the IAC bus stands beside the
+  port taken, it becomes the second port ([A second port](#a-second-port)), and the
+  console says so.
 - **Wraps it in `SafeMIDIOut`.** SuperDirt schedules each event's Note Off independently,
   so two overlapping events on the same note cut each other short. The wrapper
   reference-counts note-offs and adds a precautionary one. It is a **class**, so it must
@@ -1013,8 +1064,8 @@ recorded. It boots the server (48000 Hz on Linux, the device's own rate on macOS
   on macOS, `~/.local/share/SuperCollider/Extensions` on Linux). Without it the startup
   file aborts before `sc_ready` and the launcher waits with no error.
 - **Opens an OSC backdoor** — `OSCdef('/run-code')` on **port 57121**, which interprets
-  whatever string it is sent. That is how the Q-Link bridge gets injected into a running
-  server.
+  whatever string it is sent from this machine (a message from any other address is
+  dropped). That is how the Q-Link bridge gets injected into a running server.
 - **Loads [`live/system/led-coordinator.scd`](../live/system/led-coordinator.scd)**, a passive
   pitch-class LED state machine that observes the MIDI already flowing through
   `SafeMIDIOut` and drives the 12 Step's ring and 4-character display.
@@ -1038,7 +1089,8 @@ failed` because enumeration is CoreAudio/PortAudio only.
 `live/system/bin/livecode` starts the rig in the order the parts depend on each other:
 
 1. Remove any stale `sc_ready`, so a previous session's stamp cannot be mistaken for this
-   one.
+   one. A Pulsar already open on `live/` is adopted instead of a second being started, and
+   its stamp is kept: its SuperCollider is already up and will not write another.
 2. Launch Pulsar with `live/` as the project folder; it starts SuperCollider.
 3. Wait for `sc_ready`.
 4. Inject [`live/system/qlink-bridge.scd`](../live/system/qlink-bridge.scd) through the OSC backdoor,
@@ -1047,12 +1099,19 @@ failed` because enumeration is CoreAudio/PortAudio only.
    read-out.
 
 `livecode jv`, `livecode nano` or `livecode symphonic` first writes the rig into
-`live/local/rig.hs`, which the boot file reads; plain `livecode` keeps the last one.
+`live/local/rig.hs`, which the boot file reads; plain `livecode` keeps the last one. Only
+the `rig =` line is rewritten, so any other line a machine keeps there stays.
 
 Injecting the bridge rather than loading it at startup means it can be re-injected
 mid-session without restarting the server — `livecode --attach` does exactly that against
-a SuperCollider that is already up. Injecting *early*, before `sc_ready`, fails silently:
-the OSC lands nowhere and the encoders simply do nothing.
+a SuperCollider that is already up. The bridge is one named responder (`MIDIdef`), so a
+second injection replaces the first and keeps the values the encoders hold. Injecting
+*early*, before `sc_ready`, fails silently: the OSC lands nowhere and the encoders simply
+do nothing.
+
+Ctrl-C closes a Pulsar the launcher started and leaves one it adopted. Where
+`local/bin/session-hook` exists at the repository root (untracked, one per machine) it is
+run with `start` before the editor opens and `stop` on the way out.
 
 The bridge's last act is `~consoleClear` (defined in `superdirt_startup.scd`), which
 posts 40 blank lines so the SuperDirt console panel stays empty — space for a visualiser
@@ -1067,7 +1126,7 @@ the borders gone, xfwm4 still moves the window with Alt + left-drag and resizes 
 Alt + right-drag. The monitor needs a Linux terminal emulator; on macOS `livecode` starts
 none, and `--no-monitor` skips it on Linux.
 
-Ctrl-C stops the session and takes Pulsar with it.
+Ctrl-C stops the session, and with it a Pulsar the launcher started.
 
 ---
 
@@ -1081,7 +1140,7 @@ Ctrl-C stops the session and takes Pulsar with it.
 | 6010 | SC → Tidal | Q-Link values (from the Q-Links or the MPC Studio's wheel and buttons) and the MPC Studio's touch strip (`strip`), read with `cF` |
 | 6013 | Tidal → Pulsar | `/editor/highlights` event highlighting |
 | 6014 | Tidal → Pulsar | `/ha/cues` and `/ha/clear` from the info thread (`display order k`) and `/ha/follow` from `follow` and `launch`: the `ha-cues` package |
-| 5000 | Pulsar, Tidal → monitor | HTTP POST to the tidal-monitor: the plugin console (the `console-view.js` patch) and the bar panel from the info thread |
+| 5151 | Pulsar, Tidal → monitor | HTTP POST to the tidal-monitor: the plugin console (the `console-view.js` patch) and the bar panel from the info thread |
 
 ---
 
@@ -1111,7 +1170,8 @@ dirtied modules into the shared odir, racing each other's temp-file renames. The
 now serialises this with a PID lock inside the odir: the first instance owns the object
 cache, and a concurrent instance waits up to 30 s for the lock (the autocomplete browser
 releases it within seconds); one still locked out after that (a reboot over a live
-session) silently falls back to a plain bytecode GHCi, which writes nothing. Recover
+session) falls back to a plain bytecode GHCi, which writes nothing, and prints
+`live ghci: object cache busy - bytecode session` to the console. Recover
 from an already-poisoned odir with `rm -rf .stack-work/live-odir` (this clears the lock
 too) and reboot — the next boot recompiles everything once.
 
@@ -1126,23 +1186,46 @@ symlink, and has drifted.
 
 ## Rebuilding on a fresh machine
 
-1. GHC 9.10.3 and Stack — `stack.yaml` sets `system-ghc: true`, so GHC must be on the
-   PATH. `stack build`.
-2. SuperCollider, plus the SuperDirt and Dirt-Samples quarks.
-3. Symlink `live/system/SafeMIDIOut.sc` into `Platform.userExtensionDir`
-   (`~/Library/Application Support/SuperCollider/Extensions/` on macOS).
-4. Check the audio-device list (`wanted`) in `live/superdirt_startup.scd`, and the MIDI
-   priority list (`~midiPriorities`) if the interface differs.
-5. Pulsar, plus the `tidalcycles` package.
-6. Symlink `~/.pulsar/snippets.cson` to `live/system/pulsar/snippets.cson`; copy the bindings from
-   `live/system/pulsar/keymap.cson` into `~/.pulsar/keymap.cson`.
-7. Set Interpreter and the ghci path per the settings table, using this machine's own
-   absolute path to `live/system/bin/ghci`.
-8. Warm the object cache: `live/system/bin/ghci <<< ':quit'`.
-9. Docker, for the composer graph — `docker compose up -d neo4j`, then load the published
-   `corpus-v3` dump (README.md, "2. Add the composer graph", or the installer's
-   `--with-graph`). Only needed for `seek`; the library generates without it.
-10. `live/system/bin/livecode`.
+Run the installer for the platform, `scripts/install-macos.sh` or
+`scripts/install-linux.sh`, first with `--check`, which reports what it would do and
+writes nothing. `--with-graph` adds Neo4j and the published corpus; `--no-build` skips
+the build, the tests and the object cache. Pulsar must be closed: it rewrites its
+settings on exit. The two scripts keep the same step numbers. Each first checks for what
+it cannot install and names the command for anything missing, then does:
+
+- the build (GHC 9.10.3 through ghcup, since `stack.yaml` sets `system-ghc: true`);
+- a root `CLAUDE.md` that imports `.github/CLAUDE.md`, which a clone lacks because the
+  root file is untracked;
+- `live/system/SafeMIDIOut.sc` linked into `Platform.userExtensionDir`: a class, which
+  SuperCollider compiles at start, and without which the startup file stops before
+  `sc_ready`;
+- `~/.pulsar/snippets.cson` linked to `live/system/pulsar/snippets.cson`: a copy drifts;
+- the `tidalcycles` package and `atom-hydra`, their patches (`scripts/pulsar-apply-patches`:
+  the console mirror, the event highlighting, and Hydra's), and the `ha-cues` package
+  link;
+- Pulsar's settings: the interpreter, and this machine's own path to
+  `live/system/bin/ghci`;
+- `livecode` on the PATH, and on macOS an `sclang` wrapper beside it, since the plugin
+  starts `sclang` by name and the cask puts nothing on the PATH;
+- the `-O2` object cache, warmed once so the first boot does not compile;
+- with `--with-graph`, the composer graph (`docker compose up -d neo4j` and the
+  `corpus-v3` dump). Only `seek` needs it; the library generates without.
+
+Still done by hand:
+
+- Homebrew and its casks (SuperCollider, Pulsar, Docker Desktop for the graph) on macOS,
+  ghcup and stack;
+- the SuperDirt and Dirt-Samples quarks, and flask for the monitor;
+- the audio-device list (`wanted`) in `live/superdirt_startup.scd`, and the MIDI priority
+  list (`~midiPriorities`) if the interface differs;
+- the bindings of `live/system/pulsar/keymap.cson`: on Linux its `.platform-linux` block
+  is copied into `~/.pulsar/keymap.cson` by hand, and on macOS the installer writes the
+  file when there is none and otherwise leaves the bindings to be added;
+- the camera grant for the terminal that runs `livecode`, for Hydra;
+- `live/local`, a private clone of its own, and its `rig.hs` for this machine
+  (`livecode jv`, `nano` or `symphonic` writes it).
+
+Then `livecode`.
 
 Sound check: [USER_GUIDE.md](../USER_GUIDE.md) §0 walks the three moving parts — MIDI
 out, library in scope, graph reachable — in that order.

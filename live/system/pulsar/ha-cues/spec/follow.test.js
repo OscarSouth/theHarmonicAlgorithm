@@ -1,9 +1,26 @@
 // node --test spec/
 const test = require('node:test');
 const assert = require('node:assert');
-const { pick } = require('../lib/follow');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pick, mapped } = require('../lib/follow');
 
 const bar = (row, a, b) => ({ row, text: `      ,bars ${a} ${b} $ stack [silence` });
+
+test('a row of the tempo map is told from a row of the score', () => {
+  assert.ok(mapped('  ,bars 80 109  $ bpm (114 * 4 / 3)'));
+  assert.ok(mapped('  [bars 0 0     $ bpm (tempo / 4)'));
+  assert.ok(!mapped('      ,bars 80 81 $ stack [silence'));
+  assert.ok(!mapped('      ,bars 1 4 $ dk "bd" "[1 0 0 1]/4"'));
+  assert.ok(!mapped('tempo = 105 * 4 / 3'));
+});
+
+// The editor scrolls from a `mousewheel` listener, and Chromium calls those
+// only on an element with no `wheel` listener: one added here stops the wheel.
+test('no wheel listener is put on an editor', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../lib/main.js'), 'utf8');
+  assert.ok(!/addEventListener\(\s*['"]wheel['"]/.test(main));
+});
 
 test('nothing in play shows nothing', () => {
   assert.strictEqual(pick(null, [], 1).newest, null);

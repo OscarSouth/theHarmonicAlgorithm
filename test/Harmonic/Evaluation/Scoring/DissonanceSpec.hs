@@ -2,12 +2,10 @@ module Harmonic.Evaluation.Scoring.DissonanceSpec (spec) where
 
 import Test.Hspec
 import Test.Hspec.QuickCheck
-import Test.QuickCheck
 
 import qualified Harmonic.Evaluation.Scoring.Dissonance as D
 import qualified Harmonic.Rules.Types.Harmony as H
 import qualified Harmonic.Rules.Constraints.Overtone as O
-import qualified Harmonic.Rules.Types.Pitch as P
 
 spec :: Spec
 spec = do
@@ -128,20 +126,30 @@ spec = do
     it "minor triad is more consonant than augmented" $
       D.dissonanceScore [0, 3, 7] `shouldSatisfy` (< D.dissonanceScore [0, 4, 8])
     
-    it "perfect fifth [0,7] is most consonant interval" $
-      D.dissonanceScore [0, 7] `shouldBe` 27  -- Degenerate case (only one ic)
-    
-    it "tritone [0,6] is most dissonant interval" $
-      D.dissonanceScore [0, 6] `shouldBe` 27  -- Degenerate case (only one ic)
+    it "every two-note set scores the degenerate 27, the fifth and the tritone alike" $ do
+      D.dissonanceScore [0, 7] `shouldBe` 27
+      D.dissonanceScore [0, 6] `shouldBe` 27
+
+    it "a set with no intervals scores 0, below every triad" $ do
+      D.dissonanceScore [0] `shouldBe` 0
+      D.dissonanceScore [] `shouldBe` 0
     
     it "cluster [0,1,2] is highly dissonant" $
       D.dissonanceScore [0, 1, 2] `shouldSatisfy` (> 20)
 
   describe "dissonanceScore - Perfect Fifth Bonus" $ do
-    it "triads containing P5 get -1 bonus" $ do
-      let withP5 = D.dissonanceScore [0, 5, 7]  -- contains P5
-          withoutP5 = D.dissonanceScore [0, 3, 6]  -- no P5
-      withP5 `shouldSatisfy` (< withoutP5)  -- Should be more consonant
+    -- C major [0,4,7] and Ab major over C [0,3,8] share one interval
+    -- vector (base 7); only C major has a fifth above its first note.
+    it "a fifth above the root takes 1 off an equal interval vector" $ do
+      D.intervalVector [0, 4, 7] `shouldBe` D.intervalVector [0, 3, 8]
+      D.dissonanceScore [0, 4, 7] `shouldBe` 6
+      D.dissonanceScore [0, 3, 8] `shouldBe` 7
+
+    it "the fifth is found mod 12: Ab major [8,0,3] gets the bonus" $
+      D.dissonanceScore [8, 0, 3] `shouldBe` 6
+
+    it "the fifth is measured from the first note, so C/E as [4,7,0] gets none" $
+      D.dissonanceScore [4, 7, 0] `shouldBe` 7
 
   describe "intervalVector" $ do
     it "major triad [0,4,7] has vector [0,0,1,1,1,0]" $
@@ -193,10 +201,9 @@ spec = do
           scores = map D.dissonanceScore ranked
       scores `shouldSatisfy` isSortedAscending
     
-    it "major and minor triads rank equally" $ do
-      let triads = [[0, 4, 7], [0, 3, 7]]
-          ranked = D.rankByConsonance triads
-      length ranked `shouldBe` 2
+    it "major and minor triads tie and keep their input order" $ do
+      D.rankByConsonance [[0, 4, 7], [0, 3, 7]] `shouldBe` [[0, 4, 7], [0, 3, 7]]
+      D.rankByConsonance [[0, 3, 7], [0, 4, 7]] `shouldBe` [[0, 3, 7], [0, 4, 7]]
 
   describe "Root Motion Scoring - Musical Examples" $ do
     it "fifth motion is strongest (1)" $

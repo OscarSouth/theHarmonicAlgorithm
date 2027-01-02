@@ -66,7 +66,7 @@ import Sound.Tidal.Context
 import Harmonic.Interface.Tidal.Bridge (degreeLookup, closedPosition)
 import Harmonic.Interface.Tidal.Form (Kinetics(..), IK, inBlock)
 import qualified Harmonic.Rules.Types.Harmony as H
-import Harmonic.Rules.Types.Pitch (NoteName, PitchClass(..), pitchClass, mkPitchClass, sharp)
+import Harmonic.Rules.Types.Pitch (NoteName, PitchClass(..), pitchClass, mkPitchClass)
 import qualified Harmonic.Rules.Types.Progression as Pr
 import qualified Harmonic.Rules.Types.ProgressionContext as PC
 import Harmonic.Rules.Types.ProgressionContext (Layer)
@@ -160,6 +160,9 @@ runsOf order = go (tokens 0 order) [] [] [] False
       "]"   -> go ts done both v1 False
       _     -> case barRange t of
                  Just (a, b) | first     -> go ts done both (v1 ++ [(a, b, [sp])]) first
+                             -- a first ending runs up to its repeat sign: a
+                             -- bar written after it would play before it
+                             | not (null v1) -> stray t
                              | otherwise -> go ts done (both ++ [(a, b, [sp])]) v1 first
                  Nothing                 -> bad t
     lit sp (a, b, sps) = (a, b, sps ++ [sp])
@@ -178,6 +181,8 @@ runsOf order = go (tokens 0 order) [] [] [] False
     bar w = case readMaybe w :: Maybe Int of
       Just b | b >= 1 -> Just (fromIntegral b)
       _               -> Nothing
+    stray t = error ("assemble: " ++ show t ++ " follows the first ending in " ++ show order
+                     ++ ": a first ending runs up to its :|, and what follows goes after it")
     bad t = error ("assemble: cannot read " ++ show t ++ " in " ++ show order
                    ++ ": write bars as 5 or 1-8, between |: :| :|: [1. …] [2. …]")
 
@@ -275,11 +280,14 @@ rehearse a window pat =
 -- Names, case-insensitive: @major@ \/ @ionian@, @minor@ \/ @aeolian@,
 -- @dorian@, @phrygian@, @lydian@, @mixolydian@, @locrian@, @melodic minor@,
 -- @harmonic minor@, @harmonic major@, any 'Sc.ModeQuality' constructor
--- (@LydDom@, @AltDom@ …), and @chromatic@ (all twelve on every layer, so a
--- degree is a semitone). An unknown name is an error at declaration: a typo
--- must not become a silent scale.
+-- (@LydDom@, @AltDom@ …) or the name the panel prints for one (@Lyd_Dom@,
+-- @Harm_Min@), and @chromatic@ (all twelve on every layer, so a degree is a
+-- semitone). An unknown name is an error, raised as soon as the context
+-- itself is asked for, before any of its layers: a typo must not become a
+-- silent scale. A pentatonic rooted off the tonic is named in the key's own
+-- spelling (A♭ Lydian's on E♭, not D♯).
 inKey :: NoteName -> String -> PC.ProgressionContext
-inKey tonic nm = PC.ProgressionContext (one tonic triad) (one sRoot penta) (one tonic mode) Nothing PC.FTriad
+inKey tonic nm = sRoot `seq` PC.ProgressionContext (one tonic triad) (one sRoot penta) (one tonic mode) Nothing PC.FTriad
   where
     one root ivs = Pr.singleton (H.mkCadenceStatePCs root H.Unison ivs)
     r = unPitchClass (pitchClass tonic)
@@ -294,8 +302,9 @@ inKey tonic nm = PC.ProgressionContext (one tonic triad) (one sRoot penta) (one 
               | fam == Sc.Major && r `elem` parentPenta = (r, sort [ (p - r) `mod` 12 | p <- parentPenta ])
               | fam == Sc.Major = (unPitchClass parentPC, sort [ (p - unPitchClass parentPC) `mod` 12 | p <- parentPenta ])
               | otherwise = (r, map (ivs !!) [0, 1, 2, 4, 5])
+            spelling = H.stateSpelling (H.mkCadenceStatePCs tonic H.Unison ivs)
             sName | pentaRootPC == r = tonic
-                  | otherwise = sharp (mkPitchClass pentaRootPC)
+                  | otherwise = H.enharmonicFunc spelling (mkPitchClass pentaRootPC)
         in (map (ivs !!) [0, 2, 4], pentaIvs, ivs, sName)
 
 modeByName :: String -> Maybe Sc.ModeQuality
@@ -312,7 +321,8 @@ modeByName nm = case map toLower nm of
   "melodic minor"  -> Just Sc.MelMin
   "harmonic minor" -> Just Sc.HarmMin
   "harmonic major" -> Just Sc.HarmMaj
-  _                -> readMaybe nm
+  low              -> lookup low [ (map toLower name, q) | q <- [minBound .. maxBound]
+                                                       , name <- [show q, Sc.showModeQuality q] ]
 
 -- | Scale degrees against a layer of the progression in @k@, at an octave.
 -- Each degree reads the chord selected at its onset (the same rule as

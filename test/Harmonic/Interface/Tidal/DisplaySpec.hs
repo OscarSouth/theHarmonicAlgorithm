@@ -12,6 +12,7 @@ import Harmonic.Interface.Tidal.Form
 import Harmonic.Interface.Tidal.Display
 import qualified Data.Sequence as Seq
 import qualified Data.Map.Strict as Map
+import Data.List (sortOn)
 import Sound.Tidal.Context
 
 spec :: Spec
@@ -42,3 +43,16 @@ spec = describe "display feed: unprimed = bars, primed = seconds" $ do
   it "both counters are blank (0) in bar 0, the negative cycles runSync opens on" $ do
     take 1 (ccAt (Arc (-2) (-1)) 118 (displayClock k)) `shouldBe` [0]
     take 1 (ccAt (Arc (-2) (-1)) 118 (displayClock' k)) `shouldBe` [0]
+
+  it "both counters wrap with the form: the second pass opens on bar 1 and second 0" $ do
+    -- cycle 130 is two cycles (one second) into the second pass
+    take 1 (ccAt (Arc 130 131) 118 (displayClock k)) `shouldBe` [1]
+    take 1 (ccAt (Arc 130 131) 118 (displayClock' k)) `shouldBe` [1]
+
+  it "CC 113 flashes the selection at each chord onset, held to 8, and blanks it an eighth of a cycle on" $ do
+    let flashes p = sortOn fst
+          [ (start (wholeOrPart e), v) | e <- queryArc p (Arc 0 1), eventHasOnset e
+          , (Map.lookup "ctlNum" (value e) >>= num) == Just 113
+          , Just v <- [Map.lookup "control" (value e) >>= num] ]
+    flashes (displayClock k) `shouldBe` [(1/64, 1), (9/64, 0)]
+    flashes (displayClock' (kin, pure 9)) `shouldBe` [(1/64, 8), (9/64, 0)]
